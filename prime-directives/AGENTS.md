@@ -112,10 +112,13 @@ Existing code is not evidence of the standard.
 - **Map the flows first** when there are more than a couple of states or actors: an
   artifact listing every path (who acts, such as customer, staff, cron or webhook;
   from which state; on which screen or endpoint; what they see after), with a
-  diagram past five or six paths. We agree on the decisions, then build; it
-  replaces prose in `docs/`. Republish it after any change it covers, without
-  asking, and open it to check its diagrams render. Map before judging anyone's PR
-  that changes a multi-screen flow. Shared designs put their screens in scope.
+  diagram past five or six paths. It is the feature's spec, not its docs: we agree
+  on the decisions, then build. Republish it when a decision or the build changes
+  it, without asking, and open it to check its diagrams render. The PR that builds
+  a path describes it in the repo's living docs (architecture, the feature's doc)
+  and marks it built on the map; once every path is built, mark the map done and
+  stop changing it. Map before judging anyone's PR that changes a multi-screen
+  flow. Shared designs put their screens in scope.
 - **A guardrail is a mechanism, not a sentence.** A hook, a directory boundary, a
   refusal in code or a derivation holds; a documented rule or a TODO gets violated.
   When you want a guardrail, build one.

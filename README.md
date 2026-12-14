@@ -29,18 +29,7 @@ To update, `git pull` in the clone; Codex also needs `./setup --host codex` agai
 python3 bridge/serve.py
 ```
 
-Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code session a ship in orbit around it:
-
-| Ship color | Means |
-|---|---|
-| Blue | Working on your last prompt |
-| Red | Asks you: a question its turn ended on, a picker, a permission prompt, or a PR waiting for you to mark ready and merge |
-| Green | Finished with a report you haven't read |
-| Gray | Idle crew, with nothing waiting on you |
-
-"Waiting on you" lists every hail with its options or PR link, and "Reports" holds the final message of every turn, newest first, until you mark it read or its session exits; "Mark all read" clears the ones on screen, not one that arrives after. Replying in the session clears its hails; a PR clears when GitHub shows it merged or closed. Clicking "Idle crew" steps through the idle ships on the chart. The bridge only reads: you still answer in the session, and it answers only pages it served itself, so another site you visit can't read or clear it.
-
-Ships come from `claude agents --json`, so every running session shows up. Reports and hails come from the `fleet-log.py` hook, which `setup` registers and which records into `~/.agentfleet/fleet.db`; a session started before the hook was registered shows as a ship without them.
+Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code session a ship in orbit around it; a red ship waits on you, and "Waiting on you" lists what for. `docs/bridge.md` says what each color, hail and report means, where it comes from and what clears it. The bridge reads only: you still answer in the session.
 
 ## Prime directives
 
@@ -68,6 +57,7 @@ Examples in them are neutral. Your own repo names, teammates and real examples g
 | `skills/prune-tests/` | Deletes unit tests that wouldn't catch a bug the flow tests miss |
 | `hooks/` | Claude Code hooks: the fleet log the bridge reads, a naming and comment check after each commit, a list of merged worktrees when you say "merged", and a reminder of the writing rules after compaction |
 | `bridge/` | The bridge server, its page and the fleet log they share |
-| `docs/flow-map.html` | Design and flow map for the bridge |
+| `docs/architecture.md` | How setup, the hooks, the fleet log and the bridge fit together |
+| `docs/bridge.md` | What the bridge shows, where each hail and report comes from, and what clears it |
 
 Extra folders for the merged-worktree hook to search go in `~/.agentfleet/repo-globs`, one glob per line.
