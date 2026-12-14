@@ -261,7 +261,10 @@ def test_a_permission_hail_names_the_command_until_it_runs_or_fails(fleet):
     with fleet.start_bridge() as bridge:
         assert [(hail["kind"], hail["text"]) for hail in bridge.read_fleet()["hails"]] == [("permission", "Bash: make deploy")]
 
-    fleet.send_hook(build_event("PostToolUseFailure", tool_name="Bash", tool_input={"command": "make deploy"}, error="exit status 2"))
+    fleet.send_hook(build_event(
+        "PostToolUseFailure", tool_name="Bash", tool_input={"command": "make deploy\n  --env staging", "description": "Deploy"},
+        error="exit status 2",
+    ))
     with fleet.start_bridge() as bridge:
         assert bridge.read_fleet()["hails"] == []
 
@@ -522,9 +525,8 @@ DEPLOY = {"command": "make deploy \\\n  --env production", "description": "Deplo
 def test_you_answer_a_picker_from_the_bridge(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
-    waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
-    time.sleep(1)
     with fleet.start_bridge() as bridge:
+        waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
         hail = bridge.wait_for_answerable_hail()
         assert hail["request"]["tool_input"] == PICKER
         answers = {"Which files should I create?": "a.txt, c.txt", "What should the extra file be called?": "zed.txt"}
@@ -567,17 +569,18 @@ def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
     fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
     with fleet.start_bridge(paired=False) as bridge:
         waiting = fleet.start_answer_hook(request)
-        hail = bridge.wait_for_answerable_hail()
-        [report] = bridge.read_fleet()["reports"]
-        assert bridge.read_fleet()["paired"] is False
-        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 403
-        assert bridge.send_request(f"/api/entries/{hail['id']}/resolve", "POST") == 403
-        assert bridge.mark_read(report["id"]) == 403
-        assert bridge.pair("not-the-code") == 403
+        stranger = Bridge(bridge.base, None)
+        [report] = stranger.read_fleet()["reports"]
+        assert stranger.read_fleet()["paired"] is False
+        assert stranger.pair("not-the-code") == 403
 
         assert bridge.pair(bridge.pairing_code) == 200
         assert bridge.read_fleet()["paired"] is True
-        assert Bridge(bridge.base, bridge.pairing_code).pair(bridge.pairing_code) == 403
+        assert stranger.pair(bridge.pairing_code) == 403
+        hail = bridge.wait_for_answerable_hail()
+        assert stranger.answer(hail["request"]["key"], {"behavior": "allow"}) == 403
+        assert stranger.send_request(f"/api/entries/{hail['id']}/resolve", "POST") == 403
+        assert stranger.mark_read(report["id"]) == 403
         assert waiting.poll() is None
         assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
         assert fleet.read_decision(waiting) == {"behavior": "allow"}
@@ -592,9 +595,11 @@ def test_answering_in_the_terminal_stops_the_waiting_hook(fleet):
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
     with fleet.start_bridge() as bridge:
         waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
-        bridge.wait_for_answerable_hail()
+        hail = bridge.wait_for_answerable_hail()
         answered = {**PICKER, "answers": {"Which files should I create?": "b.txt", "What should the extra file be called?": "one.txt"}}
         fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input=answered, tool_response=answered))
+        late = {"Which files should I create?": "a.txt", "What should the extra file be called?": "two.txt"}
+        assert bridge.answer(hail["request"]["key"], {"answers": late}) == 409
         assert fleet.read_decision(waiting) is None
         assert bridge.read_fleet()["hails"] == []
 
@@ -652,3 +657,54 @@ def test_the_waiting_hook_ends_with_its_session(fleet):
     finally:
         with suppress(ProcessLookupError):
             os.killpg(session.pid, signal.SIGKILL)
+
+
+def test_an_answer_its_hook_never_collected_is_not_given_to_a_later_ask(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(request)
+        first = fleet.start_answer_hook(request)
+        hail = bridge.wait_for_answerable_hail()
+        first.kill()
+        first.wait()
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
+
+        fleet.send_hook(request)
+        again = fleet.start_answer_hook(request)
+        bridge.wait_for_answerable_hail()
+        time.sleep(1)
+        assert again.poll() is None
+
+
+def test_another_tool_finishing_leaves_the_prompt_answerable(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(request)
+        waiting = fleet.start_answer_hook(request)
+        bridge.wait_for_answerable_hail()
+        fleet.send_hook(build_event("PostToolUse", tool_name="Read", tool_input={"file_path": "/work/projects/api/README.md"}, tool_response={}))
+        time.sleep(1)
+        assert waiting.poll() is None
+        hail = bridge.wait_for_answerable_hail()
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
+        assert fleet.read_decision(waiting) == {"behavior": "allow"}
+
+
+def test_with_no_bridge_running_the_prompt_stays_in_the_terminal(fleet):
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    assert fleet.read_decision(fleet.start_answer_hook(request)) is None
+
+
+def test_an_unpaired_page_sees_no_command_in_full(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge:
+        fleet.start_answer_hook(request)
+        time.sleep(1.5)
+        [hail] = bridge.read_fleet()["hails"]
+        assert hail.get("request") is None
+        assert hail["text"] == "Bash: make deploy \\"

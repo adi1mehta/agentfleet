@@ -46,7 +46,11 @@ def open_log():
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
     if "request_key" not in {row["name"] for row in db.execute("PRAGMA table_info(entries)")}:
-        db.execute("ALTER TABLE entries ADD COLUMN request_key TEXT")
+        try:
+            db.execute("ALTER TABLE entries ADD COLUMN request_key TEXT")
+        except sqlite3.OperationalError as error:
+            if "duplicate column" not in str(error):
+                raise
     return db
 
 
@@ -108,12 +112,26 @@ def resolve_entries(db, session_id, kinds):
     )
 
 
+def resolve_unkeyed_entries(db, session_id, kinds):
+    marks = ", ".join("?" for _ in kinds)
+    db.execute(
+        f"UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ({marks}) AND request_key IS NULL"
+        " AND resolved_at IS NULL",
+        (time.time(), session_id, *kinds),
+    )
+
+
 def count_open_entries(db, session_id, kinds):
     marks = ", ".join("?" for _ in kinds)
     return db.execute(
         f"SELECT COUNT(*) FROM entries WHERE session_id = ? AND kind IN ({marks}) AND resolved_at IS NULL",
         (session_id, *kinds),
     ).fetchone()[0]
+
+
+def check_entry_open(db, entry_id):
+    row = db.execute("SELECT resolved_at FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    return row is not None and row["resolved_at"] is None
 
 
 def resolve_entry(db, entry_id):

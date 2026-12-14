@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The bridge: a local page with every session as a ship around its repo, and what waits on you."""
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -103,24 +104,43 @@ class AnswerDesk:
     def check_key(self, key):
         return bool(key) and hmac.compare_digest(key.encode(), self.page_key.encode())
 
-    def take_answer(self, request):
-        key = fleet_log.make_request_key(request["session_id"], request["tool_name"], request["tool_input"])
+    def take_answer(self, request, entry_id, nonce):
+        request_key = fleet_log.make_request_key(request["session_id"], request["tool_name"], request["tool_input"])
+        # One key per waiting hook: an answer can't reach a later ask of the same command.
+        key = hashlib.sha256(f"{request_key}:{nonce}".encode()).hexdigest()[:32]
         with self.lock:
+            self.prune_waits()
             answer = self.answers.pop(key, None)
             if answer:
                 self.waits.pop(key, None)
             else:
-                self.waits[key] = {**request, "key": key, "seen_at": time.time()}
-        return key, answer
+                self.waits[key] = {
+                    **request, "key": key, "request_key": request_key, "entry_id": entry_id, "seen_at": time.time(),
+                }
+        return answer
+
+    def prune_waits(self):
+        now = time.time()
+        for key in [key for key, wait in self.waits.items() if now - wait["seen_at"] >= WAIT_SECONDS]:
+            self.waits.pop(key)
+            self.answers.pop(key, None)
 
     def list_waits(self):
-        now = time.time()
         with self.lock:
-            return {key: wait for key, wait in self.waits.items() if now - wait["seen_at"] < WAIT_SECONDS}
+            self.prune_waits()
+            return list(self.waits.values())
+
+    def find_wait(self, key):
+        return next((wait for wait in self.list_waits() if wait["key"] == key), None)
 
     def save_answer(self, key, answer):
-        wait = self.list_waits().get(key)
+        wait = self.find_wait(key)
         if not wait:
+            return 409
+        db = fleet_log.open_log()
+        entry_open = fleet_log.check_entry_open(db, wait["entry_id"])
+        db.close()
+        if not entry_open:
             return 409
         if wait["tool_name"] == "AskUserQuestion":
             questions = {question.get("question") for question in wait["tool_input"].get("questions", [])}
@@ -159,12 +179,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             db = fleet_log.open_log()
             state = fleet_log.read_fleet(db)
             db.close()
-            waits = self.server.desk.list_waits()
-            for hail in state["hails"]:
-                wait = waits.get(hail["request_key"])
-                if wait and wait["session_id"] == hail["session_id"]:
-                    hail["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
             state["paired"] = self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
+            waits = {wait["entry_id"]: wait for wait in (self.server.desk.list_waits() if state["paired"] else [])}
+            for hail in state["hails"]:
+                wait = waits.get(hail["id"])
+                if wait and wait["request_key"] == hail["request_key"] and wait["session_id"] == hail["session_id"]:
+                    hail["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
             self.send_json(200, state)
         else:
             self.send_body(404, "text/plain", b"not found")
@@ -192,17 +212,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def send_wait_answer(self, request):
         if not (isinstance(request.get("session_id"), str) and isinstance(request.get("tool_name"), str)
-                and isinstance(request.get("tool_input"), dict)):
+                and isinstance(request.get("tool_input"), dict) and isinstance(request.get("entry_id"), int)
+                and isinstance(request.get("nonce"), str)):
             self.send_body(400, "text/plain", b"bad request")
             return
-        key, answer = self.server.desk.take_answer(
-            {"session_id": request["session_id"], "tool_name": request["tool_name"], "tool_input": request["tool_input"]}
+        answer = self.server.desk.take_answer(
+            {"session_id": request["session_id"], "tool_name": request["tool_name"], "tool_input": request["tool_input"]},
+            request["entry_id"], request["nonce"],
         )
-        if answer:
-            db = fleet_log.open_log()
-            with db:
-                fleet_log.resolve_request(db, key)
-            db.close()
         self.send_json(200, {"answer": answer} if answer else {})
 
     def resolve_requested_entries(self):
@@ -218,9 +235,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.send_body(200 if found else 404, "text/plain", b"ok" if found else b"not found")
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > 1_000_000:
+        length = self.headers.get("Content-Length") or "0"
+        if not length.isdigit() or int(length) > 16_000_000:
             return None
+        length = int(length)
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:

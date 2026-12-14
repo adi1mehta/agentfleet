@@ -76,8 +76,12 @@ def record_event(db, event):
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(db, session, "permission", describe_tool_call(tool_name, tool_input), request_key=request_key)
     elif name in ("PostToolUse", "PostToolUseFailure"):
-        kinds = ("permission", "picker") if event.get("tool_name") == "AskUserQuestion" else ("permission",)
-        fleet_log.resolve_entries(db, session, kinds)
+        tool_name, tool_input = event.get("tool_name", ""), dict(event.get("tool_input") or {})
+        if tool_name == "AskUserQuestion":
+            tool_input.pop("answers", None)
+            tool_input.pop("annotations", None)
+        fleet_log.resolve_request(db, fleet_log.make_request_key(session, tool_name, tool_input))
+        fleet_log.resolve_unkeyed_entries(db, session, ("permission",))
         if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
     elif name == "Notification" and event.get("notification_type") == "permission_prompt":

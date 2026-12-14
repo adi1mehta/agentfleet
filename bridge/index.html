@@ -242,11 +242,11 @@ function drawHails(hails, force) {
       const text = makeElement("div", { class: "text", text: hail.text }, card);
       if (text.scrollHeight > text.clientHeight || openCards.has(hail.id)) drawToggle(actions, hail.id);
     }
-    if (!hail.request && (hail.kind === "picker" || hail.kind === "permission")) {
+    if (paired && !hail.request && (hail.kind === "picker" || hail.kind === "permission")) {
       makeElement("div", { class: "hint", text: "Answer it in the terminal: the session isn't waiting on the bridge for this one." }, card);
     }
     if (notices[hail.id]) makeElement("div", { class: "hint", text: notices[hail.id] }, card);
-    if (hail.url) makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
+    if (String(hail.url).startsWith("https://github.com/")) makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
     const dismiss = makeElement("button", { text: "Dismiss", title: "Take it off the bridge. The session still waits for your answer in the terminal." }, actions);
     dismiss.disabled = !paired;
     dismiss.addEventListener("click", async () => {
@@ -260,7 +260,10 @@ function drawHails(hails, force) {
 function drawPermission(card, actions, hail) {
   const { tool_name: tool, tool_input: input } = hail.request;
   if (input.description) makeElement("div", { class: "text", text: input.description }, card);
-  const detail = tool === "Bash" && typeof input.command === "string" ? input.command : JSON.stringify(input, null, 2);
+  const { command, description, ...settings } = input;
+  const detail = tool === "Bash" && typeof command === "string"
+    ? command + (Object.keys(settings).length ? `\n${JSON.stringify(settings, null, 2)}` : "")
+    : JSON.stringify(input, null, 2);
   makeElement("pre", { class: "request", text: `${tool}\n${detail}` }, card);
   for (const [label, behavior] of [["Allow", "allow"], ["Deny", "deny"]]) {
     const button = makeElement("button", { text: label, class: behavior === "allow" ? "primary" : "" }, actions);
@@ -309,7 +312,7 @@ function drawPicker(card, actions, hail) {
 
 async function sendAnswer(hail, body) {
   const response = await sendChange(`/api/answers/${hail.request.key}`, body);
-  if (response.status === 409) notices[hail.id] = "The session stopped waiting for this. Answer it in the terminal.";
+  if (response.status === 409) notices[hail.id] = "This was already answered, or the session stopped waiting for it.";
   else if (response.status === 403) notices[hail.id] = "Open the link the bridge printed when you started it, then try again.";
   else if (!response.ok) notices[hail.id] = "The bridge refused that answer.";
   else delete notices[hail.id];

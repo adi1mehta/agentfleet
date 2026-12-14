@@ -2,14 +2,17 @@
 """Wait for your answer to a picker or permission prompt on the bridge, and hand it to Claude Code.
 
 Prints nothing, so the prompt stays in the terminal, unless you answered on the bridge. It stops waiting once
-the prompt is answered in the terminal, dismissed on the bridge or never reached the fleet log, or its session ends.
+the prompt is answered in the terminal, dismissed on the bridge or never reached the fleet log, when no bridge
+runs, or when its session ends.
 """
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
@@ -26,6 +29,8 @@ def read_parent_pid(pid):
 
 
 def check_process(pid):
+    if pid <= 1:
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -42,20 +47,21 @@ def find_open_entry(db, request_key):
     return row["id"] if row else None
 
 
-def check_entry_open(db, entry_id):
-    row = db.execute("SELECT resolved_at FROM entries WHERE id = ?", (entry_id,)).fetchone()
-    return row is not None and row["resolved_at"] is None
-
-
-def fetch_answer(event):
+def fetch_answer(event, entry_id, nonce):
+    """Ask the bridge for an answer; raise ConnectionRefusedError when no bridge runs."""
     port = os.environ.get("AGENTFLEET_BRIDGE_PORT", "1701")
-    body = json.dumps({key: event[key] for key in ("session_id", "tool_name", "tool_input")}).encode()
+    request = {key: event[key] for key in ("session_id", "tool_name", "tool_input")}
+    body = json.dumps({**request, "entry_id": entry_id, "nonce": nonce}).encode()
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/waits", data=body, method="POST", headers={"Content-Type": "application/json"}
     )
     try:
         with urllib.request.urlopen(request, timeout=2) as response:
             return json.load(response).get("answer")
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, ConnectionRefusedError):
+            raise error.reason
+        return None
     except (OSError, ValueError):
         return None
 
@@ -70,7 +76,7 @@ def build_decision(event, answer):
 
 def wait_for_answer(event):
     request_key = fleet_log.make_request_key(event["session_id"], event["tool_name"], event["tool_input"])
-    started, shell, entry_id = time.time(), os.getppid(), None
+    started, shell, entry_id, nonce = time.time(), os.getppid(), None, secrets.token_hex(16)
     session = read_parent_pid(shell)  # Claude Code runs the hook through sh.
     db = fleet_log.open_log()
     try:
@@ -80,16 +86,22 @@ def wait_for_answer(event):
             entry_id = entry_id or find_open_entry(db, request_key)
             if entry_id is None:
                 if time.time() - started > UNRECORDED_SECONDS:
-                    return None
+                    return
                 continue
-            if not check_entry_open(db, entry_id):
-                return None
-            answer = fetch_answer(event)
+            if not fleet_log.check_entry_open(db, entry_id):
+                return
+            try:
+                answer = fetch_answer(event, entry_id, nonce)
+            except ConnectionRefusedError:
+                return
             if answer:
-                return build_decision(event, answer)
+                print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": build_decision(event, answer)}}), flush=True)
+                with db:
+                    fleet_log.resolve_entry(db, entry_id)
+                return
     finally:
         db.close()
-    return None
+    return
 
 
 def main():
@@ -99,16 +111,13 @@ def main():
     except (ValueError, KeyError, TypeError):
         return
     try:
-        decision = wait_for_answer(event)
+        wait_for_answer(event)
     except Exception:
         try:
             with open(os.path.join(fleet_log.find_fleet_home(), "fleet-log-errors.log"), "a") as log:
                 log.write(traceback.format_exc())
         except OSError:
             pass
-        return
-    if decision:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
 
 
 if __name__ == "__main__":
