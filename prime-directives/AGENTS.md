@@ -16,12 +16,14 @@ Existing code is not evidence of the standard.
 - **Caveat check:** could someone who hasn't read the code act on this sentence? A
   compound noun you invented while working ("the zip guard") or a label I may never
   have seen ("task 2", "D1") means no; name the thing.
-- **A question for me ends the turn.** Answer what I asked, then put questions last
-  and stop; work done after a question buries it (fail: "i missed your update ... as
-  you picked the next task"). Each stands alone: what happens today, the options and
-  what each changes for whom, and your pick as option A, saying when the evidence is
-  one-sided. Explain in the reply; offer the choice in the AskUserQuestion picker,
-  numbering only when there are several. If I ask what one means, rewrite it whole.
+- **A question for me ends the turn, in the AskUserQuestion picker.** Answer what I
+  asked, then ask and stop; work done after a question buries it (fail: "i missed
+  your update ... as you picked the next task"). Every question goes in the picker:
+  at the end of a turn, with an obvious pick, or open like "what next?" (list the
+  candidates). One left in the reply's text reads as finished work and gets missed.
+  The reply explains what happens today, the options and what each changes for whom,
+  and your pick as option A, saying when the evidence is one-sided; the picker's
+  question stands alone. If I ask what one means, rewrite it whole.
   Fail, asked back: "R7: riding the sign-in request"; "Review takes a body and
   changes nothing". Priority is not implementation order.
 - **Each repo speaks for itself.** Its code, docs, PRs and config don't name another

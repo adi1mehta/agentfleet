@@ -282,6 +282,25 @@ def test_a_permission_prompt_clears_when_the_turn_ends(fleet):
     assert [report["text"] for report in state["reports"]] == ["The deploy failed, so I left staging as it was."]
 
 
+def test_a_numbered_question_with_options_is_a_hail(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message=(
+        "The release notes are updated.\n\nNothing else waits on me until the release is out.\n\n"
+        "1. **Should I remove the leftover search worktree?** Its pull request has merged.\n"
+        "   - **A (my pick):** leave it for that session to clean up.\n   - **B:** remove it now."
+    )))
+    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message=(
+        "**Does the order of the two deploys matter?** No. Nothing in the client sends the new header yet."
+    )))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    [hail] = state["hails"]
+    assert hail["ship"] == "checkout"
+    assert hail["text"].startswith("1. **Should I remove the leftover search worktree?**")
+    assert hail["text"].endswith("remove it now.")
+    assert [report["ship"] for report in state["reports"]] == ["search"]
+
+
 def test_questions_under_a_heading_are_one_hail(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
     fleet.send_hook(build_event("Stop", last_assistant_message=(
