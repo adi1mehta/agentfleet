@@ -35,7 +35,7 @@ The repo is public, so the prime directives, skills and docs use neutral example
 | Hook | Runs on | Does |
 |---|---|---|
 | `fleet-log.py` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` on `AskUserQuestion`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `SessionEnd` | Records ships, hails and reports in the fleet log; prints nothing, so it never answers or blocks; its errors go to `~/.agentfleet/fleet-log-errors.log` |
-| `wait-for-bridge-answer.py` | `PermissionRequest`, with a one-day timeout | Waits while the picker or permission prompt stays open, asking the bridge every half second for your answer to that exact request; prints the answer as Claude Code's decision, or nothing once the prompt is answered in the terminal, dismissed or its session ends |
+| `wait-for-bridge-answer.py` | `PermissionRequest`, with a one-day timeout | Waits while the picker or permission prompt stays open, asking the bridge every half second for your answer to that exact request; prints the answer as Claude Code's decision, or nothing once the prompt is answered in the terminal, dismissed, no bridge runs or its session ends |
 | `check-code-style.py` | `PostToolUse` on `Bash` | After a `git commit`, reports the branch's comment ratio and new names against `rules/code.md` |
 | `list-merged-worktrees.py` | `UserPromptSubmit` | When the prompt says "merged", lists worktrees and branches whose pull request merged; extra folders to search go in `~/.agentfleet/repo-globs` |
 | `remind-after-compaction.py` | `SessionStart` after a compaction | Puts the writing section of the prime directives and `rules/code.md` back in front of Claude |
@@ -49,10 +49,10 @@ The repo is public, so the prime directives, skills and docs use neutral example
 
 Answers never pass through the fleet log, since any session can write it:
 
-1. `fleet-log.py` stores a request key on each picker and permission hail: a hash of the session, the tool and its input.
-2. `wait-for-bridge-answer.py` sends `serve.py` the same session, tool and input on `POST /api/waits` every half second. The server works out the key itself and keeps the request in memory; a request not asked about for five seconds is no longer answerable.
-3. `/api/fleet` adds that request, with its full input, to the hail whose key and session match, and the page shows that input rather than the hail's text.
-4. Your answer is checked against the request (every question of a picker answered; allow or deny for a command) and held in memory. The hook's next ask takes it, the server closes the hail, and the hook prints it. An answer goes to one ask only, so the same command asked again waits for its own answer.
+1. `fleet-log.py` stores a request key on each picker and permission hail: a hash of the session, the tool and its input. When that tool finishes, it closes the hail with the same key, and no other.
+2. `wait-for-bridge-answer.py` finds its hail by that key, then sends `serve.py` the session, tool, input, hail id and a random code of its own on `POST /api/waits` every half second. The server works out the request key from the input and keeps the request in memory under a key made from it and the hook's code; a request not asked about for five seconds is dropped with any answer to it. When nothing listens on the port, the hook stops and the prompt stays in the terminal.
+3. `/api/fleet` adds the request, with its full input, to the hail it names, but only for the paired page. The page shows that input rather than the hail's text.
+4. Your answer is checked against the request (every question of a picker answered; allow or deny for a command) and refused if the hail is already closed. It is held in memory until that hook's next ask takes it; the hook prints it and closes its hail. Only the hook that asked can take it, so the same command asked again later waits for its own answer.
 
 `bridge/fleet_log.py` is the one module that reads and writes the fleet log; the hook and the server both import it. What each hail and report means, and what clears it, is in `docs/bridge.md`.
 
@@ -62,7 +62,7 @@ Answers never pass through the fleet log, since any session can write it:
 
 Every session runs as you and can reach 127.0.0.1, so answers need more than that. When `serve.py` starts it makes a pairing code and a separate page key, both random and kept only in memory, and prints `http://127.0.0.1:1701/#pair=<code>`. The page that opens the link trades the code for the key once (`POST /api/pair`), keeps the key in its own storage and sends it as `X-Bridge-Key`; every answer, dismissal and mark-read without it is refused. A restart makes a new code and key.
 
-This doesn't stop a session that started the bridge itself and so saw the link, one that stops the bridge and answers on its port instead, one that drives your own browser, or one that reads the key from your browser's files.
+This doesn't stop a session that started the bridge itself and so saw the link, any process that listens on the bridge's port while the bridge is down, one that drives your own browser, or one that reads the key from your browser's files.
 
 ## Specs are flow map artifacts; the docs describe what is built
 
