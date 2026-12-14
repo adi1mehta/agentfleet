@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentfleet bridge</title>
+<style>
+:root {
+  --bg: #070b17; --panel: #0e1424; --line: #1d2740; --text: #e6ebf5; --muted: #8b95ab;
+  --working: #4c9bff; --report: #39c07f; --asks: #ff5a5f; --idle: #7d8799;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 18px; padding: 14px 22px; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; font-size: 17px; letter-spacing: .02em; }
+.brand span { color: var(--muted); font-weight: 500; }
+.counts { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip { padding: 3px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; }
+.chip b { margin-left: 4px; }
+button.chip { font-family: inherit; }
+.picked-ring { fill: none; stroke: #fff; stroke-width: 1.5; stroke-dasharray: 3 3; }
+.chip.hails b { color: var(--asks); } .chip.reports b { color: var(--report); } .chip.idle b { color: var(--idle); } .chip.working b { color: var(--working); }
+.updated { margin-left: auto; color: var(--muted); font-size: 12px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: calc(100vh - 56px); }
+.chart { position: relative; padding: 10px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.legend { display: flex; gap: 16px; padding: 4px 12px 12px; color: var(--muted); font-size: 12px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.empty { color: var(--muted); padding: 40px 20px; text-align: center; }
+aside { border-left: 1px solid var(--line); padding: 16px 18px; overflow-y: auto; max-height: calc(100vh - 56px); }
+aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 6px 0 10px; }
+aside h2 + div { margin-bottom: 22px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--idle); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+.card.hail { border-left-color: var(--asks); } .card.report { border-left-color: var(--report); }
+.card.picked { outline: 1px solid var(--working); }
+.meta { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.meta b { color: var(--text); font-weight: 600; }
+.kind { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 4px; margin-right: 6px; background: rgba(255, 90, 95, .15); color: var(--asks); }
+.text { white-space: pre-wrap; word-break: break-word; }
+.report .text { max-height: 8.7em; overflow: hidden; }
+.report.open .text { max-height: none; }
+.question { margin-top: 8px; font-weight: 600; }
+.options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.options span { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 12px; }
+.actions { display: flex; gap: 10px; margin-top: 8px; }
+button, .card a { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; text-decoration: none; }
+button:hover, .card a:hover { border-color: var(--muted); }
+.none { color: var(--muted); font-size: 13px; }
+.ship { cursor: pointer; }
+.ship text { fill: var(--muted); font-size: 13px; }
+.repo { fill: #fff; font-size: 15px; font-weight: 700; paint-order: stroke; stroke: #070b17; stroke-width: 3px; }
+.ship.asks text { fill: var(--text); }
+.pulse { fill: none; stroke: var(--asks); animation: pulse 1.6s ease-out infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes pulse { from { opacity: .9; transform: scale(.6); } to { opacity: 0; transform: scale(1.8); } }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); max-height: none; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">agentfleet <span>bridge</span></div>
+  <div class="counts">
+    <span class="chip">Ships<b id="count-ships">0</b></span>
+    <span class="chip hails">Hails<b id="count-hails">0</b></span>
+    <span class="chip reports">Reports<b id="count-reports">0</b></span>
+    <span class="chip working">Working<b id="count-working">0</b></span>
+    <button class="chip idle" id="step-idle" title="Step through idle ships">Idle crew<b id="count-idle">0</b></button>
+  </div>
+  <div class="updated" id="updated"></div>
+</header>
+<main>
+  <section class="chart">
+    <svg id="chart" viewBox="0 0 1200 560" role="img" aria-label="Star chart of sessions around their repos"></svg>
+    <div class="legend">
+      <span><i style="background:var(--working)"></i>Working</span>
+      <span><i style="background:var(--asks)"></i>Asks you</span>
+      <span><i style="background:var(--report)"></i>Report unread</span>
+      <span><i style="background:var(--idle)"></i>Idle</span>
+    </div>
+  </section>
+  <aside>
+    <h2>Waiting on you</h2>
+    <div id="hails"></div>
+    <h2>Reports</h2>
+    <div id="reports"></div>
+  </aside>
+</main>
+<script>
+const SVG = "http://www.w3.org/2000/svg";
+const KIND_LABELS = { question: "Question", picker: "Picker", permission: "Permission", pr: "PR to merge" };
+const openReports = new Set();
+let pickedSession = null;
+let lastFleet = null;
+let idleStep = -1;
+
+function makeElement(tag, attrs = {}, parent) {
+  const el = tag.includes(":") || ["svg", "g", "circle", "ellipse", "path", "text", "title", "defs", "radialGradient", "stop", "rect"].includes(tag)
+    ? document.createElementNS(SVG, tag) : document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "text") el.textContent = value; else el.setAttribute(key, value);
+  }
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+function hashText(text) {
+  let h = 2166136261;
+  for (const ch of text) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+function makeRandom(seed) {
+  return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+}
+
+function describeAge(seconds) {
+  const age = Date.now() / 1000 - seconds;
+  if (age < 60) return "just now";
+  if (age < 3600) return `${Math.floor(age / 60)}m ago`;
+  if (age < 86400) return `${Math.floor(age / 3600)}h ago`;
+  return `${Math.floor(age / 86400)}d ago`;
+}
+
+function drawChart(fleet) {
+  const svg = document.getElementById("chart");
+  svg.replaceChildren();
+  const planets = fleet.planets;
+  const columns = Math.max(1, Math.min(3, planets.length));
+  const rows = Math.max(1, Math.ceil(planets.length / columns));
+  const width = 1200, cellHeight = 250, height = Math.max(560, rows * cellHeight + 40);
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+  const defs = makeElement("defs", {}, svg);
+  const random = makeRandom(7);
+  for (let i = 0; i < 170; i++) {
+    makeElement("circle", { cx: random() * width, cy: random() * height, r: random() * 1.2 + 0.2, fill: "#c9d4ff", opacity: random() * 0.6 + 0.15 }, svg);
+  }
+  if (!planets.length) {
+    makeElement("text", { x: width / 2, y: height / 2, "text-anchor": "middle", fill: "#8b95ab", "font-size": 16, text: "No ships in orbit. Start a Claude Code session and it appears here." }, svg);
+    return;
+  }
+
+  const ships = Object.fromEntries(fleet.ships.map(ship => [ship.session_id, ship]));
+  const margin = 100, cellWidth = (width - 2 * margin) / columns;
+  planets.forEach((planet, index) => {
+    const hue = hashText(planet.repo) % 360;
+    const column = index % columns, row = Math.floor(index / columns);
+    const jitter = makeRandom(hashText(planet.repo));
+    const cx = margin + cellWidth * (column + 0.5) + (jitter() - 0.5) * 30;
+    const cy = 30 + cellHeight * (row + 0.5) + (jitter() - 0.5) * 30;
+    const radius = Math.min(46, 26 + planet.ships.length * 4);
+    const orbit = radius + 44;
+
+    const gradient = makeElement("radialGradient", { id: `planet-${index}`, cx: "35%", cy: "35%", r: "70%" }, defs);
+    makeElement("stop", { offset: "0%", "stop-color": `hsl(${hue} 70% 72%)` }, gradient);
+    makeElement("stop", { offset: "70%", "stop-color": `hsl(${hue} 55% 38%)` }, gradient);
+    makeElement("stop", { offset: "100%", "stop-color": `hsl(${hue} 60% 16%)` }, gradient);
+
+    makeElement("ellipse", { cx, cy, rx: orbit, ry: orbit * 0.62, fill: "none", stroke: "#2a3656", "stroke-dasharray": "3 5" }, svg);
+    makeElement("circle", { cx, cy, r: radius, fill: `url(#planet-${index})` }, svg);
+    makeElement("text", { class: "repo", x: cx, y: cy + 5, "text-anchor": "middle", text: planet.repo }, svg);
+
+    const start = (hashText(planet.repo) % 360) * Math.PI / 180;
+    planet.ships.forEach((sessionId, n) => {
+      const ship = ships[sessionId];
+      const angle = start + (n * 2 * Math.PI) / planet.ships.length;
+      const x = cx + Math.cos(angle) * orbit, y = cy + Math.sin(angle) * orbit * 0.62;
+      const heading = (Math.atan2(Math.cos(angle) * 0.62, -Math.sin(angle)) * 180) / Math.PI;
+      const color = `var(--${ship.state})`;
+      const group = makeElement("g", { class: `ship ${ship.state}`, "data-session": sessionId }, svg);
+      makeElement("title", { text: `${ship.name}: ${ship.state}${ship.mission ? `\n${ship.mission}` : ""}` }, group);
+      if (ship.state === "asks") makeElement("circle", { class: "pulse", cx: x, cy: y, r: 14, "stroke-width": 2 }, group);
+      if (sessionId === pickedSession) makeElement("circle", { class: "picked-ring", cx: x, cy: y, r: 17 }, group);
+      makeElement("path", { d: "M 9 0 L -6 -6 L -3 0 L -6 6 Z", fill: color, transform: `translate(${x} ${y}) rotate(${heading})` }, group);
+      const label = ship.name.length > 20 ? `${ship.name.slice(0, 19)}…` : ship.name;
+      const across = Math.cos(angle), anchor = across > 0.3 ? "start" : across < -0.3 ? "end" : "middle";
+      const lx = cx + across * (orbit + 14), ly = cy + Math.sin(angle) * (orbit * 0.62 + 16) + 4;
+      makeElement("text", { x: lx, y: ly, "text-anchor": anchor, text: label }, group);
+      group.addEventListener("click", () => pickSession(sessionId));
+    });
+  });
+}
+
+function pickSession(sessionId) {
+  pickedSession = pickedSession === sessionId ? null : sessionId;
+  document.querySelectorAll(".card").forEach(card => card.classList.toggle("picked", card.dataset.session === pickedSession));
+  const first = document.querySelector(`.card[data-session="${pickedSession}"]`);
+  if (first) first.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (lastFleet) drawChart(lastFleet);
+}
+
+document.getElementById("step-idle").addEventListener("click", () => {
+  const idle = lastFleet ? lastFleet.ships.filter(ship => ship.state === "idle") : [];
+  if (!idle.length) return;
+  idleStep = (idleStep + 1) % idle.length;
+  pickedSession = null;
+  pickSession(idle[idleStep].session_id);
+});
+
+function drawMeta(card, entry, kindLabel) {
+  const meta = makeElement("div", { class: "meta" }, card);
+  if (kindLabel) makeElement("span", { class: "kind", text: kindLabel }, meta);
+  makeElement("b", { text: entry.ship }, meta);
+  meta.append(` · ${entry.repo || "unknown"} · ${describeAge(entry.created_at)}`);
+}
+
+function drawHails(hails) {
+  const box = document.getElementById("hails");
+  box.replaceChildren();
+  if (!hails.length) { makeElement("div", { class: "none", text: "Nothing waits on you." }, box); return; }
+  for (const hail of hails) {
+    const card = makeElement("div", { class: "card hail", "data-session": hail.session_id }, box);
+    drawMeta(card, hail, KIND_LABELS[hail.kind] || hail.kind);
+    if (hail.kind === "picker" && hail.options) {
+      for (const item of hail.options) {
+        makeElement("div", { class: "question", text: item.question }, card);
+        const options = makeElement("div", { class: "options" }, card);
+        for (const label of item.options) makeElement("span", { text: label }, options);
+      }
+    } else {
+      makeElement("div", { class: "text", text: hail.text }, card);
+    }
+    if (hail.url) {
+      const actions = makeElement("div", { class: "actions" }, card);
+      makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
+    }
+  }
+}
+
+function drawReports(reports) {
+  const box = document.getElementById("reports");
+  box.replaceChildren();
+  if (!reports.length) { makeElement("div", { class: "none", text: "No unread reports." }, box); return; }
+  for (const report of reports) {
+    const card = makeElement("div", { class: `card report${openReports.has(report.id) ? " open" : ""}`, "data-session": report.session_id }, box);
+    drawMeta(card, report);
+    makeElement("div", { class: "text", text: report.text }, card);
+    const actions = makeElement("div", { class: "actions" }, card);
+    const toggle = makeElement("button", { text: openReports.has(report.id) ? "Less" : "More" }, actions);
+    toggle.addEventListener("click", () => {
+      if (openReports.has(report.id)) openReports.delete(report.id); else openReports.add(report.id);
+      refreshBridge();
+    });
+    const done = makeElement("button", { text: "Mark read" }, actions);
+    done.addEventListener("click", async () => {
+      await fetch(`/api/entries/${report.id}/resolve`, { method: "POST" });
+      refreshBridge();
+    });
+  }
+}
+
+async function refreshBridge() {
+  try {
+    const fleet = await (await fetch("/api/fleet")).json();
+    const working = fleet.ships.filter(ship => ship.state === "working").length;
+    for (const [key, value] of Object.entries({ ...fleet.counts, working })) {
+      const el = document.getElementById(`count-${key}`);
+      if (el) el.textContent = value;
+    }
+    document.title = fleet.counts.hails ? `(${fleet.counts.hails}) agentfleet bridge` : "agentfleet bridge";
+    lastFleet = fleet;
+    drawChart(fleet);
+    drawHails(fleet.hails);
+    drawReports(fleet.reports);
+    if (pickedSession) document.querySelectorAll(".card").forEach(card => card.classList.toggle("picked", card.dataset.session === pickedSession));
+    document.getElementById("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+  } catch (error) {
+    document.getElementById("updated").textContent = "Bridge server is not answering";
+  }
+}
+
+refreshBridge();
+setInterval(refreshBridge, 3000);
+</script>
+</body>
+</html>
