@@ -87,6 +87,13 @@ def resolve_entry(db, entry_id, kind):
     return cursor.rowcount > 0
 
 
+def resolve_reports(db, through_id):
+    db.execute(
+        "UPDATE entries SET resolved_at = ? WHERE kind = 'report' AND id <= ? AND resolved_at IS NULL",
+        (time.time(), through_id),
+    )
+
+
 def mark_ship_left(db, session_id):
     save_ship(db, session_id, status="left", left_at=time.time())
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))

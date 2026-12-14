@@ -112,6 +112,9 @@ class Bridge:
         except urllib.error.HTTPError as error:
             return error.code
 
+    def mark_all_read(self, through_id):
+        return self.send_request(f"/api/reports/resolve?through={through_id}", "POST", {"Origin": self.base})
+
     def read_page(self):
         with urllib.request.urlopen(self.base + "/", timeout=5) as response:
             return response.read().decode()
@@ -274,15 +277,21 @@ def test_questions_under_a_heading_are_one_hail(fleet):
     assert [report["ship"] for report in state["reports"]] == ["search"]
 
 
-def test_a_newer_report_replaces_the_older_and_your_next_prompt_clears_it(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+def test_each_report_stays_until_you_mark_it_read(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
     fleet.send_hook(build_event("Stop", last_assistant_message="First pass done."))
-    fleet.send_hook(build_event("Stop", last_assistant_message="Both passes done."))
-    with fleet.start_bridge() as bridge:
-        assert [report["text"] for report in bridge.read_fleet()["reports"]] == ["Both passes done."]
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the docs"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Docs done too."))
+    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
     with fleet.start_bridge() as bridge:
-        assert bridge.read_fleet()["reports"] == []
+        state = bridge.read_fleet()
+        assert [report["text"] for report in state["reports"]] == ["Search is fixed.", "Docs done too.", "First pass done."]
+        assert find_ship(state, "checkout")["state"] == "report"
+        fleet.send_hook(build_event("Stop", last_assistant_message="Arrived after you looked."))
+        assert bridge.mark_all_read(state["reports"][0]["id"]) == 200
+        state = bridge.read_fleet()
+    assert [report["text"] for report in state["reports"]] == ["Arrived after you looked."]
+    assert find_ship(state, "search")["state"] == "idle"
 
 
 def test_a_session_can_report_while_the_bridge_waits_on_github(fleet):
