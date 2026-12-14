@@ -79,6 +79,14 @@ def resolve_entries(db, session_id, kinds):
     )
 
 
+def count_open_entries(db, session_id, kinds):
+    marks = ", ".join("?" for _ in kinds)
+    return db.execute(
+        f"SELECT COUNT(*) FROM entries WHERE session_id = ? AND kind IN ({marks}) AND resolved_at IS NULL",
+        (session_id, *kinds),
+    ).fetchone()[0]
+
+
 def resolve_entry(db, entry_id, kind):
     cursor = db.execute(
         "UPDATE entries SET resolved_at = ? WHERE id = ? AND kind = ? AND resolved_at IS NULL",

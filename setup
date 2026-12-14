@@ -51,8 +51,8 @@ wanted = [
     ("PostToolUse", "Bash", "check-code-style.py", 30),
     ("UserPromptSubmit", None, "list-merged-worktrees.py", 30),
     *((event, matcher, "fleet-log.py", 10) for event, matcher in (
-        ("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "AskUserQuestion"),
-        ("PostToolUse", None), ("Notification", None), ("Stop", None), ("SessionEnd", None),
+        ("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "AskUserQuestion"), ("PermissionRequest", None),
+        ("PostToolUse", None), ("PostToolUseFailure", None), ("Notification", None), ("Stop", None), ("SessionEnd", None),
     )),
 ]
 settings = json.load(open(path)) if os.path.exists(path) else {}

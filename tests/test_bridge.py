@@ -190,6 +190,29 @@ def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
         assert bridge.read_fleet()["hails"] == []
 
 
+def test_an_open_picker_is_one_hail_when_claude_code_also_asks_for_permission(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    questions = [{"question": "Which payment provider?", "header": "Provider", "multiSelect": False,
+                  "options": [{"label": "Stripe", "description": "a"}, {"label": "Adyen", "description": "b"}]}]
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": questions}))
+    fleet.send_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input={"questions": questions}))
+    fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission"))
+    with fleet.start_bridge() as bridge:
+        assert [hail["kind"] for hail in bridge.read_fleet()["hails"]] == ["picker"]
+
+
+def test_a_permission_hail_names_the_command_until_it_runs_or_fails(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input={"command": "make deploy\n  --env staging", "description": "Deploy"}))
+    fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission to use Bash"))
+    with fleet.start_bridge() as bridge:
+        assert [(hail["kind"], hail["text"]) for hail in bridge.read_fleet()["hails"]] == [("permission", "Bash: make deploy")]
+
+    fleet.send_hook(build_event("PostToolUseFailure", tool_name="Bash", tool_input={"command": "make deploy"}, error="exit status 2"))
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["hails"] == []
+
+
 def test_a_permission_prompt_is_a_hail_until_the_next_tool_runs(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission to use Bash"))
@@ -341,8 +364,8 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
         event: [matcher for matcher, command in pairs if "fleet-log.py" in command] for event, pairs in registered.items()
     }
     assert {event: matchers for event, matchers in fleet_log_matchers.items() if matchers} == {
-        "SessionStart": [None], "UserPromptSubmit": [None], "PreToolUse": ["AskUserQuestion"], "PostToolUse": [None],
-        "Notification": [None], "Stop": [None], "SessionEnd": [None],
+        "SessionStart": [None], "UserPromptSubmit": [None], "PreToolUse": ["AskUserQuestion"], "PermissionRequest": [None],
+        "PostToolUse": [None], "PostToolUseFailure": [None], "Notification": [None], "Stop": [None], "SessionEnd": [None],
     }
     assert [command for _, command in registered["UserPromptSubmit"] if "list-merged-worktrees" in command] == [
         f"{old_command} || true"

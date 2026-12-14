@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import fleet_log  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
+TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
 NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
 
@@ -25,6 +26,11 @@ def find_question(message):
 
 def read_first_line(text):
     return next((line.strip() for line in text.splitlines() if line.strip()), "")[:200]
+
+
+def describe_tool_call(tool_name, tool_input):
+    detail = next((str(tool_input[key]) for key in TOOL_DETAIL_KEYS if tool_input.get(key)), "")
+    return f"{tool_name}: {read_first_line(detail)}" if detail else tool_name
 
 
 def record_pull_request(db, session, event):
@@ -54,14 +60,19 @@ def record_event(db, event):
         ]
         fleet_log.save_ship(db, session, cwd)
         fleet_log.add_entry(db, session, "picker", "\n".join(q["question"] for q in options), options=options)
-    elif name == "PostToolUse":
+    elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
+        fleet_log.save_ship(db, session, cwd)
+        fleet_log.add_entry(db, session, "permission", describe_tool_call(event.get("tool_name", ""), event.get("tool_input") or {}))
+    elif name in ("PostToolUse", "PostToolUseFailure"):
         kinds = ("permission", "picker") if event.get("tool_name") == "AskUserQuestion" else ("permission",)
         fleet_log.resolve_entries(db, session, kinds)
-        if event.get("tool_name") == "Bash":
+        if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
     elif name == "Notification" and event.get("notification_type") == "permission_prompt":
-        fleet_log.save_ship(db, session, cwd)
-        fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
+        # Claude Code sends this about six seconds into any wait, the picker's and PermissionRequest's included.
+        if not fleet_log.count_open_entries(db, session, ("permission", "picker")):
+            fleet_log.save_ship(db, session, cwd)
+            fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
     elif name == "Stop":
         message = event.get("last_assistant_message") or ""
         fleet_log.save_ship(db, session, cwd, status="idle")
