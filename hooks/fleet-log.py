@@ -14,12 +14,18 @@ PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
 NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
+MARKDOWN_HEADING = re.compile(r"^#{1,6}[ \t].*$", re.M)
+NUMBERED_QUESTION = re.compile(r"^[ \t]*\d+[.)][ \t]+(?:\*\*[^*\n]*\?\*\*|[^\n]*\?[ \t]*$)", re.M)
 
 
 def find_question(message):
     heading = QUESTIONS_HEADING.search(message)
     if heading:
         return NEXT_HEADING.split(message[heading.end():], maxsplit=1)[0].strip() or None
+    last_section = MARKDOWN_HEADING.split(message)[-1]
+    numbered = NUMBERED_QUESTION.search(last_section)
+    if numbered:
+        return last_section[numbered.start():].strip()
     paragraphs = [part.strip() for part in message.strip().split("\n\n") if part.strip()]
     return paragraphs[-1] if paragraphs and paragraphs[-1].endswith("?") else None
 
