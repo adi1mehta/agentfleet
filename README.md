@@ -17,7 +17,7 @@ Your own repo names, teammates and real examples go in your captain's log, `~/.a
 
 ## Install
 
-`setup` moves anything it replaces into `~/.agentfleet/replaced/<time>/`, and a second run changes nothing.
+`setup` backs up each file it replaces to `~/.agentfleet/backups/<time>/` before linking the repo's copy in its place, and a second run changes nothing.
 
 ```
 ./setup --host claude

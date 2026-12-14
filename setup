@@ -7,15 +7,15 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 FLEET_HOME="${AGENTFLEET_HOME:-$HOME/.agentfleet}"
 CLAUDE_DIR="${CLAUDE_HOME:-$HOME/.claude}"
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
-REPLACED="$FLEET_HOME/replaced/$(date +%Y%m%d-%H%M%S)"
+BACKUPS="$FLEET_HOME/backups/$(date +%Y%m%d-%H%M%S)"
 SKILLS=(academy runbook prune-tests)
 CODEX_MARKER="<!-- written by agentfleet setup; edit the repo or your captain's log, then rerun it -->"
 
 back_up() {
   local target="$1" relative="$2"
-  mkdir -p "$REPLACED/$(dirname "$relative")"
-  mv "$target" "$REPLACED/$relative"
-  echo "  moved your $relative to $REPLACED/$relative"
+  mkdir -p "$BACKUPS/$(dirname "$relative")"
+  mv "$target" "$BACKUPS/$relative"
+  echo "  backed up your $relative to $BACKUPS/$relative"
 }
 
 link_path() {
