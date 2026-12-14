@@ -16,6 +16,7 @@ PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
 SHIP_POLL_SECONDS = 5
 PR_POLL_SECONDS = 60
 RESOLVE_PATH = re.compile(r"^/api/entries/(\d+)/resolve$")
+RESOLVE_ALL_PATH = re.compile(r"^/api/reports/resolve\?through=(\d+)$")
 
 
 def read_running_sessions():
@@ -107,13 +108,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.verify_local_origin():
             return
-        match = RESOLVE_PATH.match(self.path)
-        if not match:
+        match, match_all = RESOLVE_PATH.match(self.path), RESOLVE_ALL_PATH.match(self.path)
+        if not (match or match_all):
             self.send_body(404, "text/plain", b"not found")
             return
         db = fleet_log.open_log()
         with db:
-            found = fleet_log.resolve_entry(db, int(match.group(1)), "report")
+            if match_all:
+                fleet_log.resolve_reports(db, int(match_all.group(1)))
+                found = True
+            else:
+                found = fleet_log.resolve_entry(db, int(match.group(1)), "report")
         db.close()
         self.send_body(200 if found else 404, "text/plain", b"ok" if found else b"not found")
 

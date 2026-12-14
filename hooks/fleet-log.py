@@ -51,7 +51,7 @@ def record_event(db, event):
         fleet_log.save_ship(db, session, cwd, status="idle", left_at=None)
     elif name == "UserPromptSubmit":
         fleet_log.save_ship(db, session, cwd, status="working", mission=read_first_line(event.get("prompt", "")))
-        fleet_log.resolve_entries(db, session, (*fleet_log.BLOCKING_KINDS, "report"))
+        fleet_log.resolve_entries(db, session, fleet_log.BLOCKING_KINDS)
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [
@@ -76,7 +76,7 @@ def record_event(db, event):
     elif name == "Stop":
         message = event.get("last_assistant_message") or ""
         fleet_log.save_ship(db, session, cwd, status="idle")
-        fleet_log.resolve_entries(db, session, (*fleet_log.BLOCKING_KINDS, "report"))
+        fleet_log.resolve_entries(db, session, fleet_log.BLOCKING_KINDS)
         question = find_question(message)
         if question:
             fleet_log.add_entry(db, session, "question", question)

@@ -45,6 +45,7 @@ aside h2 + div { margin-bottom: 22px; }
 .actions { display: flex; gap: 10px; margin-top: 8px; }
 button, .card a { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; text-decoration: none; }
 button:hover, .card a:hover { border-color: var(--muted); }
+.mark-all { margin-bottom: 10px; }
 .none { color: var(--muted); font-size: 13px; }
 .ship { cursor: pointer; }
 .ship text { fill: var(--muted); font-size: 13px; }
@@ -230,6 +231,13 @@ function drawReports(reports) {
   const box = document.getElementById("reports");
   box.replaceChildren();
   if (!reports.length) { makeElement("div", { class: "none", text: "No unread reports." }, box); return; }
+  if (reports.length > 1) {
+    const markAll = makeElement("button", { class: "mark-all", text: `Mark all ${reports.length} read` }, box);
+    markAll.addEventListener("click", async () => {
+      await fetch(`/api/reports/resolve?through=${Math.max(...reports.map(report => report.id))}`, { method: "POST" });
+      refreshBridge();
+    });
+  }
   for (const report of reports) {
     const card = makeElement("div", { class: `card report${openReports.has(report.id) ? " open" : ""}`, "data-session": report.session_id }, box);
     drawMeta(card, report);
