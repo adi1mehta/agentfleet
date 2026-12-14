@@ -11,6 +11,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import fleet_log  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
+HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
+QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
 NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
@@ -39,8 +42,13 @@ def describe_tool_call(tool_name, tool_input):
     return f"{tool_name}: {read_first_line(detail)}" if detail else tool_name
 
 
+def detect_pr_create(command):
+    bare = QUOTED.sub("''", HEREDOC.sub(lambda heredoc: heredoc.group(3), command))
+    return bool(PR_CREATE.search(bare))
+
+
 def record_pull_request(db, session, event):
-    if "gh pr create" not in str(event.get("tool_input", {}).get("command", "")):
+    if not detect_pr_create(str(event.get("tool_input", {}).get("command", ""))):
         return
     match = PR_URL.search(json.dumps(event.get("tool_response", "")))
     if not match:

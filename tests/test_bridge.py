@@ -232,8 +232,19 @@ def test_a_pull_request_waits_on_you_until_github_says_merged(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event(
         "PostToolUse", tool_name="Bash",
-        tool_input={"command": "gh pr create --draft --title 'Add refunds'"},
-        tool_response={"stdout": "https://github.com/acme/api/pull/42\n", "stderr": ""},
+        tool_input={"command": "cat > test_pr.py <<'EOF'\nrun('gh pr create --draft')\nEOF\npytest -q"},
+        tool_response={"stdout": "E  assert 'https://github.com/acme/api/pull/7' == ''\n1 failed\n", "stderr": ""},
+    ))
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": 'grep -h "gh pr create" logs/*.jsonl | tail -1'},
+        tool_response={"stdout": '{"command": "gh pr create", "url": "https://github.com/acme/api/pull/8"}\n', "stderr": ""},
+    ))
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["hails"] == []
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash",
+        tool_input={"command": "cat > body.md <<'EOF'\nRefunds.\nEOF\ngh pr create --draft --body-file body.md 2>&1 | tail -1"},
+        tool_response={"stdout": "gh event listen --resource https://github.com/acme/api/pull/42 --event merged\n", "stderr": ""},
     ))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
@@ -255,19 +266,16 @@ def test_the_message_naming_a_pull_request_goes_on_its_hail(fleet):
             tool_input={"command": f"gh pr create --draft --title 'Change {number}'"},
             tool_response={"stdout": f"https://github.com/acme/api/pull/{number}\n", "stderr": ""},
         ))
-    message = "I've opened draft PR #42: https://github.com/acme/api/pull/42\n\nStill to do: the refund email."
-    fleet.send_hook(build_event("Stop", last_assistant_message=message))
+    linked = "I've opened draft PR #42: https://github.com/acme/api/pull/42\n\nStill to do: the refund email."
+    short = "I fixed the review findings on api#4. Still to do: one more test."
+    fleet.send_hook(build_event("Stop", last_assistant_message=linked))
+    fleet.send_hook(build_event("Stop", last_assistant_message=short))
+    fleet.send_hook(build_event("Stop", last_assistant_message="#42 is live on staging."))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The search fix in web#42 is unrelated."))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert [(hail["url"][-2:], hail["text"]) for hail in state["hails"]] == [
-        ("/4", "PR #4 waits for you to mark ready and merge"), ("42", message),
-    ]
-    assert state["reports"] == []
-
-    fleet.send_hook(build_event("Stop", last_assistant_message="The refund email is done too."))
-    with fleet.start_bridge() as bridge:
-        state = bridge.read_fleet()
-    assert [report["text"] for report in state["reports"]] == ["The refund email is done too."]
+    assert [(hail["url"][-2:], hail["text"]) for hail in state["hails"]] == [("/4", short), ("42", "#42 is live on staging.")]
+    assert [report["text"] for report in state["reports"]] == ["The search fix in web#42 is unrelated."]
 
 
 def test_a_session_that_exits_leaves_orbit_with_its_report(fleet):
