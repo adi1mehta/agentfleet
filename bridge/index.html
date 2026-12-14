@@ -87,7 +87,7 @@ const KIND_LABELS = { question: "Question", picker: "Picker", permission: "Permi
 const openReports = new Set();
 let pickedSession = null;
 
-function make(tag, attrs = {}, parent) {
+function makeElement(tag, attrs = {}, parent) {
   const el = tag.includes(":") || ["svg", "g", "circle", "ellipse", "path", "text", "title", "defs", "radialGradient", "stop", "rect"].includes(tag)
     ? document.createElementNS(SVG, tag) : document.createElement(tag);
   for (const [key, value] of Object.entries(attrs)) {
@@ -103,7 +103,7 @@ function hashText(text) {
   return h >>> 0;
 }
 
-function seeded(seed) {
+function makeRandom(seed) {
   return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 }
 
@@ -124,13 +124,13 @@ function drawChart(fleet) {
   const width = 1000, cellHeight = 250, height = Math.max(560, rows * cellHeight + 40);
   svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
 
-  const defs = make("defs", {}, svg);
-  const random = seeded(7);
+  const defs = makeElement("defs", {}, svg);
+  const random = makeRandom(7);
   for (let i = 0; i < 170; i++) {
-    make("circle", { cx: random() * width, cy: random() * height, r: random() * 1.2 + 0.2, fill: "#c9d4ff", opacity: random() * 0.6 + 0.15 }, svg);
+    makeElement("circle", { cx: random() * width, cy: random() * height, r: random() * 1.2 + 0.2, fill: "#c9d4ff", opacity: random() * 0.6 + 0.15 }, svg);
   }
   if (!planets.length) {
-    make("text", { x: width / 2, y: height / 2, "text-anchor": "middle", fill: "#8b95ab", "font-size": 16, text: "No ships in orbit. Start a Claude Code session and it appears here." }, svg);
+    makeElement("text", { x: width / 2, y: height / 2, "text-anchor": "middle", fill: "#8b95ab", "font-size": 16, text: "No ships in orbit. Start a Claude Code session and it appears here." }, svg);
     return;
   }
 
@@ -139,20 +139,20 @@ function drawChart(fleet) {
   planets.forEach((planet, index) => {
     const hue = hashText(planet.repo) % 360;
     const column = index % columns, row = Math.floor(index / columns);
-    const jitter = seeded(hashText(planet.repo));
+    const jitter = makeRandom(hashText(planet.repo));
     const cx = cellWidth * (column + 0.5) + (jitter() - 0.5) * 40;
     const cy = 30 + cellHeight * (row + 0.5) + (jitter() - 0.5) * 30;
     const radius = Math.min(46, 26 + planet.ships.length * 4);
     const orbit = radius + 44;
 
-    const gradient = make("radialGradient", { id: `planet-${index}`, cx: "35%", cy: "35%", r: "70%" }, defs);
-    make("stop", { offset: "0%", "stop-color": `hsl(${hue} 70% 72%)` }, gradient);
-    make("stop", { offset: "70%", "stop-color": `hsl(${hue} 55% 38%)` }, gradient);
-    make("stop", { offset: "100%", "stop-color": `hsl(${hue} 60% 16%)` }, gradient);
+    const gradient = makeElement("radialGradient", { id: `planet-${index}`, cx: "35%", cy: "35%", r: "70%" }, defs);
+    makeElement("stop", { offset: "0%", "stop-color": `hsl(${hue} 70% 72%)` }, gradient);
+    makeElement("stop", { offset: "70%", "stop-color": `hsl(${hue} 55% 38%)` }, gradient);
+    makeElement("stop", { offset: "100%", "stop-color": `hsl(${hue} 60% 16%)` }, gradient);
 
-    make("ellipse", { cx, cy, rx: orbit, ry: orbit * 0.62, fill: "none", stroke: "#2a3656", "stroke-dasharray": "3 5" }, svg);
-    make("circle", { cx, cy, r: radius, fill: `url(#planet-${index})` }, svg);
-    make("text", { x: cx, y: cy + orbit * 0.62 + 24, "text-anchor": "middle", fill: "#cfd7ea", "font-size": 14, "font-weight": 600, text: planet.repo }, svg);
+    makeElement("ellipse", { cx, cy, rx: orbit, ry: orbit * 0.62, fill: "none", stroke: "#2a3656", "stroke-dasharray": "3 5" }, svg);
+    makeElement("circle", { cx, cy, r: radius, fill: `url(#planet-${index})` }, svg);
+    makeElement("text", { x: cx, y: cy + orbit * 0.62 + 24, "text-anchor": "middle", fill: "#cfd7ea", "font-size": 14, "font-weight": 600, text: planet.repo }, svg);
 
     const start = (hashText(planet.repo) % 360) * Math.PI / 180;
     planet.ships.forEach((sessionId, n) => {
@@ -161,12 +161,12 @@ function drawChart(fleet) {
       const x = cx + Math.cos(angle) * orbit, y = cy + Math.sin(angle) * orbit * 0.62;
       const heading = (Math.atan2(Math.cos(angle) * 0.62, -Math.sin(angle)) * 180) / Math.PI;
       const color = `var(--${ship.state})`;
-      const group = make("g", { class: `ship ${ship.state}`, "data-session": sessionId }, svg);
-      make("title", { text: `${ship.name}: ${ship.state}${ship.mission ? `\n${ship.mission}` : ""}` }, group);
-      if (ship.state === "asks") make("circle", { class: "pulse", cx: x, cy: y, r: 14, "stroke-width": 2 }, group);
-      make("path", { d: "M 9 0 L -6 -6 L -3 0 L -6 6 Z", fill: color, transform: `translate(${x} ${y}) rotate(${heading})` }, group);
+      const group = makeElement("g", { class: `ship ${ship.state}`, "data-session": sessionId }, svg);
+      makeElement("title", { text: `${ship.name}: ${ship.state}${ship.mission ? `\n${ship.mission}` : ""}` }, group);
+      if (ship.state === "asks") makeElement("circle", { class: "pulse", cx: x, cy: y, r: 14, "stroke-width": 2 }, group);
+      makeElement("path", { d: "M 9 0 L -6 -6 L -3 0 L -6 6 Z", fill: color, transform: `translate(${x} ${y}) rotate(${heading})` }, group);
       const label = ship.name.length > 22 ? `${ship.name.slice(0, 21)}…` : ship.name;
-      make("text", { x, y: y + 20, "text-anchor": "middle", text: label }, group);
+      makeElement("text", { x, y: y + 20, "text-anchor": "middle", text: label }, group);
       group.addEventListener("click", () => pickSession(sessionId));
     });
   });
@@ -180,31 +180,31 @@ function pickSession(sessionId) {
 }
 
 function drawMeta(card, entry, kindLabel) {
-  const meta = make("div", { class: "meta" }, card);
-  if (kindLabel) make("span", { class: "kind", text: kindLabel }, meta);
-  make("b", { text: entry.ship }, meta);
+  const meta = makeElement("div", { class: "meta" }, card);
+  if (kindLabel) makeElement("span", { class: "kind", text: kindLabel }, meta);
+  makeElement("b", { text: entry.ship }, meta);
   meta.append(` · ${entry.repo || "unknown"} · ${describeAge(entry.created_at)}`);
 }
 
 function drawHails(hails) {
   const box = document.getElementById("hails");
   box.replaceChildren();
-  if (!hails.length) { make("div", { class: "none", text: "Nothing waits on you." }, box); return; }
+  if (!hails.length) { makeElement("div", { class: "none", text: "Nothing waits on you." }, box); return; }
   for (const hail of hails) {
-    const card = make("div", { class: "card hail", "data-session": hail.session_id }, box);
+    const card = makeElement("div", { class: "card hail", "data-session": hail.session_id }, box);
     drawMeta(card, hail, KIND_LABELS[hail.kind] || hail.kind);
     if (hail.kind === "picker" && hail.options) {
       for (const item of hail.options) {
-        make("div", { class: "question", text: item.question }, card);
-        const options = make("div", { class: "options" }, card);
-        for (const label of item.options) make("span", { text: label }, options);
+        makeElement("div", { class: "question", text: item.question }, card);
+        const options = makeElement("div", { class: "options" }, card);
+        for (const label of item.options) makeElement("span", { text: label }, options);
       }
     } else {
-      make("div", { class: "text", text: hail.text }, card);
+      makeElement("div", { class: "text", text: hail.text }, card);
     }
     if (hail.url) {
-      const actions = make("div", { class: "actions" }, card);
-      make("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
+      const actions = makeElement("div", { class: "actions" }, card);
+      makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
     }
   }
 }
@@ -212,26 +212,26 @@ function drawHails(hails) {
 function drawReports(reports) {
   const box = document.getElementById("reports");
   box.replaceChildren();
-  if (!reports.length) { make("div", { class: "none", text: "No unread reports." }, box); return; }
+  if (!reports.length) { makeElement("div", { class: "none", text: "No unread reports." }, box); return; }
   for (const report of reports) {
-    const card = make("div", { class: `card report${openReports.has(report.id) ? " open" : ""}`, "data-session": report.session_id }, box);
+    const card = makeElement("div", { class: `card report${openReports.has(report.id) ? " open" : ""}`, "data-session": report.session_id }, box);
     drawMeta(card, report);
-    make("div", { class: "text", text: report.text }, card);
-    const actions = make("div", { class: "actions" }, card);
-    const toggle = make("button", { text: openReports.has(report.id) ? "Less" : "More" }, actions);
+    makeElement("div", { class: "text", text: report.text }, card);
+    const actions = makeElement("div", { class: "actions" }, card);
+    const toggle = makeElement("button", { text: openReports.has(report.id) ? "Less" : "More" }, actions);
     toggle.addEventListener("click", () => {
       if (openReports.has(report.id)) openReports.delete(report.id); else openReports.add(report.id);
-      refresh();
+      refreshBridge();
     });
-    const done = make("button", { text: "Mark read" }, actions);
+    const done = makeElement("button", { text: "Mark read" }, actions);
     done.addEventListener("click", async () => {
       await fetch(`/api/entries/${report.id}/resolve`, { method: "POST" });
-      refresh();
+      refreshBridge();
     });
   }
 }
 
-async function refresh() {
+async function refreshBridge() {
   try {
     const fleet = await (await fetch("/api/fleet")).json();
     const working = fleet.ships.filter(ship => ship.state === "working").length;
@@ -250,8 +250,8 @@ async function refresh() {
   }
 }
 
-refresh();
-setInterval(refresh, 3000);
+refreshBridge();
+setInterval(refreshBridge, 3000);
 </script>
 </body>
 </html>
