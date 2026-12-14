@@ -93,7 +93,7 @@ class AnswerDesk:
         self.waits, self.answers = {}, {}
         self.page_key, self.pairing_code = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
 
-    def pair(self, code):
+    def pair_browser(self, code):
         with self.lock:
             if not (isinstance(code, str) and self.pairing_code and hmac.compare_digest(code.encode(), self.pairing_code.encode())):
                 return None
@@ -176,7 +176,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if body is None:
             self.send_body(400, "text/plain", b"bad request")
         elif self.path == "/api/pair":
-            key = self.server.desk.pair(body.get("code"))
+            key = self.server.desk.pair_browser(body.get("code"))
             self.send_json(200, {"key": key}) if key else self.send_body(403, "text/plain", b"forbidden")
         elif self.path == "/api/waits":
             self.send_wait_answer(body)
@@ -186,7 +186,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             status = self.server.desk.save_answer(ANSWER_PATH.match(self.path).group(1), body)
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
         elif RESOLVE_PATH.match(self.path) or RESOLVE_ALL_PATH.match(self.path):
-            self.resolve_entries()
+            self.resolve_requested_entries()
         else:
             self.send_body(404, "text/plain", b"not found")
 
@@ -205,7 +205,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             db.close()
         self.send_json(200, {"answer": answer} if answer else {})
 
-    def resolve_entries(self):
+    def resolve_requested_entries(self):
         match, match_all = RESOLVE_PATH.match(self.path), RESOLVE_ALL_PATH.match(self.path)
         db = fleet_log.open_log()
         with db:
