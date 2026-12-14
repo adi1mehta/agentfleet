@@ -249,16 +249,19 @@ def test_a_pull_request_waits_on_you_until_github_says_merged(fleet):
 
 def test_the_message_naming_a_pull_request_goes_on_its_hail(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-    fleet.send_hook(build_event(
-        "PostToolUse", tool_name="Bash",
-        tool_input={"command": "gh pr create --draft --title 'Add refunds'"},
-        tool_response={"stdout": "https://github.com/acme/api/pull/42\n", "stderr": ""},
-    ))
+    for number in (4, 42):
+        fleet.send_hook(build_event(
+            "PostToolUse", tool_name="Bash",
+            tool_input={"command": f"gh pr create --draft --title 'Change {number}'"},
+            tool_response={"stdout": f"https://github.com/acme/api/pull/{number}\n", "stderr": ""},
+        ))
     message = "I've opened draft PR #42: https://github.com/acme/api/pull/42\n\nStill to do: the refund email."
     fleet.send_hook(build_event("Stop", last_assistant_message=message))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert [(hail["kind"], hail["text"]) for hail in state["hails"]] == [("pr", message)]
+    assert [(hail["url"][-2:], hail["text"]) for hail in state["hails"]] == [
+        ("/4", "PR #4 waits for you to mark ready and merge"), ("42", message),
+    ]
     assert state["reports"] == []
 
     fleet.send_hook(build_event("Stop", last_assistant_message="The refund email is done too."))

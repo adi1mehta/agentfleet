@@ -1,6 +1,7 @@
 """The fleet log: one SQLite file that every session's hooks write and the bridge reads."""
 import json
 import os
+import re
 import sqlite3
 import time
 
@@ -76,7 +77,7 @@ def save_report(db, session_id, text):
         "SELECT id, url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL ORDER BY id",
         (session_id,),
     ).fetchall()
-    named = next((row["id"] for row in open_pull_requests if row["url"] in text), None)
+    named = next((row["id"] for row in open_pull_requests if re.search(re.escape(row["url"]) + r"(?!\d)", text)), None)
     if named:
         db.execute("UPDATE entries SET text = ? WHERE id = ?", (text, named))
     else:
