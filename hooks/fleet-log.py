@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Record each Claude Code hook event in the fleet log that the bridge reads. Prints nothing and never fails."""
+import json
+import os
+import re
+import sys
+import time
+import traceback
+
+# Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
+import fleet_log  # noqa: E402
+
+PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
+QUESTIONS_HEADING = re.compile(r"^(#+\s*questions?\b|\*\*questions?\*\*).*$", re.I | re.M)
+
+
+def find_question(message):
+    heading = QUESTIONS_HEADING.search(message)
+    if heading:
+        return message[heading.end():].strip() or None
+    paragraphs = [part.strip() for part in message.strip().split("\n\n") if part.strip()]
+    return paragraphs[-1] if paragraphs and paragraphs[-1].endswith("?") else None
+
+
+def read_first_line(text):
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")[:200]
+
+
+def record_pull_request(db, session, event):
+    if "gh pr create" not in str(event.get("tool_input", {}).get("command", "")):
+        return
+    match = PR_URL.search(json.dumps(event.get("tool_response", "")))
+    if not match:
+        return
+    url = match.group(0)
+    if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
+        return
+    fleet_log.add_entry(db, session, "pr", f"PR #{url.rsplit('/', 1)[1]} waits for you to mark ready and merge", url=url)
+
+
+def record_event(db, event):
+    session, name, cwd = event["session_id"], event["hook_event_name"], event.get("cwd")
+    if name == "SessionStart":
+        fleet_log.save_ship(db, session, cwd, status="idle", left_at=None)
+    elif name == "UserPromptSubmit":
+        fleet_log.save_ship(db, session, cwd, status="working", mission=read_first_line(event.get("prompt", "")))
+        fleet_log.resolve_entries(db, session, (*fleet_log.BLOCKING_KINDS, "report"))
+    elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
+        questions = event.get("tool_input", {}).get("questions", [])
+        options = [
+            {"question": q.get("question", ""), "options": [o.get("label", "") for o in q.get("options", [])]}
+            for q in questions
+        ]
+        fleet_log.save_ship(db, session, cwd)
+        fleet_log.add_entry(db, session, "picker", "\n".join(q["question"] for q in options), options=options)
+    elif name == "PostToolUse":
+        kinds = ("permission", "picker") if event.get("tool_name") == "AskUserQuestion" else ("permission",)
+        fleet_log.resolve_entries(db, session, kinds)
+        if event.get("tool_name") == "Bash":
+            record_pull_request(db, session, event)
+    elif name == "Notification" and event.get("notification_type") == "permission_prompt":
+        fleet_log.save_ship(db, session, cwd)
+        fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
+    elif name == "Stop":
+        message = event.get("last_assistant_message") or ""
+        fleet_log.save_ship(db, session, cwd, status="idle")
+        fleet_log.resolve_entries(db, session, ("report", "question"))
+        question = find_question(message)
+        if question:
+            fleet_log.add_entry(db, session, "question", question)
+        elif message.strip():
+            fleet_log.add_entry(db, session, "report", message.strip())
+    elif name == "SessionEnd":
+        fleet_log.save_ship(db, session, status="left", left_at=time.time())
+        fleet_log.resolve_entries(db, session, fleet_log.BLOCKING_KINDS)
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+        event["session_id"], event["hook_event_name"]
+    except (ValueError, KeyError, TypeError):
+        return
+    try:
+        db = fleet_log.open_log()
+        with db:
+            record_event(db, event)
+        db.close()
+    except Exception:
+        try:
+            with open(os.path.join(fleet_log.find_fleet_home(), "fleet-log-errors.log"), "a") as log:
+                log.write(traceback.format_exc())
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    main()

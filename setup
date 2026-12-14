@@ -30,6 +30,9 @@ link_path() {
 prepare_fleet_home() {
   mkdir -p "$FLEET_HOME/academy"
   [ -d "$FLEET_HOME/.git" ] || git -C "$FLEET_HOME" init -q -b main
+  for ignored in 'fleet.db*' fleet-log-errors.log; do
+    grep -qxF "$ignored" "$FLEET_HOME/.gitignore" 2>/dev/null || echo "$ignored" >> "$FLEET_HOME/.gitignore"
+  done
   [ -f "$FLEET_HOME/captains-log.md" ] || printf "# Captain's log\n\nYour own repos, people and real examples for the prime directives. Never committed to agentfleet.\n" > "$FLEET_HOME/captains-log.md"
   for file in ledger.md last-run; do
     if [ ! -f "$FLEET_HOME/academy/$file" ] && [ -f "$CLAUDE_DIR/dream/$file" ]; then
@@ -47,6 +50,10 @@ wanted = [
     ("SessionStart", "compact", "remind-after-compaction.py", 10),
     ("PostToolUse", "Bash", "check-code-style.py", 30),
     ("UserPromptSubmit", None, "list-merged-worktrees.py", 30),
+    *((event, matcher, "fleet-log.py", 10) for event, matcher in (
+        ("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "AskUserQuestion"),
+        ("PostToolUse", None), ("Notification", None), ("Stop", None), ("SessionEnd", None),
+    )),
 ]
 settings = json.load(open(path)) if os.path.exists(path) else {}
 events = settings.setdefault("hooks", {})
@@ -54,13 +61,16 @@ added = []
 for event, matcher, script, timeout in wanted:
     command = f"python3 {os.path.join(hooks_dir, script)}"
     groups = events.setdefault(event, [])
-    if any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
+    if any(
+        hook.get("command") == command and group.get("matcher") == matcher
+        for group in groups for hook in group.get("hooks", [])
+    ):
         continue
     group = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
     if matcher:
         group = {"matcher": matcher, **group}
     groups.append(group)
-    added.append(script)
+    added.append(f"{script} on {event}")
 if added:
     with open(path, "w") as out:
         out.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
