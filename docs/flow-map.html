@@ -297,7 +297,7 @@ ol.q li{margin:0 0 14px;max-width:80ch}
 <h2>Build order: split the names out, then a read-only bridge</h2>
 <div class="steps">
 <div class="step"><b>Done</b><div>Today's dream pass is applied, and Claude Code's own "waiting on you" notification is on. Installs and un-readying a PR are now refused by <code>settings.json</code>.</div></div>
-<div class="step"><b>Step 1</b><div>Split today's files: every named example (a repo, teammate, customer or PR number) moves to your captain's log, and the directive keeps a neutral one. Dream is renamed academy. That is the first commit; then <code>setup --host claude</code> swaps <code>~/.claude</code>'s files for links. Sessions read the same guidance; only where the names live changes.</div></div>
+<div class="step"><b>Step 1, done</b><div>Every named example (a repo, teammate, customer or PR number) is in the captain's log, and the directives keep a neutral one. Dream is renamed academy. <code>setup</code> has linked <code>~/.claude</code> and <code>~/.codex</code> to the repo, and a new session reads the captain's log through the link.</div></div>
 <div class="step"><b>Step 2</b><div>The fleet log, the hook that stops a turn at a question, and a read-only bridge with the star chart: paths 1 to 7, 9 and 14. Text questions go under a Questions heading and decisions under Decided, so the hooks can read them.</div></div>
 <div class="step"><b>Step 3</b><div>Replies from the bridge, decisions, the transporter and desktop notifications: paths 8 and 10 to 12.</div></div>
 <div class="step"><b>Step 4</b><div>The commander's brief (path 13), the academy's evals with the Kobayashi Maru set (paths 16 and 17), and a "heal the codebase" mission type that runs on any repo.</div></div>
@@ -309,8 +309,8 @@ ol.q li{margin:0 0 14px;max-width:80ch}
 <section class="band" id="decide" style="background:var(--sea)">
 <div class="wrap">
 <h2>Decisions</h2>
-<p>Decided: Star Trek names with planets for repos; the hooks read picker questions from the picker call and text questions from fixed headings; the bridge starts read-only.</p>
-<p>Open: where the repo lives. Since your names stay in the captain's log, it can be public from its first commit. The pick is to push it public only after the step 1 split, so no name is ever in its history.</p>
+<p>Decided: Star Trek names with planets for repos; the hooks read picker questions from the picker call and text questions from fixed headings; the bridge starts read-only; the repo is public, and its commits carry GitHub's private address rather than a work email.</p>
+<p>Next: step 2, starting with the fleet log and the hook that stops a turn at a question.</p>
 </div>
 </section>
 
