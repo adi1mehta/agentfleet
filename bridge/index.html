@@ -37,7 +37,7 @@ aside h2 + div { margin-bottom: 22px; }
 .meta b { color: var(--text); font-weight: 600; }
 .kind { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 4px; margin-right: 6px; background: rgba(255, 90, 95, .15); color: var(--asks); }
 .text { white-space: pre-wrap; word-break: break-word; }
-.card .text { max-height: 8.7em; overflow: hidden; }
+.report .text, .kind-pr .text { max-height: 8.7em; overflow: hidden; }
 .card.open .text { max-height: none; }
 .question { margin-top: 8px; font-weight: 600; }
 .options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
@@ -209,7 +209,7 @@ function drawHails(hails) {
   box.replaceChildren();
   if (!hails.length) { makeElement("div", { class: "none", text: "Nothing waits on you." }, box); return; }
   for (const hail of hails) {
-    const card = makeElement("div", { class: `card hail${openCards.has(hail.id) ? " open" : ""}`, "data-session": hail.session_id }, box);
+    const card = makeElement("div", { class: `card hail kind-${hail.kind}${openCards.has(hail.id) ? " open" : ""}`, "data-session": hail.session_id }, box);
     drawMeta(card, hail, KIND_LABELS[hail.kind] || hail.kind);
     if (hail.kind === "picker" && hail.options) {
       for (const item of hail.options) {
