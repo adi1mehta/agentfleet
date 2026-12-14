@@ -26,9 +26,10 @@ A Linear document in the project (not a repo file; the work spans repos), with:
 Group items so each is one PR a person can review. Too many small items cost more
 than they save.
 
-The design (architecture, user flows, spec) goes in a flow-map artifact; the
-runbook holds phases and implementation detail. I review both before any item
-starts.
+The design (user flows, decisions, spec) goes in a flow-map artifact; the runbook
+holds phases and implementation detail. I review both before any item starts. As
+items land, what they built moves into the repo's docs and is marked built on the
+map.
 
 ## Working from one
 
