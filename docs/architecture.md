@@ -13,6 +13,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Hail | Something a ship waits on the user for: a question its turn ended on, an open picker, a permission prompt, or a pull request to mark ready and merge |
 | Report | A turn's final message that isn't a question |
 | Fleet log | `~/.agentfleet/fleet.db`, the SQLite file the hooks write and the bridge reads |
+| Pairing link | The one-time link `serve.py` prints when it starts; the browser that opens it can answer, dismiss and mark read |
 
 ## Setup links every session to the clone, so the main checkout is live
 
@@ -29,27 +30,39 @@ Each hook is registered as `python3 <hook> || true`. A missing script makes Pyth
 
 The repo is public, so the prime directives, skills and docs use neutral examples. The last line of `prime-directives/AGENTS.md` loads `@~/.agentfleet/captains-log.md` into Claude Code; `setup --host codex` appends the log to Codex's copy. `~/.agentfleet/` is its own git repository, which ignores `fleet.db*` and `fleet-log-errors.log`.
 
-## Hooks record and remind; only one of them feeds the bridge
+## Hooks record and remind; one feeds the bridge and one carries your answers
 
 | Hook | Runs on | Does |
 |---|---|---|
 | `fleet-log.py` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` on `AskUserQuestion`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `SessionEnd` | Records ships, hails and reports in the fleet log; prints nothing, so it never answers or blocks; its errors go to `~/.agentfleet/fleet-log-errors.log` |
+| `wait-for-bridge-answer.py` | `PermissionRequest`, with a one-day timeout | Waits while the picker or permission prompt stays open, asking the bridge every half second for your answer to that exact request; prints the answer as Claude Code's decision, or nothing once the prompt is answered in the terminal, dismissed or its session ends |
 | `check-code-style.py` | `PostToolUse` on `Bash` | After a `git commit`, reports the branch's comment ratio and new names against `rules/code.md` |
 | `list-merged-worktrees.py` | `UserPromptSubmit` | When the prompt says "merged", lists worktrees and branches whose pull request merged; extra folders to search go in `~/.agentfleet/repo-globs` |
 | `remind-after-compaction.py` | `SessionStart` after a compaction | Puts the writing section of the prime directives and `rules/code.md` back in front of Claude |
 
-## The bridge reads the fleet log, which only hooks and GitHub change
+## The bridge reads the fleet log and keeps your answers in memory
 
 1. Each session's `fleet-log.py` writes a `ships` row per session and an `entries` row per hail or report into `~/.agentfleet/fleet.db`.
 2. `bridge/serve.py` reads `claude agents --json` every few seconds, to learn which sessions run and whether each is busy, and marks a ship gone when its session no longer appears. About once a minute it asks `gh pr view` about each open PR hail and clears the ones GitHub shows merged or closed.
 3. `bridge/index.html` fetches `/api/fleet` every few seconds and draws the chart, the hails and the reports.
-4. The page's only writes mark reports read: `POST /api/entries/<id>/resolve` and `POST /api/reports/resolve?through=<id>`.
+4. The page's writes dismiss a hail or mark reports read (`POST /api/entries/<id>/resolve`, `POST /api/reports/resolve?through=<id>`) and answer a request (`POST /api/answers/<key>`).
+
+Answers never pass through the fleet log, since any session can write it:
+
+1. `fleet-log.py` stores a request key on each picker and permission hail: a hash of the session, the tool and its input.
+2. `wait-for-bridge-answer.py` sends `serve.py` the same session, tool and input on `POST /api/waits` every half second. The server works out the key itself and keeps the request in memory; a request not asked about for five seconds is no longer answerable.
+3. `/api/fleet` adds that request, with its full input, to the hail whose key and session match, and the page shows that input rather than the hail's text.
+4. Your answer is checked against the request (every question of a picker answered; allow or deny for a command) and held in memory. The hook's next ask takes it, the server closes the hail, and the hook prints it. An answer goes to one ask only, so the same command asked again waits for its own answer.
 
 `bridge/fleet_log.py` is the one module that reads and writes the fleet log; the hook and the server both import it. What each hail and report means, and what clears it, is in `docs/bridge.md`.
 
-## The bridge answers only its own pages on 127.0.0.1
+## The bridge answers only its own pages on 127.0.0.1, and changes only for the paired browser
 
 `serve.py` listens on `127.0.0.1:1701`. It refuses a request whose `Host` isn't `127.0.0.1` or `localhost` on its port, and one whose `Origin` names another site, so a page on another site can't read the fleet log or clear entries, even through a DNS name rebound to 127.0.0.1. `~/.agentfleet/` is readable only by its owner.
+
+Every session runs as you and can reach 127.0.0.1, so answers need more than that. When `serve.py` starts it makes a pairing code and a separate page key, both random and kept only in memory, and prints `http://127.0.0.1:1701/#pair=<code>`. The page that opens the link trades the code for the key once (`POST /api/pair`), keeps the key in its own storage and sends it as `X-Bridge-Key`; every answer, dismissal and mark-read without it is refused. A restart makes a new code and key.
+
+This doesn't stop a session that started the bridge itself and so saw the link, one that stops the bridge and answers on its port instead, one that drives your own browser, or one that reads the key from your browser's files.
 
 ## Specs are flow map artifacts; the docs describe what is built
 
@@ -63,4 +76,4 @@ AGENTFLEET_HOME=<scratch dir> python3 bridge/serve.py --port 1702
 uvx pytest tests -q
 ```
 
-Use a scratch home for `setup`, never your own. The tests in `tests/test_bridge.py` pipe hook events into `hooks/fleet-log.py` and call the bridge's HTTP API, the way Claude Code and the page do.
+Use a scratch home for `setup`, never your own. The tests in `tests/test_bridge.py` pipe hook events into `hooks/fleet-log.py`, run `hooks/wait-for-bridge-answer.py` the way Claude Code does, and call the bridge's HTTP API the way the page does. The answer hook finds the bridge on port 1701, or on `AGENTFLEET_BRIDGE_PORT` when that's set, which the tests use to reach a bridge on a free port.
