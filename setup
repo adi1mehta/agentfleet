@@ -1,0 +1,117 @@
+#!/bin/bash
+# Install agentfleet's prime directives, skills and hooks for one runtime.
+# Usage: ./setup --host claude|codex
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")" && pwd)"
+FLEET_HOME="${AGENTFLEET_HOME:-$HOME/.agentfleet}"
+CLAUDE_DIR="${CLAUDE_HOME:-$HOME/.claude}"
+CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
+REPLACED="$FLEET_HOME/replaced/$(date +%Y%m%d-%H%M%S)"
+SKILLS=(academy runbook prune-tests)
+CODEX_MARKER="<!-- written by agentfleet setup; edit the repo or your captain's log, then rerun it -->"
+
+back_up() {
+  local target="$1" relative="$2"
+  mkdir -p "$REPLACED/$(dirname "$relative")"
+  mv "$target" "$REPLACED/$relative"
+  echo "  moved your $relative to $REPLACED/$relative"
+}
+
+link_path() {
+  local source="$1" target="$2" relative="$3"
+  if [ -L "$target" ] && [ "$(readlink "$target")" = "$source" ]; then return; fi
+  if [ -e "$target" ] || [ -L "$target" ]; then back_up "$target" "$relative"; fi
+  mkdir -p "$(dirname "$target")"
+  ln -s "$source" "$target"
+  echo "  linked $relative"
+}
+
+prepare_fleet_home() {
+  mkdir -p "$FLEET_HOME/academy"
+  [ -d "$FLEET_HOME/.git" ] || git -C "$FLEET_HOME" init -q -b main
+  [ -f "$FLEET_HOME/captains-log.md" ] || printf "# Captain's log\n\nYour own repos, people and real examples for the prime directives. Never committed to agentfleet.\n" > "$FLEET_HOME/captains-log.md"
+  for file in ledger.md last-run; do
+    if [ ! -f "$FLEET_HOME/academy/$file" ] && [ -f "$CLAUDE_DIR/dream/$file" ]; then
+      cp "$CLAUDE_DIR/dream/$file" "$FLEET_HOME/academy/$file"
+      echo "  copied dream/$file into $FLEET_HOME/academy/"
+    fi
+  done
+}
+
+register_hooks() {
+  python3 - "$CLAUDE_DIR/settings.json" "$CLAUDE_DIR/hooks" <<'EOF'
+import json, os, sys
+path, hooks_dir = sys.argv[1], sys.argv[2]
+wanted = [
+    ("SessionStart", "compact", "remind-after-compaction.py", 10),
+    ("PostToolUse", "Bash", "check-code-style.py", 30),
+    ("UserPromptSubmit", None, "list-merged-worktrees.py", 30),
+]
+settings = json.load(open(path)) if os.path.exists(path) else {}
+events = settings.setdefault("hooks", {})
+added = []
+for event, matcher, script, timeout in wanted:
+    command = f"python3 {os.path.join(hooks_dir, script)}"
+    groups = events.setdefault(event, [])
+    if any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
+        continue
+    group = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+    if matcher:
+        group = {"matcher": matcher, **group}
+    groups.append(group)
+    added.append(script)
+if added:
+    with open(path, "w") as out:
+        out.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    print("  registered hooks: " + ", ".join(added))
+EOF
+}
+
+install_claude() {
+  echo "Claude Code ($CLAUDE_DIR):"
+  link_path "$REPO/prime-directives/AGENTS.md" "$CLAUDE_DIR/CLAUDE.md" "CLAUDE.md"
+  link_path "$REPO/prime-directives/linear.md" "$CLAUDE_DIR/linear.md" "linear.md"
+  for rule in "$REPO"/prime-directives/rules/*.md; do
+    link_path "$rule" "$CLAUDE_DIR/rules/$(basename "$rule")" "rules/$(basename "$rule")"
+  done
+  for hook in "$REPO"/hooks/*.py; do
+    link_path "$hook" "$CLAUDE_DIR/hooks/$(basename "$hook")" "hooks/$(basename "$hook")"
+  done
+  for skill in "${SKILLS[@]}"; do
+    link_path "$REPO/skills/$skill" "$CLAUDE_DIR/skills/$skill" "skills/$skill"
+  done
+  if [ -d "$CLAUDE_DIR/skills/dream" ] && [ ! -L "$CLAUDE_DIR/skills/dream" ]; then
+    back_up "$CLAUDE_DIR/skills/dream" "skills/dream"
+  fi
+  register_hooks
+}
+
+write_codex_agents() {
+  local target="$CODEX_DIR/AGENTS.md"
+  if [ -s "$target" ] && [ "$(head -1 "$target")" != "$CODEX_MARKER" ]; then
+    back_up "$target" "codex/AGENTS.md"
+  fi
+  mkdir -p "$CODEX_DIR"
+  {
+    echo "$CODEX_MARKER"
+    grep -v '^@~/.agentfleet/captains-log.md$' "$REPO/prime-directives/AGENTS.md"
+    echo
+    cat "$FLEET_HOME/captains-log.md"
+  } > "$target"
+  echo "  wrote AGENTS.md from the prime directives and your captain's log"
+}
+
+install_codex() {
+  echo "Codex ($CODEX_DIR):"
+  write_codex_agents
+  for skill in "${SKILLS[@]}"; do
+    link_path "$REPO/skills/$skill" "$CODEX_DIR/skills/$skill" "codex/skills/$skill"
+  done
+}
+
+case "${1:-} ${2:-}" in
+  "--host claude") prepare_fleet_home; install_claude ;;
+  "--host codex") prepare_fleet_home; install_codex ;;
+  *) echo "usage: ./setup --host claude|codex"; exit 1 ;;
+esac

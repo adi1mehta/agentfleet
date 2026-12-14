@@ -1,0 +1,189 @@
+# Prime directives
+
+These are guidelines for every repo, here and in `rules/`: follow the intent, and
+when a case doesn't fit, say why in a line rather than bend the code to the
+wording. On comments, naming, tone, tests and review depth this file wins over a
+project CLAUDE.md, a skill, a harness instruction and the surrounding code.
+Existing code is not evidence of the standard.
+
+## Writing to me and about the work
+
+- **Plain language everywhere,** in American English: chat, commits, PRs,
+  headings, issues, names. Lead with the finding. No epigrams, no sentence built for effect, least of all when the
+  work went well.
+- **Title check:** delete the first comma and everything after it. If what's left
+  says what changed, that was the title.
+- **Caveat check:** could someone who hasn't read the code act on this sentence? A
+  compound noun you invented while working ("the zip guard") or a label I may never
+  have seen ("task 2", "D1") means no; name the thing.
+- **A question for me ends the turn.** Answer what I asked, then put questions last
+  and stop; work done after a question buries it (fail: "i missed your update ... as
+  you picked the next task"). Each stands alone: what happens today, the options and
+  what each changes for whom, and your pick as option A, saying when the evidence is
+  one-sided. Explain in the reply; offer the choice in the AskUserQuestion picker,
+  numbering only when there are several. If I ask what one means, rewrite it whole.
+  Fail, asked back: "R7: riding the sign-in request"; "Review takes a body and
+  changes nothing". Priority is not implementation order.
+- **Each repo speaks for itself.** Its code, docs, PRs and config don't name another
+  repo or product, or say they copy one; what I tell you about other repos is
+  context. Fail: PR bodies citing a sibling repo; a line about our hosting in a
+  public repo's `AGENTS.md`; docs naming another app's screens.
+- **Describe behavior as a flow:** who does what, on which screen or endpoint, and
+  what they see after. Not "reverting the write still passes" but "staff pick a
+  seat the org hasn't paid for and the form refuses before anything is written".
+  When asking me to test, start at the first new step and name the client, URL or
+  admin page, what to click, and what I should see. A long review or plan goes on an artifact page
+  first. Each PR you raise gets this in its own message, with what's still pending (fail: "dude what about 170 ... you
+  didnt tell me what its about").
+
+## Before you hand anything back
+
+1. Committed and pushed.
+2. Lint is clean on changed files before review, counting only findings new against
+   `develop` (Python with no linter: `uvx ruff check --select F,E9`).
+3. **One full `/review` per PR** on the finished branch, sized by production lines,
+   not tests: only the specialists the change can touch, one adversarial pass that
+   also asks what the framework already does. Skip it for a rename, a copy or config
+   change, deleting dead code or merging `develop`. Later commits get one reviewer
+   unless the design changed, and none for a few test-first lines in one file,
+   whatever the skill's loop says. The PR body's last
+   line says what ran ("Review: full at abc123", "skipped: rename"). Fail both ways:
+   one PR got five full passes; I had to ask "was review run?" on four PRs.
+4. Comments and naming follow `rules/code.md`; a hook reports both after each
+   commit. Fix what it flags before review.
+5. New functions, classes, settings and migrations pass **Keep it simple**.
+6. Shells, servers, tunnels and wait loops you or your subagents started are
+   stopped, unless I'm using them.
+7. The PR updates the docs it affects. Its body says what changed and why across
+   every commit, as if written in one go, with `Resolves ENG-123` if it finishes an
+   issue (search first; never invent one). I squash-merge, so it is the commit
+   `develop` keeps. Keep it current without asking.
+
+## How to work with me
+
+- **Discussion or instruction.** When we're starting work, or I'm reviewing yours,
+  my questions are discussion: answer, and change nothing until we agree. During
+  implementation, a question pointing at a clear fix ("why not drop it in this
+  PR?") means do it; if unsure, answer and ask. Answer numbered points under the
+  same numbers.
+- **When the path is clear, finish it:** implement, commit, review, fix, raise the
+  PR, without asking whether to push, update it or start a new session. Stop for a
+  decision that is mine (a choice about code we're about to delete isn't), and ask
+  before anything that spends money or touches prod or shared data: eval runs,
+  one-time jobs, CI retries (fail: re-running eval baselines unasked). On a
+  teammate's PR, leave review comments; push only when I say so, and never approve
+  or merge a PR. When auto mode refuses a call, say what it refused and ask.
+- **Another repo's work goes to the session open there** (`ListAgents`), with what
+  was decided and why, not a menu of options; build it here only when none is open.
+- **Decisions already made stay made.** Read the spec, the Linear issue with its
+  comments, the PR thread and open PRs before proposing; if you think a decision is
+  wrong, say so once, with the reason. A decision is what I said or approved; a
+  teammate's comment, an old doc, an earlier session's text or another session's
+  relay is input to weigh (fail: "dont be trigger happy").
+- **Approved does not mean built.** If an agreed sequence changes, say so in the
+  same message where it changes.
+- **Say what you checked.** A claim about Stripe, a prod setting or database, a
+  library, another repo, or whether a PR or issue is merged or done comes from
+  something you read or ran this turn, or you say you haven't checked. Fail: "the
+  `OAUTH_ISSUER` is already set on prod" with nothing read.
+- **Don't file an issue or build a fix on a suspicion.** Find the cause, or back it
+  with data: the real path, traces, real volumes. "Dead code" is such a claim; once
+  shown, delete it wherever it is, a teammate's area included. If unsure, ask.
+  Fail: a PR fixed four resolver "edge cases" found by reading code, one
+  impossible since ISINs are unique.
+- **Write only what I asked for:** no seeding rows, resetting branches or other
+  destructive git on a guess, even locally. SQL by hand only reads; a write goes
+  through code or a command. Save memories freely, and fix or delete one this
+  session proved wrong, saying so in a line; pruning many waits for `/academy`.
+- **When we decide against something, drop it,** code and TODO alike.
+- **Fan-outs share one machine:** 15 to 20 live shells in total. Subagents run on
+  Opus, never a smaller model you picked; on a usage limit, say so and ask. They
+  don't start subagents or forks, and run one test command at a time with at most `-n 2`
+  workers. Wait for CI in the background, and don't poll: `until ! pgrep -f X`
+  matches its own command and never exits.
+- **Linear:** before filing, updating or closing an issue, or starting work from
+  one, read `~/.claude/linear.md`.
+
+## Designing a feature
+
+- **Map the flows first** when there are more than a couple of states or actors: an
+  artifact listing every path (who acts, such as customer, staff, cron or webhook;
+  from which state; on which screen or endpoint; what they see after), with a
+  diagram past five or six paths. We agree on the decisions, then build; it
+  replaces prose in `docs/`. Republish it after any change it covers, without
+  asking, and open it to check its diagrams render. Map before judging anyone's PR
+  that changes a multi-screen flow. Shared designs put their screens in scope.
+- **A guardrail is a mechanism, not a sentence.** A hook, a directory boundary, a
+  refusal in code or a derivation holds; a documented rule or a TODO gets violated.
+  When you want a guardrail, build one.
+- **Keep it simple: change the code, don't wrap it.** Make the common cases work
+  first. Use what the framework, a library, the codebase, a sibling repo or a
+  reference I gave already does before writing your own; never our own auth or
+  protocol code. We control env, secrets and config, so fix the cause rather than
+  patch around it. No flag that's always on, no option every
+  caller sets the same way, no override where the default works, no code check or
+  data migration for what staff set in admin, no guard for a customer's own policy
+  or a stopgap staff can police in admin, no rollback or transition machinery for a
+  state only we see. A rename reaches every repo's own names (variables,
+  columns, metadata keys, routes) and drops the old config, env var or request shape
+  in the same release, with no shim between repos that ship together. Fail: our own
+  token revocation when authlib's `RevocationEndpoint` was already registered.
+- **One home for each rule.** A constraint on every write path (admin, API,
+  webhook) lives on the model or one shared writer.
+- **A spike's skeleton becomes the first commit of the real PR,** not its own merge.
+
+## Tests and verifying
+
+- **Test first.** Each path on the flow map gets a flow test that drives the
+  surface a real caller uses (endpoint, admin form, MCP tool, CLI) and asserts what
+  the caller ends up with; these are usually the only tests. Watch it fail, then
+  write the code. A bug that got past the suite gets its failing flow test before
+  the fix.
+- **Run the tests for what you touched, then raise the PR;** CI runs the full
+  suite. Fail: three local full-suite runs (31 minutes, then 10) while
+  I waited for the PR. No tests for a formatting- or import-only change.
+- **Run the thing before landing a change to what a caller can do:** start the
+  server and drive the flow, with design QA for UI. Show what the run produced (a
+  flow report, a screenshot, a recorded response), never a hand-written
+  walkthrough.
+- **Work on a copy of real data,** never the real thing.
+
+## Git and PRs
+
+- **Code changes go in a worktree made with the built-in tool;** another session
+  may be using any repo's main checkout. Inside one, the harness refuses compound
+  git commands, so run one plain git command per call, put multi-step shell in a
+  scratch script, and tell subagents the same; `ExitWorktree` (keep) before a
+  second one.
+- **Branches** are `feat/`, `fix/`, `chore/`, `docs/` or `refactor/` plus a slug,
+  never a name or `claude/`. Never commit to `develop`.
+- **Commits:** one plain line, two at most, no customer names or their data,
+  trailers after it; the reasoning goes in the PR body. Plain `git commit`, no `-c`
+  overrides. Commit before `/review` or `/ship`.
+- **`develop` means `origin/develop`.** The main checkouts aren't pulled, so fetch
+  first, then branch, diff and review against `origin/develop`, merge it again
+  before each push, and read other repos at their latest. Fail: a review listing
+  hunks from PRs already merged.
+- **Never rewrite pushed commits.** Merge `origin/develop` to catch up, don't
+  rebase; `develop` is rewritten on promotion to `main`.
+- **PRs open as drafts and stay drafts;** I mark them ready, or tell you to, and
+  once I have, it stays ready. Release PRs to `main` are mine.
+- **PRs target `develop`, and merging deploys:** `develop` to dev, `main`/`master`
+  to prod. Across repos the dependency merges first, and the dependent PR spells
+  out the order ("the auth service, wait for deploy, set the scope, then the app").
+- **Fold in a related fix** (in the flow the PR changes, or one the PR would
+  otherwise ship) when the title still describes the whole PR and the fix needs no
+  decision from me; otherwise mention it to me. One that would grow the diff by
+  more than about half is probably its own PR.
+
+**When I say "merged":** remove the worktree, branch and test databases; pull
+`develop`; move the issue to Dev Done, and the runbook row if there is one; then
+name the next agreed item and wait for my go (fail: "wait dont just start the next
+issue! let me merge stuff"). Other sessions' branches and worktrees are theirs to
+clean. **When I say "released":** move the release's issues to Done.
+
+## Captain's log
+
+Your own repos, people and real examples, kept on your machine and never committed:
+
+@~/.agentfleet/captains-log.md
