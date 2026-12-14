@@ -59,8 +59,14 @@ settings = json.load(open(path)) if os.path.exists(path) else {}
 events = settings.setdefault("hooks", {})
 added = []
 for event, matcher, script, timeout in wanted:
-    command = f"python3 {os.path.join(hooks_dir, script)}"
+    # Python exits 2 when the script is gone, and exit 2 tells Claude Code to block the prompt, tool or turn end.
+    plain = f"python3 {os.path.join(hooks_dir, script)}"
+    command = f"{plain} || true"
     groups = events.setdefault(event, [])
+    for hook in (hook for group in groups for hook in group.get("hooks", [])):
+        if hook.get("command") == plain:
+            hook["command"] = command
+            added.append(f"{script} on {event} (made unable to block)")
     if any(
         hook.get("command") == command and group.get("matcher") == matcher
         for group in groups for hook in group.get("hooks", [])

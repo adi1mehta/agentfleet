@@ -37,6 +37,7 @@ def find_fleet_home():
 def open_log():
     home = find_fleet_home()
     os.makedirs(home, exist_ok=True)
+    os.chmod(home, 0o700)
     db = sqlite3.connect(os.path.join(home, "fleet.db"), timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
@@ -78,11 +79,17 @@ def resolve_entries(db, session_id, kinds):
     )
 
 
-def resolve_entry(db, entry_id):
+def resolve_entry(db, entry_id, kind):
     cursor = db.execute(
-        "UPDATE entries SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", (time.time(), entry_id)
+        "UPDATE entries SET resolved_at = ? WHERE id = ? AND kind = ? AND resolved_at IS NULL",
+        (time.time(), entry_id, kind),
     )
     return cursor.rowcount > 0
+
+
+def mark_ship_left(db, session_id):
+    save_ship(db, session_id, status="left", left_at=time.time())
+    resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 
 def choose_state(ship, kinds):

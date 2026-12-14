@@ -4,7 +4,6 @@ import json
 import os
 import re
 import sys
-import time
 import traceback
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
@@ -12,13 +11,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import fleet_log  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
-QUESTIONS_HEADING = re.compile(r"^(#+\s*questions?\b|\*\*questions?\*\*).*$", re.I | re.M)
+QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
+NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
 
 
 def find_question(message):
     heading = QUESTIONS_HEADING.search(message)
     if heading:
-        return message[heading.end():].strip() or None
+        return NEXT_HEADING.split(message[heading.end():], maxsplit=1)[0].strip() or None
     paragraphs = [part.strip() for part in message.strip().split("\n\n") if part.strip()]
     return paragraphs[-1] if paragraphs and paragraphs[-1].endswith("?") else None
 
@@ -65,15 +65,14 @@ def record_event(db, event):
     elif name == "Stop":
         message = event.get("last_assistant_message") or ""
         fleet_log.save_ship(db, session, cwd, status="idle")
-        fleet_log.resolve_entries(db, session, ("report", "question"))
+        fleet_log.resolve_entries(db, session, (*fleet_log.BLOCKING_KINDS, "report"))
         question = find_question(message)
         if question:
             fleet_log.add_entry(db, session, "question", question)
         elif message.strip():
             fleet_log.add_entry(db, session, "report", message.strip())
     elif name == "SessionEnd":
-        fleet_log.save_ship(db, session, status="left", left_at=time.time())
-        fleet_log.resolve_entries(db, session, fleet_log.BLOCKING_KINDS)
+        fleet_log.mark_ship_left(db, session)
 
 
 def main():

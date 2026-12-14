@@ -21,7 +21,7 @@ Run either `setup` line, or both. Your sessions load the files in this clone, so
 - **Codex:** `~/.codex/AGENTS.md` is written from the prime directives plus your captain's log, and the skills are linked into `~/.codex/skills/`. The path rules, `linear.md` and the hooks are Claude Code only.
 - **What it replaces:** each file it swaps out is moved to `~/.agentfleet/backups/<time>/`. Running `setup` again changes nothing.
 
-To update, `git pull` in the clone; Codex also needs `./setup --host codex` again, since its `AGENTS.md` is a copy. To undo, delete the links and move the files back from `~/.agentfleet/backups/`.
+To update, `git pull` in the clone; Codex also needs `./setup --host codex` again, since its `AGENTS.md` is a copy. To undo, delete the links and move the files back from `~/.agentfleet/backups/`; the hooks `setup` registered in `~/.claude/settings.json` then do nothing until you remove them.
 
 ## Bridge
 
@@ -38,7 +38,7 @@ Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code se
 | Green | Finished with a report you haven't read |
 | Gray | Idle crew, with nothing waiting on you |
 
-"Waiting on you" lists every hail with its options or PR link, and "Reports" holds each session's latest final message until you mark it read. Replying in the session clears its hails; a PR clears when GitHub shows it merged or closed. The bridge only reads: you still answer in the session.
+"Waiting on you" lists every hail with its options or PR link, and "Reports" holds each session's latest final message until you mark it read, send that session your next prompt, or it exits. Replying in the session clears its hails; a PR clears when GitHub shows it merged or closed. Clicking "Idle crew" steps through the idle ships on the chart. The bridge only reads: you still answer in the session, and it answers only pages it served itself, so another site you visit can't read or clear it.
 
 Ships come from `claude agents --json`, so every running session shows up. Reports and hails come from the `fleet-log.py` hook, which `setup` registers and which records into `~/.agentfleet/fleet.db`; a session started before the hook was registered shows as a ship without them.
 

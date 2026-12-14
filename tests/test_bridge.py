@@ -4,6 +4,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,18 +42,22 @@ def fleet(tmp_path):
         "FAKE_AGENTS_FILE": str(agents_file),
         "FAKE_PR_STATE_FILE": str(pr_file),
     }
-    return Fleet(env, agents_file, pr_file)
+    return Fleet(env, agents_file, pr_file, bin_dir, tmp_path)
 
 
 class Fleet:
-    def __init__(self, env, agents_file, pr_file):
+    def __init__(self, env, agents_file, pr_file, bin_dir, tmp_path):
         self.env, self.agents_file, self.pr_file = env, agents_file, pr_file
+        self.bin_dir, self.tmp_path = bin_dir, tmp_path
 
     def set_running_sessions(self, *sessions):
         self.agents_file.write_text(json.dumps([
             {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": "interactive", "pid": 1, "startedAt": 0}
             for sid, name, cwd, status in sessions
         ]))
+
+    def break_session_list(self):
+        self.agents_file.write_text("not json")
 
     def send_hook(self, payload):
         result = subprocess.run(
@@ -98,6 +103,14 @@ class Bridge:
         request = urllib.request.Request(f"{self.base}/api/entries/{entry_id}/resolve", method="POST")
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.status
+
+    def send_request(self, path, method="GET", headers=None):
+        request = urllib.request.Request(self.base + path, method=method, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            return error.code
 
     def read_page(self):
         with urllib.request.urlopen(self.base + "/", timeout=5) as response:
@@ -208,15 +221,147 @@ def test_a_pull_request_waits_on_you_until_github_says_merged(fleet):
         assert bridge.read_fleet()["hails"] == []
 
 
-def test_a_session_that_exits_leaves_orbit(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+def test_a_session_that_exits_leaves_orbit_with_its_report(fleet):
+    fleet.break_session_list()
     fleet.send_hook(build_event("SessionStart", source="startup"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
     fleet.send_hook(build_event("SessionEnd", reason="prompt_input_exit"))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert state["ships"] == []
+    assert state["reports"] == []
+
+
+def test_a_session_that_dies_without_ending_leaves_only_its_pull_request(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": "gh pr create --draft"},
+        tool_response={"stdout": "https://github.com/acme/api/pull/42\n"},
+    ))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Should I run it on staging now?"))
     fleet.set_running_sessions()
     with fleet.start_bridge() as bridge:
-        assert bridge.read_fleet()["ships"] == []
+        state = bridge.read_fleet()
+    assert state["ships"] == []
+    assert [hail["kind"] for hail in state["hails"]] == ["pr"]
+
+
+def test_a_permission_prompt_clears_when_the_turn_ends(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission to use Bash"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The deploy failed, so I left staging as it was."))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert state["hails"] == []
+    assert [report["text"] for report in state["reports"]] == ["The deploy failed, so I left staging as it was."]
+
+
+def test_questions_under_a_heading_are_one_hail(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message=(
+        "The index is built.\n\n## Questions\n\n1. Run it on staging?\n\n2. Pick the window: tonight or Saturday."
+        "\n\n## Decided\n\nKeep the old index until Monday."
+    )))
+    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message=(
+        "## Question 1: why was search slow?\n\nThe index was missing.\n\n## Question 2: is it fixed?\n\nYes, queries take 40 ms now."
+    )))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    [hail] = state["hails"]
+    assert hail["ship"] == "checkout"
+    assert "Pick the window" in hail["text"]
+    assert "Keep the old index" not in hail["text"]
+    assert [report["ship"] for report in state["reports"]] == ["search"]
+
+
+def test_a_newer_report_replaces_the_older_and_your_next_prompt_clears_it(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="First pass done."))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Both passes done."))
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in bridge.read_fleet()["reports"]] == ["Both passes done."]
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the docs"))
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["reports"] == []
+
+
+def test_a_session_can_report_while_the_bridge_waits_on_github(fleet):
+    stop = fleet.tmp_path / "stop.json"
+    stop.write_text(json.dumps(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed.")))
+    (fleet.bin_dir / "gh").write_text(f'#!/bin/sh\n"{sys.executable}" "{HOOK}" < "{stop}"\ncat "$FAKE_PR_STATE_FILE"\n')
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "busy"))
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": "gh pr create --draft"},
+        tool_response={"stdout": "https://github.com/acme/api/pull/42\n"},
+    ))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [report["text"] for report in state["reports"]] == ["Search is fixed."]
+
+
+def test_another_site_cannot_read_or_clear_the_bridge(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
+    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/infra", last_assistant_message="Should I promote it to production?"))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        [report], [hail] = state["reports"], state["hails"]
+        assert bridge.send_request("/api/fleet", headers={"Host": "attacker.example:1701"}) == 403
+        resolve_report = f"/api/entries/{report['id']}/resolve"
+        assert bridge.send_request(resolve_report, "POST", {"Origin": "https://attacker.example"}) == 403
+        assert bridge.send_request(f"/api/entries/{hail['id']}/resolve", "POST", {"Origin": bridge.base}) == 404
+        assert bridge.send_request(resolve_report, "POST", {"Origin": bridge.base}) == 200
+        state = bridge.read_fleet()
+    assert state["reports"] == []
+    assert [hail["kind"] for hail in state["hails"]] == ["question"]
+
+
+def test_the_fleet_log_is_private(fleet):
+    fleet.send_hook(build_event("SessionStart", source="startup"))
+    assert Path(fleet.env["AGENTFLEET_HOME"]).stat().st_mode & 0o077 == 0
+
+
+def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(fleet):
+    claude_home = fleet.tmp_path / "claude"
+    claude_home.mkdir()
+    old_command = f"python3 {claude_home / 'hooks' / 'list-merged-worktrees.py'}"
+    (claude_home / "settings.json").write_text(json.dumps(
+        {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": old_command, "timeout": 30}]}]}}
+    ))
+    env = {**fleet.env, "HOME": str(fleet.tmp_path), "CLAUDE_HOME": str(claude_home)}
+    for _ in range(2):
+        subprocess.run([str(REPO / "setup"), "--host", "claude"], env=env, check=True, capture_output=True, text=True, timeout=60)
+
+    hooks = json.loads((claude_home / "settings.json").read_text())["hooks"]
+    registered = {
+        event: [(group.get("matcher"), hook["command"]) for group in groups for hook in group["hooks"]]
+        for event, groups in hooks.items()
+    }
+    fleet_log_matchers = {
+        event: [matcher for matcher, command in pairs if "fleet-log.py" in command] for event, pairs in registered.items()
+    }
+    assert {event: matchers for event, matchers in fleet_log_matchers.items() if matchers} == {
+        "SessionStart": [None], "UserPromptSubmit": [None], "PreToolUse": ["AskUserQuestion"], "PostToolUse": [None],
+        "Notification": [None], "Stop": [None], "SessionEnd": [None],
+    }
+    assert [command for _, command in registered["UserPromptSubmit"] if "list-merged-worktrees" in command] == [
+        f"{old_command} || true"
+    ]
+
+    [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
+    stop = json.dumps(build_event("Stop", last_assistant_message="Refunds are in."))
+    subprocess.run(["sh", "-c", stop_command], input=stop, env=env, check=True, capture_output=True, text=True)
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in bridge.read_fleet()["reports"]] == ["Refunds are in."]
+
+    (claude_home / "hooks" / "fleet-log.py").unlink()
+    after_undo = subprocess.run(["sh", "-c", stop_command], input=stop, env=env, capture_output=True, text=True)
+    assert after_undo.returncode == 0
 
 
 def test_the_hook_never_fails_a_session(fleet):
     fleet.send_hook("not json")
     fleet.send_hook({"hook_event_name": "Stop"})
+    (Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db").mkdir(parents=True)
+    assert fleet.send_hook(build_event("Stop", last_assistant_message="Done.")).stderr == ""

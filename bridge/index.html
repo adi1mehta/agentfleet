@@ -17,6 +17,8 @@ header { display: flex; align-items: center; gap: 18px; padding: 14px 22px; bord
 .counts { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip { padding: 3px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; }
 .chip b { margin-left: 4px; }
+button.chip { font-family: inherit; }
+.picked-ring { fill: none; stroke: #fff; stroke-width: 1.5; stroke-dasharray: 3 3; }
 .chip.hails b { color: var(--asks); } .chip.reports b { color: var(--report); } .chip.idle b { color: var(--idle); } .chip.working b { color: var(--working); }
 .updated { margin-left: auto; color: var(--muted); font-size: 12px; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: calc(100vh - 56px); }
@@ -61,7 +63,7 @@ button:hover, .card a:hover { border-color: var(--muted); }
     <span class="chip hails">Hails<b id="count-hails">0</b></span>
     <span class="chip reports">Reports<b id="count-reports">0</b></span>
     <span class="chip working">Working<b id="count-working">0</b></span>
-    <span class="chip idle">Idle crew<b id="count-idle">0</b></span>
+    <button class="chip idle" id="step-idle" title="Step through idle ships">Idle crew<b id="count-idle">0</b></button>
   </div>
   <div class="updated" id="updated"></div>
 </header>
@@ -87,6 +89,8 @@ const SVG = "http://www.w3.org/2000/svg";
 const KIND_LABELS = { question: "Question", picker: "Picker", permission: "Permission", pr: "PR to merge" };
 const openReports = new Set();
 let pickedSession = null;
+let lastFleet = null;
+let idleStep = -1;
 
 function makeElement(tag, attrs = {}, parent) {
   const el = tag.includes(":") || ["svg", "g", "circle", "ellipse", "path", "text", "title", "defs", "radialGradient", "stop", "rect"].includes(tag)
@@ -165,6 +169,7 @@ function drawChart(fleet) {
       const group = makeElement("g", { class: `ship ${ship.state}`, "data-session": sessionId }, svg);
       makeElement("title", { text: `${ship.name}: ${ship.state}${ship.mission ? `\n${ship.mission}` : ""}` }, group);
       if (ship.state === "asks") makeElement("circle", { class: "pulse", cx: x, cy: y, r: 14, "stroke-width": 2 }, group);
+      if (sessionId === pickedSession) makeElement("circle", { class: "picked-ring", cx: x, cy: y, r: 17 }, group);
       makeElement("path", { d: "M 9 0 L -6 -6 L -3 0 L -6 6 Z", fill: color, transform: `translate(${x} ${y}) rotate(${heading})` }, group);
       const label = ship.name.length > 20 ? `${ship.name.slice(0, 19)}…` : ship.name;
       const across = Math.cos(angle), anchor = across > 0.3 ? "start" : across < -0.3 ? "end" : "middle";
@@ -180,7 +185,16 @@ function pickSession(sessionId) {
   document.querySelectorAll(".card").forEach(card => card.classList.toggle("picked", card.dataset.session === pickedSession));
   const first = document.querySelector(`.card[data-session="${pickedSession}"]`);
   if (first) first.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (lastFleet) drawChart(lastFleet);
 }
+
+document.getElementById("step-idle").addEventListener("click", () => {
+  const idle = lastFleet ? lastFleet.ships.filter(ship => ship.state === "idle") : [];
+  if (!idle.length) return;
+  idleStep = (idleStep + 1) % idle.length;
+  pickedSession = null;
+  pickSession(idle[idleStep].session_id);
+});
 
 function drawMeta(card, entry, kindLabel) {
   const meta = makeElement("div", { class: "meta" }, card);
@@ -243,6 +257,7 @@ async function refreshBridge() {
       if (el) el.textContent = value;
     }
     document.title = fleet.counts.hails ? `(${fleet.counts.hails}) agentfleet bridge` : "agentfleet bridge";
+    lastFleet = fleet;
     drawChart(fleet);
     drawHails(fleet.hails);
     drawReports(fleet.reports);
