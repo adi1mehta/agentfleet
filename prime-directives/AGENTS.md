@@ -20,7 +20,8 @@ Existing code is not evidence of the standard.
   asked, then ask and stop; work done after a question buries it (fail: "i missed
   your update ... as you picked the next task"). Every question goes in the picker:
   at the end of a turn, with an obvious pick, or open like "what next?" (list the
-  candidates). One left in the reply's text reads as finished work and gets missed.
+  candidates). One left in the reply's text reads as finished work and gets missed;
+  without a picker, as in Codex, end the reply with the questions numbered.
   The reply explains what happens today, the options and what each changes for whom,
   and your pick as option A, saying when the evidence is one-sided; the picker's
   question stands alone. If I ask what one means, rewrite it whole.
