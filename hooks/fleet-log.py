@@ -65,11 +65,16 @@ def record_event(db, event):
             {"question": q.get("question", ""), "options": [o.get("label", "") for o in q.get("options", [])]}
             for q in questions
         ]
+        request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
         fleet_log.save_ship(db, session, cwd)
-        fleet_log.add_entry(db, session, "picker", "\n".join(q["question"] for q in options), options=options)
+        fleet_log.resolve_request(db, request_key)
+        fleet_log.add_entry(db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key)
     elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
+        tool_name, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
+        request_key = fleet_log.make_request_key(session, tool_name, tool_input)
         fleet_log.save_ship(db, session, cwd)
-        fleet_log.add_entry(db, session, "permission", describe_tool_call(event.get("tool_name", ""), event.get("tool_input") or {}))
+        fleet_log.resolve_request(db, request_key)
+        fleet_log.add_entry(db, session, "permission", describe_tool_call(tool_name, tool_input), request_key=request_key)
     elif name in ("PostToolUse", "PostToolUseFailure"):
         kinds = ("permission", "picker") if event.get("tool_name") == "AskUserQuestion" else ("permission",)
         fleet_log.resolve_entries(db, session, kinds)

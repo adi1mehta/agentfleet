@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Wait for your answer to a picker or permission prompt on the bridge, and hand it to Claude Code.
+
+Prints nothing, so the prompt stays in the terminal, unless you answered on the bridge. It stops waiting once
+the prompt is answered in the terminal, dismissed on the bridge or never reached the fleet log, or its session ends.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import traceback
+import urllib.request
+
+# Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
+import fleet_log  # noqa: E402
+
+POLL_SECONDS = 0.5
+UNRECORDED_SECONDS = 10
+
+
+def read_parent_pid(pid):
+    result = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    return int(result.stdout.strip() or 0)
+
+
+def check_process(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def read_latest_entry(db, request_key):
+    return db.execute(
+        "SELECT id, resolved_at FROM entries WHERE request_key = ? ORDER BY id DESC LIMIT 1", (request_key,)
+    ).fetchone()
+
+
+def fetch_answer(event):
+    port = os.environ.get("AGENTFLEET_BRIDGE_PORT", "1701")
+    body = json.dumps({key: event[key] for key in ("session_id", "tool_name", "tool_input")}).encode()
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/waits", data=body, method="POST", headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=2) as response:
+            return json.load(response).get("answer")
+    except (OSError, ValueError):
+        return None
+
+
+def build_decision(event, answer):
+    if answer.get("behavior") == "deny":
+        return {"behavior": "deny", "message": "The user denied this on the bridge."}
+    if event["tool_name"] == "AskUserQuestion":
+        return {"behavior": "allow", "updatedInput": {**event["tool_input"], "answers": answer["answers"]}}
+    return {"behavior": "allow"}
+
+
+def wait_for_answer(event):
+    request_key = fleet_log.make_request_key(event["session_id"], event["tool_name"], event["tool_input"])
+    started, shell, entry_id = time.time(), os.getppid(), None
+    session = read_parent_pid(shell)  # Claude Code runs the hook through sh.
+    db = fleet_log.open_log()
+    try:
+        while os.getppid() == shell and check_process(session):
+            # Sleep first: fleet-log.py records this same request alongside this hook.
+            time.sleep(POLL_SECONDS)
+            entry = read_latest_entry(db, request_key)
+            if entry_id is None and entry and entry["resolved_at"] is None:
+                entry_id = entry["id"]
+            if entry_id is None:
+                if time.time() - started > UNRECORDED_SECONDS:
+                    return None
+                continue
+            if entry["id"] != entry_id or entry["resolved_at"] is not None:
+                return None
+            answer = fetch_answer(event)
+            if answer:
+                return build_decision(event, answer)
+    finally:
+        db.close()
+    return None
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+        event["session_id"], event["tool_name"], event["tool_input"]
+    except (ValueError, KeyError, TypeError):
+        return
+    try:
+        decision = wait_for_answer(event)
+    except Exception:
+        try:
+            with open(os.path.join(fleet_log.find_fleet_home(), "fleet-log-errors.log"), "a") as log:
+                log.write(traceback.format_exc())
+        except OSError:
+            pass
+        return
+    if decision:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
+
+
+if __name__ == "__main__":
+    main()

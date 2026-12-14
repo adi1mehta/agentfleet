@@ -46,6 +46,13 @@ aside h2 + div { margin-bottom: 22px; }
 button, .card a { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; text-decoration: none; }
 button:hover, .card a:hover { border-color: var(--muted); }
 .mark-all { margin-bottom: 10px; }
+.pairing { margin: 0 0 16px; padding: 8px 10px; border: 1px dashed var(--muted); border-radius: 6px; color: var(--muted); font-size: 12px; }
+.request { white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: #0a0f1d; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 6px 0 0; max-height: 16em; overflow: auto; }
+.options button.chosen { border-color: var(--working); background: rgba(76, 155, 255, .18); }
+.typed { width: 100%; margin-top: 6px; background: #0a0f1d; border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: 4px 8px; font: inherit; font-size: 12px; }
+.hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+button.primary { border-color: var(--working); }
+button:disabled { opacity: .45; cursor: default; }
 .none { color: var(--muted); font-size: 13px; }
 .ship { cursor: pointer; }
 .ship text { fill: var(--muted); font-size: 13px; }
@@ -79,6 +86,7 @@ button:hover, .card a:hover { border-color: var(--muted); }
     </div>
   </section>
   <aside>
+    <div class="pairing" id="pairing" hidden>To answer, dismiss or mark read here, open the link the bridge printed when you started it. Each link works once.</div>
     <h2>Waiting on you</h2>
     <div id="hails"></div>
     <h2>Reports</h2>
@@ -89,6 +97,11 @@ button:hover, .card a:hover { border-color: var(--muted); }
 const SVG = "http://www.w3.org/2000/svg";
 const KIND_LABELS = { question: "Question", picker: "Picker", permission: "Permission", pr: "PR to merge" };
 const openCards = new Set();
+const drafts = {};
+const notices = {};
+let bridgeKey = localStorage.getItem("bridgeKey");
+let paired = false;
+let hailsShown = "";
 let pickedSession = null;
 let lastFleet = null;
 let idleStep = -1;
@@ -204,14 +217,22 @@ function drawMeta(card, entry, kindLabel) {
   meta.append(` · ${entry.repo || "unknown"} · ${describeAge(entry.created_at)}`);
 }
 
-function drawHails(hails) {
+function drawHails(hails, force) {
+  const shown = JSON.stringify([hails, [...openCards], paired, notices]);
+  if (shown === hailsShown && !force) return;
+  hailsShown = shown;
   const box = document.getElementById("hails");
   box.replaceChildren();
   if (!hails.length) { makeElement("div", { class: "none", text: "Nothing waits on you." }, box); return; }
   for (const hail of hails) {
     const card = makeElement("div", { class: `card hail kind-${hail.kind}${openCards.has(hail.id) ? " open" : ""}`, "data-session": hail.session_id }, box);
     drawMeta(card, hail, KIND_LABELS[hail.kind] || hail.kind);
-    if (hail.kind === "picker" && hail.options) {
+    const actions = makeElement("div", { class: "actions" });
+    if (hail.request && hail.kind === "picker") {
+      drawPicker(card, actions, hail);
+    } else if (hail.request) {
+      drawPermission(card, actions, hail);
+    } else if (hail.kind === "picker" && hail.options) {
       for (const item of hail.options) {
         makeElement("div", { class: "question", text: item.question }, card);
         const options = makeElement("div", { class: "options" }, card);
@@ -219,12 +240,98 @@ function drawHails(hails) {
       }
     } else {
       const text = makeElement("div", { class: "text", text: hail.text }, card);
-      if (text.scrollHeight > text.clientHeight || openCards.has(hail.id)) drawToggle(makeElement("div", { class: "actions" }, card), hail.id);
+      if (text.scrollHeight > text.clientHeight || openCards.has(hail.id)) drawToggle(actions, hail.id);
     }
-    if (hail.url) {
-      const actions = card.querySelector(".actions") || makeElement("div", { class: "actions" }, card);
-      makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
+    if (!hail.request && (hail.kind === "picker" || hail.kind === "permission")) {
+      makeElement("div", { class: "hint", text: "Answer it in the terminal: the session isn't waiting on the bridge for this one." }, card);
     }
+    if (notices[hail.id]) makeElement("div", { class: "hint", text: notices[hail.id] }, card);
+    if (hail.url) makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
+    const dismiss = makeElement("button", { text: "Dismiss", title: "Take it off the bridge. The session still waits for your answer in the terminal." }, actions);
+    dismiss.disabled = !paired;
+    dismiss.addEventListener("click", async () => {
+      await sendChange(`/api/entries/${hail.id}/resolve`);
+      refreshBridge(true);
+    });
+    card.appendChild(actions);
+  }
+}
+
+function drawPermission(card, actions, hail) {
+  const { tool_name: tool, tool_input: input } = hail.request;
+  if (input.description) makeElement("div", { class: "text", text: input.description }, card);
+  const detail = tool === "Bash" && typeof input.command === "string" ? input.command : JSON.stringify(input, null, 2);
+  makeElement("pre", { class: "request", text: `${tool}\n${detail}` }, card);
+  for (const [label, behavior] of [["Allow", "allow"], ["Deny", "deny"]]) {
+    const button = makeElement("button", { text: label, class: behavior === "allow" ? "primary" : "" }, actions);
+    button.disabled = !paired;
+    button.addEventListener("click", () => sendAnswer(hail, { behavior }));
+  }
+}
+
+function composeAnswers(hail) {
+  const answers = {};
+  for (const item of hail.request.tool_input.questions || []) {
+    const draft = drafts[hail.request.key][item.question];
+    const typed = draft.typed.trim();
+    const answer = item.multiSelect ? [...draft.chosen, typed].filter(Boolean).join(", ") : typed || draft.chosen[0];
+    if (!answer) return null;
+    answers[item.question] = answer;
+  }
+  return answers;
+}
+
+function drawPicker(card, actions, hail) {
+  const draft = drafts[hail.request.key] ||= {};
+  const send = makeElement("button", { text: "Send", class: "primary" });
+  const updateSend = () => { send.disabled = !paired || !composeAnswers(hail); };
+  for (const item of hail.request.tool_input.questions || []) {
+    const state = draft[item.question] ||= { chosen: [], typed: "" };
+    makeElement("div", { class: "question", text: item.question + (item.multiSelect ? " (pick any)" : "") }, card);
+    const options = makeElement("div", { class: "options" }, card);
+    for (const option of item.options || []) {
+      const button = makeElement("button", { text: option.label, title: option.description || "", class: state.chosen.includes(option.label) ? "chosen" : "" }, options);
+      button.addEventListener("click", () => {
+        const chosen = state.chosen.includes(option.label);
+        if (item.multiSelect) state.chosen = chosen ? state.chosen.filter(label => label !== option.label) : [...state.chosen, option.label];
+        else state.chosen = chosen ? [] : [option.label];
+        refreshBridge(true);
+      });
+    }
+    const typed = makeElement("input", { class: "typed", placeholder: item.multiSelect ? "Add your own answer" : "Or type your own answer" }, card);
+    typed.value = state.typed;
+    typed.addEventListener("input", () => { state.typed = typed.value; updateSend(); });
+  }
+  updateSend();
+  send.addEventListener("click", () => sendAnswer(hail, { answers: composeAnswers(hail) }));
+  actions.appendChild(send);
+}
+
+async function sendAnswer(hail, body) {
+  const response = await sendChange(`/api/answers/${hail.request.key}`, body);
+  if (response.status === 409) notices[hail.id] = "The session stopped waiting for this. Answer it in the terminal.";
+  else if (response.status === 403) notices[hail.id] = "Open the link the bridge printed when you started it, then try again.";
+  else if (!response.ok) notices[hail.id] = "The bridge refused that answer.";
+  else delete notices[hail.id];
+  refreshBridge(true);
+}
+
+function sendChange(path, body) {
+  return fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Bridge-Key": bridgeKey || "" },
+    body: JSON.stringify(body || {}),
+  });
+}
+
+async function pairBrowser() {
+  const code = new URLSearchParams(location.hash.slice(1)).get("pair");
+  if (!code) return;
+  history.replaceState(null, "", location.pathname);
+  const response = await sendChange("/api/pair", { code });
+  if (response.ok) {
+    bridgeKey = (await response.json()).key;
+    localStorage.setItem("bridgeKey", bridgeKey);
   }
 }
 
@@ -232,7 +339,7 @@ function drawToggle(actions, id) {
   const toggle = makeElement("button", { text: openCards.has(id) ? "Less" : "More" }, actions);
   toggle.addEventListener("click", () => {
     if (openCards.has(id)) openCards.delete(id); else openCards.add(id);
-    refreshBridge();
+    refreshBridge(true);
   });
 }
 
@@ -242,9 +349,10 @@ function drawReports(reports) {
   if (!reports.length) { makeElement("div", { class: "none", text: "No unread reports." }, box); return; }
   if (reports.length > 1) {
     const markAll = makeElement("button", { class: "mark-all", text: `Mark all ${reports.length} read` }, box);
+    markAll.disabled = !paired;
     markAll.addEventListener("click", async () => {
-      await fetch(`/api/reports/resolve?through=${Math.max(...reports.map(report => report.id))}`, { method: "POST" });
-      refreshBridge();
+      await sendChange(`/api/reports/resolve?through=${Math.max(...reports.map(report => report.id))}`);
+      refreshBridge(true);
     });
   }
   for (const report of reports) {
@@ -254,16 +362,19 @@ function drawReports(reports) {
     const actions = makeElement("div", { class: "actions" }, card);
     drawToggle(actions, report.id);
     const done = makeElement("button", { text: "Mark read" }, actions);
+    done.disabled = !paired;
     done.addEventListener("click", async () => {
-      await fetch(`/api/entries/${report.id}/resolve`, { method: "POST" });
-      refreshBridge();
+      await sendChange(`/api/entries/${report.id}/resolve`);
+      refreshBridge(true);
     });
   }
 }
 
-async function refreshBridge() {
+async function refreshBridge(force) {
   try {
-    const fleet = await (await fetch("/api/fleet")).json();
+    const fleet = await (await fetch("/api/fleet", { headers: { "X-Bridge-Key": bridgeKey || "" } })).json();
+    paired = fleet.paired;
+    document.getElementById("pairing").hidden = paired;
     const working = fleet.ships.filter(ship => ship.state === "working").length;
     for (const [key, value] of Object.entries({ ...fleet.counts, working })) {
       const el = document.getElementById(`count-${key}`);
@@ -272,7 +383,7 @@ async function refreshBridge() {
     document.title = fleet.counts.hails ? `(${fleet.counts.hails}) agentfleet bridge` : "agentfleet bridge";
     lastFleet = fleet;
     drawChart(fleet);
-    drawHails(fleet.hails);
+    drawHails(fleet.hails, force);
     drawReports(fleet.reports);
     if (pickedSession) document.querySelectorAll(".card").forEach(card => card.classList.toggle("picked", card.dataset.session === pickedSession));
     document.getElementById("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
@@ -281,8 +392,10 @@ async function refreshBridge() {
   }
 }
 
-refreshBridge();
-setInterval(refreshBridge, 3000);
+pairBrowser().finally(() => {
+  refreshBridge();
+  setInterval(refreshBridge, 3000);
+});
 </script>
 </body>
 </html>

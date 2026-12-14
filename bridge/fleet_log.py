@@ -1,4 +1,5 @@
 """The fleet log: one SQLite file that every session's hooks write and the bridge reads."""
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS entries (
     text TEXT NOT NULL,
     options TEXT,
     url TEXT,
+    request_key TEXT,
     created_at REAL NOT NULL,
     resolved_at REAL
 );
@@ -43,7 +45,14 @@ def open_log():
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
+    if "request_key" not in {row["name"] for row in db.execute("PRAGMA table_info(entries)")}:
+        db.execute("ALTER TABLE entries ADD COLUMN request_key TEXT")
     return db
+
+
+def make_request_key(session_id, tool_name, tool_input):
+    request = json.dumps([session_id, tool_name, tool_input], sort_keys=True)
+    return hashlib.sha256(request.encode()).hexdigest()[:32]
 
 
 def name_repo(cwd):
@@ -65,10 +74,10 @@ def save_ship(db, session_id, cwd=None, **fields):
     db.execute(f"UPDATE ships SET {assignments} WHERE session_id = ?", (*fields.values(), session_id))
 
 
-def add_entry(db, session_id, kind, text, options=None, url=None):
+def add_entry(db, session_id, kind, text, options=None, url=None, request_key=None):
     db.execute(
-        "INSERT INTO entries (session_id, kind, text, options, url, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (session_id, kind, text, json.dumps(options) if options is not None else None, url, time.time()),
+        "INSERT INTO entries (session_id, kind, text, options, url, request_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (session_id, kind, text, json.dumps(options) if options is not None else None, url, request_key, time.time()),
     )
 
 
@@ -107,12 +116,13 @@ def count_open_entries(db, session_id, kinds):
     ).fetchone()[0]
 
 
-def resolve_entry(db, entry_id, kind):
-    cursor = db.execute(
-        "UPDATE entries SET resolved_at = ? WHERE id = ? AND kind = ? AND resolved_at IS NULL",
-        (time.time(), entry_id, kind),
-    )
+def resolve_entry(db, entry_id):
+    cursor = db.execute("UPDATE entries SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", (time.time(), entry_id))
     return cursor.rowcount > 0
+
+
+def resolve_request(db, request_key):
+    db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
 
 def resolve_reports(db, through_id):
