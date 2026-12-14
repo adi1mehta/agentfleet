@@ -87,7 +87,7 @@ def record_event(db, event):
         if question:
             fleet_log.add_entry(db, session, "question", question)
         elif message.strip():
-            fleet_log.add_entry(db, session, "report", message.strip())
+            fleet_log.save_report(db, session, message.strip())
     elif name == "SessionEnd":
         fleet_log.mark_ship_left(db, session)
 

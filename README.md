@@ -38,7 +38,7 @@ Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code se
 | Green | Finished with a report you haven't read |
 | Gray | Idle crew, with nothing waiting on you |
 
-"Waiting on you" lists every hail with its options or PR link, and "Reports" holds the final message of every turn, newest first, until you mark it read or its session exits; "Mark all read" clears the ones on screen, not one that arrives after. Replying in the session clears its hails; a PR clears when GitHub shows it merged or closed. Clicking "Idle crew" steps through the idle ships on the chart. The bridge only reads: you still answer in the session, and it answers only pages it served itself, so another site you visit can't read or clear it.
+"Waiting on you" lists every hail with its options or PR link, and "Reports" holds the final message of every turn, newest first, until you mark it read or its session exits; "Mark all read" clears the ones on screen, not one that arrives after. Replying in the session clears its hails; a PR clears when GitHub shows it merged or closed. A message that names a PR still waiting on you goes on that PR's hail rather than under "Reports". Clicking "Idle crew" steps through the idle ships on the chart. The bridge only reads: you still answer in the session, and it answers only pages it served itself, so another site you visit can't read or clear it.
 
 Ships come from `claude agents --json`, so every running session shows up. Reports and hails come from the `fleet-log.py` hook, which `setup` registers and which records into `~/.agentfleet/fleet.db`; a session started before the hook was registered shows as a ship without them.
 

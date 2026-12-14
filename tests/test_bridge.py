@@ -247,6 +247,26 @@ def test_a_pull_request_waits_on_you_until_github_says_merged(fleet):
         assert bridge.read_fleet()["hails"] == []
 
 
+def test_the_message_naming_a_pull_request_goes_on_its_hail(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash",
+        tool_input={"command": "gh pr create --draft --title 'Add refunds'"},
+        tool_response={"stdout": "https://github.com/acme/api/pull/42\n", "stderr": ""},
+    ))
+    message = "I've opened draft PR #42: https://github.com/acme/api/pull/42\n\nStill to do: the refund email."
+    fleet.send_hook(build_event("Stop", last_assistant_message=message))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [(hail["kind"], hail["text"]) for hail in state["hails"]] == [("pr", message)]
+    assert state["reports"] == []
+
+    fleet.send_hook(build_event("Stop", last_assistant_message="The refund email is done too."))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [report["text"] for report in state["reports"]] == ["The refund email is done too."]
+
+
 def test_a_session_that_exits_leaves_orbit_with_its_report(fleet):
     fleet.break_session_list()
     fleet.send_hook(build_event("SessionStart", source="startup"))

@@ -71,6 +71,18 @@ def add_entry(db, session_id, kind, text, options=None, url=None):
     )
 
 
+def save_report(db, session_id, text):
+    open_pull_requests = db.execute(
+        "SELECT id, url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL ORDER BY id",
+        (session_id,),
+    ).fetchall()
+    named = next((row["id"] for row in open_pull_requests if row["url"] in text), None)
+    if named:
+        db.execute("UPDATE entries SET text = ? WHERE id = ?", (text, named))
+    else:
+        add_entry(db, session_id, "report", text)
+
+
 def resolve_entries(db, session_id, kinds):
     marks = ", ".join("?" for _ in kinds)
     db.execute(
