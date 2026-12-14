@@ -35,10 +35,16 @@ def check_process(pid):
     return True
 
 
-def read_latest_entry(db, request_key):
-    return db.execute(
-        "SELECT id, resolved_at FROM entries WHERE request_key = ? ORDER BY id DESC LIMIT 1", (request_key,)
+def find_open_entry(db, request_key):
+    row = db.execute(
+        "SELECT id FROM entries WHERE request_key = ? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1", (request_key,)
     ).fetchone()
+    return row["id"] if row else None
+
+
+def check_entry_open(db, entry_id):
+    row = db.execute("SELECT resolved_at FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    return row is not None and row["resolved_at"] is None
 
 
 def fetch_answer(event):
@@ -71,14 +77,12 @@ def wait_for_answer(event):
         while os.getppid() == shell and check_process(session):
             # Sleep first: fleet-log.py records this same request alongside this hook.
             time.sleep(POLL_SECONDS)
-            entry = read_latest_entry(db, request_key)
-            if entry_id is None and entry and entry["resolved_at"] is None:
-                entry_id = entry["id"]
+            entry_id = entry_id or find_open_entry(db, request_key)
             if entry_id is None:
                 if time.time() - started > UNRECORDED_SECONDS:
                     return None
                 continue
-            if entry["id"] != entry_id or entry["resolved_at"] is not None:
+            if not check_entry_open(db, entry_id):
                 return None
             answer = fetch_answer(event)
             if answer:
