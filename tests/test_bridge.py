@@ -256,6 +256,15 @@ def test_a_turn_ending_without_a_question_waits_as_a_report(fleet):
         assert ship["line"] == "Refunds are in, and the tests pass."
 
 
+def test_a_turn_ended_by_an_api_error_waits_as_a_report(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds to checkout"))
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+    assert (ship["state"], ship["line"]) == ("reporting", "API Error: Rate limit reached")
+
+
 def test_a_turn_ending_in_a_question_is_a_hail_until_you_reply(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event("Stop", last_assistant_message="The migration is ready.\n\nShould I run it on staging now?"))
@@ -534,13 +543,13 @@ def test_a_report_shows_while_a_background_task_keeps_the_session_busy(fleet):
     [build_event("UserPromptSubmit", prompt="yes")],
     [build_event("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": []}),
      build_event("PostToolUse", tool_name="AskUserQuestion", tool_input={"questions": []}, tool_response={})],
-    [build_event("Stop", last_assistant_message="I ran it.", stop_hook_active=True)],
-], ids=["your prompt", "a picker you answered", "a stop hook sent it on"])
+], ids=["your prompt", "a picker you answered"])
 def test_a_question_outlasts_a_turn_you_did_not_start(fleet, answer):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event("Stop", last_assistant_message="It is ready.\n\nShould I run it on staging now?"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>"))
     fleet.send_hook(build_event("Stop", last_assistant_message="The build passed.", stop_hook_active=False))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The build passed, and I noted it.", stop_hook_active=True))
     with fleet.start_bridge() as bridge:
         ship = find_ship(bridge.read_fleet(), "checkout")
         assert (ship["state"], ship["line"]) == ("hailing", "Should I run it on staging now?")
@@ -626,7 +635,8 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
     }
     assert {event: matchers for event, matchers in fleet_log_matchers.items() if matchers} == {
         "SessionStart": [None], "UserPromptSubmit": [None], "PreToolUse": ["AskUserQuestion"], "PermissionRequest": [None],
-        "PostToolUse": [None], "PostToolUseFailure": [None], "Notification": [None], "Stop": [None], "SessionEnd": [None],
+        "PostToolUse": [None], "PostToolUseFailure": [None], "Notification": [None], "Stop": [None], "StopFailure": [None],
+        "SessionEnd": [None],
     }
     [answer_hook] = [
         hook for event, groups in hooks.items() for group in groups for hook in group["hooks"]

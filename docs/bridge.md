@@ -28,12 +28,12 @@ Opening a ship never moves another one, and a hail that arrives while you read c
 |---|---|---|
 | A ship in the list | `claude agents --json`, read every few seconds, and the `SessionStart` hook | The session exits (`SessionEnd`) or drops out of `claude agents`; its log stays, so a resumed session that still has a pull request open asks to dock again |
 | Under way, with your prompt's first line | `UserPromptSubmit`; a prompt that a background task or another session sent starts a turn without replacing your line or reading the report | The turn ends (`Stop`) and no background task runs |
-| A question hail | `Stop` reads the turn's final message: the text under a Questions heading, a numbered line ending in "?" in its last section, or a last paragraph ending in "?" | You send the session your next prompt, answer a picker it opens, or dismiss it; it ends another turn on a question; a `Stop` hook sends it back to work; or it exits. A turn that a background task or another session started leaves it open |
+| A question hail | `Stop` reads the turn's final message: the text under a Questions heading, a numbered line ending in "?" in its last section, or a last paragraph ending in "?" | You send the session your next prompt, answer a picker it opens, or dismiss it; it ends another turn on a question; or it exits. A turn that a background task or another session started leaves it open |
 | A picker hail, with each question and its options | `PreToolUse` on `AskUserQuestion` | You send an answer or dismiss it on the bridge, it's answered or fails in the terminal (`PostToolUse`, `PostToolUseFailure`), the next prompt, or the turn ends |
 | A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it |
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` or one asked while the bridge was down |
 | A pull request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link; its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
-| A report | `Stop`: a final message with no question. A newer one replaces it, so a ship has one | You leave the ship after the report's first line was on screen in a visible tab, you send it a prompt, the pull request it names (by link, `repo#N` or `#N`) merges or closes, or the session exits |
+| A report | `Stop`: a final message with no question; or `StopFailure`: the API error that ended the turn. A newer one replaces it, so a ship has one | You leave the ship after the report was on screen in a visible tab, you send it a prompt, the pull request it names (by link, `repo#N` or `#N`) merges or closes, or the session exits |
 
 ## The channel shows what was said
 
@@ -69,6 +69,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 - **A pull request leaves the list with its ship.** It comes back if you resume the session.
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.
 - **A background agent's permission prompt loses its hail when the main turn ends.** It stays open in the terminal.
+- **Pressing Esc while a background task runs** leaves the ship under way until the task or its next turn ends.
 - **Denying in the terminal, or pressing Esc,** leaves the hail until your next prompt or the turn ends.
 - **Restarting the bridge sends every waiting prompt back to the terminal,** since each hook stops when it finds no bridge.
 - **A `claude -p` run that hits a permission prompt can wait while the bridge runs,** until you answer it on the bridge or the bridge marks its ship gone.

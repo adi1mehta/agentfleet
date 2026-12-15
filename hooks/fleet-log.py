@@ -96,15 +96,14 @@ def record_event(db, event):
         if not fleet_log.count_open_entries(db, session, ("permission", "picker")):
             fleet_log.save_ship(db, session, cwd)
             fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
-    elif name == "Stop":
+    elif name in ("Stop", "StopFailure"):
         message = event.get("last_assistant_message") or ""
         question = find_question(message)
         fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False)
         fleet_log.resolve_entries(db, session, ("picker", "permission"))
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.
-        if question or event.get("stop_hook_active"):
-            fleet_log.resolve_entries(db, session, ("question",))
         if question:
+            fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
         elif message.strip():
             fleet_log.add_entry(db, session, "report", message.strip())

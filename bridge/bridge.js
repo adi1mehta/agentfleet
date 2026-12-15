@@ -100,6 +100,7 @@ async function sendAnswer(hail, answer) {
     notices[hail.id] = !response ? "Your answer didn't reach the bridge. Send it again."
       : response.status === 409 ? "This was already answered, or the ship stopped waiting for it."
       : "The bridge refused that answer.";
+    drawWaiting();
   }
   refreshBridge();
 }
@@ -236,7 +237,8 @@ async function refreshChannel() {
   const atEnd = checkAtEnd(scroll);
   const continues = known && page.start === known.resume;
   const replaced = continues ? known.messages.filter(message => message.offset >= page.start) : [];
-  if (!continues || JSON.stringify(replaced) !== JSON.stringify(page.messages)) {
+  const changed = !continues || JSON.stringify(replaced) !== JSON.stringify(page.messages);
+  if (changed) {
     for (const element of [...list.children]) {
       if (!continues || Number(element.dataset.offset) >= page.start) element.remove();
     }
@@ -247,7 +249,7 @@ async function refreshChannel() {
     messages: [...(continues ? known.messages.filter(message => message.offset < page.start) : []), ...page.messages],
   };
   drawWaiting();
-  if (!continues) scrollToLatest(scroll);
+  if (!continues || (atEnd && changed)) scrollToLatest(scroll);
   else if (atEnd) scroll.scrollTop = scroll.scrollHeight;
   const report = findOpenShip()?.report;
   if (report && document.visibilityState === "visible" && checkReplyInView(scroll)) seenReports[session] = report.id;
@@ -275,7 +277,7 @@ async function loadEarlier() {
 function drawWaiting() {
   const ship = findOpenShip();
   if (!ship || !paired) return;
-  const shown = JSON.stringify([ship.session_id, ship.state, ship.hails, ship.pull_requests, notices, [...sentKeys]]);
+  const shown = JSON.stringify([ship.session_id, ship.state, ship.report?.id, ship.hails, ship.pull_requests, notices, [...sentKeys]]);
   if (shown === waitingShown) return;
   waitingShown = shown;
   const focused = document.activeElement?.dataset?.field;
