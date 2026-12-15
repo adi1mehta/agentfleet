@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The bridge: a local page with every session as a ship around its repo, and what waits on you."""
+"""The bridge: a local page with every session as a ship, what it waits on you for, and its conversation."""
 import argparse
 import hashlib
 import hmac
@@ -14,13 +14,27 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import fleet_log
+import transcript
 
-PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
+FOLDER = os.path.dirname(os.path.realpath(__file__))
+PAGE_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/bridge.js": ("bridge.js", "text/javascript; charset=utf-8"),
+    "/vendor/marked.umd.js": ("vendor/marked.umd.js", "text/javascript; charset=utf-8"),
+    "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8"),
+}
+# The page holds the key that allows commands and shows text from anywhere, so it runs and fetches only its own files.
+CONTENT_POLICY = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
+    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
 SHIP_POLL_SECONDS = 5
 PR_POLL_SECONDS = 60
 WAIT_SECONDS = 5
 RESOLVE_PATH = re.compile(r"^/api/entries/(\d+)/resolve$")
-RESOLVE_ALL_PATH = re.compile(r"^/api/reports/resolve\?through=(\d+)$")
+READ_PATH = re.compile(r"^/api/ships/([\w-]+)/read\?through=(\d{1,15})$")
+MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\d{1,15}))?$")
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 
 
@@ -48,20 +62,23 @@ def refresh_ships(db):
             fleet_log.mark_ship_left(db, row["session_id"])
 
 
-def read_pull_request_state(url):
+def read_pull_request(url):
     try:
-        result = subprocess.run(["gh", "pr", "view", url, "--json", "state"], capture_output=True, text=True, timeout=20)
-        return json.loads(result.stdout).get("state") if result.returncode == 0 else None
+        result = subprocess.run(["gh", "pr", "view", url, "--json", "state,title"], capture_output=True, text=True, timeout=20)
+        return json.loads(result.stdout) if result.returncode == 0 else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
+        return {}
 
 
 def refresh_pull_requests(db):
     # Ask GitHub with no transaction open: hooks in every session wait on the write lock meanwhile.
-    for row in db.execute("SELECT id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL").fetchall():
-        if read_pull_request_state(row["url"]) in ("MERGED", "CLOSED"):
-            with db:
-                fleet_log.resolve_entry(db, row["id"])
+    for row in db.execute("SELECT id, session_id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL").fetchall():
+        pull_request = read_pull_request(row["url"])
+        with db:
+            if pull_request.get("state") in ("MERGED", "CLOSED"):
+                fleet_log.close_pull_request(db, row)
+            elif pull_request.get("title"):
+                fleet_log.save_title(db, row["id"], pull_request["title"])
 
 
 def refresh_fleet(include_pull_requests):
@@ -84,6 +101,15 @@ def poll_forever():
             traceback.print_exc()
         if due:
             last_pr_check = time.time()
+
+
+def read_messages(session_id, **cursor):
+    path = transcript.find_transcript(session_id)
+    try:
+        return transcript.read_page(path, **cursor) if path else transcript.build_page([], 0)
+    except Exception:  # Claude Code can change the transcript's format.
+        traceback.print_exc()
+        return transcript.build_page([], 0)
 
 
 class AnswerDesk:
@@ -176,22 +202,47 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.verify_local_origin():
             return
-        if self.path == "/":
-            with open(PAGE, "rb") as page:
-                self.send_body(200, "text/html; charset=utf-8", page.read())
+        if self.path in PAGE_FILES:
+            name, content_type = PAGE_FILES[self.path]
+            with open(os.path.join(FOLDER, name), "rb") as page:
+                self.send_body(200, content_type, page.read())
         elif self.path == "/api/fleet":
-            db = fleet_log.open_log()
-            state = fleet_log.read_fleet(db)
-            db.close()
-            state["paired"] = self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
-            waits = self.server.desk.list_entry_waits() if state["paired"] else {}
-            for hail in state["hails"]:
-                wait = waits.get(hail["id"])
-                if wait and wait["request_key"] == hail["request_key"] and wait["session_id"] == hail["session_id"]:
-                    hail["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
-            self.send_json(200, state)
+            self.send_fleet()
+        elif MESSAGES_PATH.match(self.path):
+            self.send_messages(*MESSAGES_PATH.match(self.path).groups())
         else:
             self.send_body(404, "text/plain", b"not found")
+
+    def send_fleet(self):
+        db = fleet_log.open_log()
+        state = fleet_log.read_fleet(db)
+        db.close()
+        state["paired"] = self.check_key()
+        if not state["paired"]:
+            state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
+            self.send_json(200, state)
+            return
+        waits = self.server.desk.list_entry_waits()
+        for hail in [hail for ship in state["ships"] for hail in ship["hails"]]:
+            wait = waits.get(hail["id"])
+            if wait and wait["request_key"] == hail["request_key"] and wait["session_id"] == hail["session_id"]:
+                hail["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
+        self.send_json(200, state)
+
+    def send_messages(self, session_id, direction, offset):
+        if not self.check_key():
+            self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
+            return
+        db = fleet_log.open_log()
+        ship = next((ship for ship in fleet_log.read_fleet(db)["ships"] if ship["session_id"] == session_id), None)
+        db.close()
+        if not ship:
+            self.send_body(404, "text/plain", b"not found")
+            return
+        page = read_messages(session_id, **({direction: int(offset)} if direction else {}))
+        if not page["messages"] and not page["start"] and ship["report"]:
+            page = transcript.build_page([{"kind": "reply", "text": ship["report"]["text"], "offset": 0, "at": None}], 0)
+        self.send_json(200, page)
 
     def do_POST(self):
         if not self.verify_local_origin():
@@ -204,13 +255,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"key": key}) if key else self.send_body(403, "text/plain", b"forbidden")
         elif self.path == "/api/waits":
             self.send_wait_answer(body)
-        elif not self.server.desk.check_key(self.headers.get("X-Bridge-Key")):
+        elif not self.check_key():
             self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
         elif ANSWER_PATH.match(self.path):
             status = self.server.desk.save_answer(ANSWER_PATH.match(self.path).group(1), body)
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
-        elif RESOLVE_PATH.match(self.path) or RESOLVE_ALL_PATH.match(self.path):
-            self.resolve_requested_entries()
+        elif RESOLVE_PATH.match(self.path) or READ_PATH.match(self.path):
+            self.clear_entries()
         else:
             self.send_body(404, "text/plain", b"not found")
 
@@ -226,15 +277,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
         )
         self.send_json(200, {"answer": answer} if answer else {})
 
-    def resolve_requested_entries(self):
-        match, match_all = RESOLVE_PATH.match(self.path), RESOLVE_ALL_PATH.match(self.path)
+    def check_key(self):
+        return self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
+
+    def clear_entries(self):
+        dismissed, read = RESOLVE_PATH.match(self.path), READ_PATH.match(self.path)
         db = fleet_log.open_log()
         with db:
-            if match_all:
-                fleet_log.resolve_reports(db, int(match_all.group(1)))
+            if read:
+                fleet_log.read_report(db, read.group(1), int(read.group(2)))
                 found = True
             else:
-                found = fleet_log.resolve_entry(db, int(match.group(1)))
+                found = fleet_log.resolve_entry(db, int(dismissed.group(1)))
         db.close()
         self.send_body(200 if found else 404, "text/plain", b"ok" if found else b"not found")
 
@@ -258,6 +312,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Security-Policy", CONTENT_POLICY)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 

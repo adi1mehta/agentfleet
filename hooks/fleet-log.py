@@ -16,6 +16,7 @@ TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pat
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
 NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
 MARKDOWN_HEADING = re.compile(r"^#{1,6}[ \t].*$", re.M)
+WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
 NUMBERED_QUESTION = re.compile(r"^[ \t]*\d+[.)][ \t]+(?:\*\*[^*\n]*\?\*\*|[^\n]*\?[ \t]*$)", re.M)
 
 
@@ -49,7 +50,7 @@ def record_pull_request(db, session, event):
     url = match.group(0)
     if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
         return
-    fleet_log.add_entry(db, session, "pr", f"PR #{url.rsplit('/', 1)[1]} waits for you to mark ready and merge", url=url)
+    fleet_log.add_entry(db, session, "pr", "", url=url)
 
 
 def record_event(db, event):
@@ -57,8 +58,12 @@ def record_event(db, event):
     if name == "SessionStart":
         fleet_log.save_ship(db, session, cwd, status="idle", left_at=None)
     elif name == "UserPromptSubmit":
-        fleet_log.save_ship(db, session, cwd, status="working", mission=read_first_line(event.get("prompt", "")))
-        fleet_log.resolve_entries(db, session, fleet_log.BLOCKING_KINDS)
+        fleet_log.save_ship(db, session, cwd, status="working")
+        if WAKING_PROMPT.match(event.get("prompt", "")):
+            fleet_log.resolve_entries(db, session, ("picker", "permission"))
+        else:
+            fleet_log.save_ship(db, session, mission=read_first_line(event.get("prompt", "")))
+            fleet_log.resolve_entries(db, session, (*fleet_log.BLOCKING_KINDS, "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [
