@@ -130,11 +130,15 @@ class AnswerDesk:
             self.prune_waits()
             return list(self.waits.values())
 
-    def find_wait(self, key):
-        return next((wait for wait in self.list_waits() if wait["key"] == key), None)
+    def list_entry_waits(self):
+        """Waits by hail id, leaving out a hail two processes ask about: the copy may not be the real hook."""
+        waits = {}
+        for wait in self.list_waits():
+            waits.setdefault(wait["entry_id"], []).append(wait)
+        return {entry_id: found[0] for entry_id, found in waits.items() if len(found) == 1}
 
     def save_answer(self, key, answer):
-        wait = self.find_wait(key)
+        wait = next((wait for wait in self.list_entry_waits().values() if wait["key"] == key), None)
         if not wait:
             return 409
         db = fleet_log.open_log()
@@ -180,7 +184,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             state = fleet_log.read_fleet(db)
             db.close()
             state["paired"] = self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
-            waits = {wait["entry_id"]: wait for wait in (self.server.desk.list_waits() if state["paired"] else [])}
+            waits = self.server.desk.list_entry_waits() if state["paired"] else {}
             for hail in state["hails"]:
                 wait = waits.get(hail["id"])
                 if wait and wait["request_key"] == hail["request_key"] and wait["session_id"] == hail["session_id"]:
@@ -235,10 +239,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.send_body(200 if found else 404, "text/plain", b"ok" if found else b"not found")
 
     def read_json(self):
-        length = self.headers.get("Content-Length") or "0"
-        if not length.isdigit() or int(length) > 16_000_000:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
             return None
-        length = int(length)
+        if not 0 <= length <= 16_000_000:
+            return None
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:

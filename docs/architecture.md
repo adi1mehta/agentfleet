@@ -51,7 +51,7 @@ Answers never pass through the fleet log, since any session can write it:
 
 1. `fleet-log.py` stores a request key on each picker and permission hail: a hash of the session, the tool and its input. When that tool finishes, it closes the hail with the same key, and no other.
 2. `wait-for-bridge-answer.py` finds its hail by that key, then sends `serve.py` the session, tool, input, hail id and a random code of its own on `POST /api/waits` every half second. The server works out the request key from the input and keeps the request in memory under a key made from it and the hook's code; a request not asked about for five seconds is dropped with any answer to it. When nothing listens on the port, the hook stops and the prompt stays in the terminal.
-3. `/api/fleet` adds the request, with its full input, to the hail it names, but only for the paired page. The page shows that input rather than the hail's text.
+3. `/api/fleet` adds the request, with its full input, to the hail it names, but only for the paired page and only while one process asks about that hail; when a second one does, the hail shows no buttons and the bridge refuses answers to it. The page shows that input rather than the hail's text.
 4. Your answer is checked against the request (every question of a picker answered; allow or deny for a command) and refused if the hail is already closed. It is held in memory until that hook's next ask takes it; the hook prints it and closes its hail. Only the hook that asked can take it, so the same command asked again later waits for its own answer.
 
 `bridge/fleet_log.py` is the one module that reads and writes the fleet log; the hook and the server both import it. What each hail and report means, and what clears it, is in `docs/bridge.md`.
@@ -62,7 +62,7 @@ Answers never pass through the fleet log, since any session can write it:
 
 Every session runs as you and can reach 127.0.0.1, so answers need more than that. When `serve.py` starts it makes a pairing code and a separate page key, both random and kept only in memory, and prints `http://127.0.0.1:1701/#pair=<code>`. The page that opens the link trades the code for the key once (`POST /api/pair`), keeps the key in its own storage and sends it as `X-Bridge-Key`; every answer, dismissal and mark-read without it is refused. A restart makes a new code and key.
 
-This doesn't stop a session that started the bridge itself and so saw the link, any process that listens on the bridge's port while the bridge is down, one that drives your own browser, or one that reads the key from your browser's files.
+This doesn't stop a session that started the bridge itself and so saw the link, any process that listens on the bridge's port while the bridge is down, one that drives your own browser, or one that reads the key from your browser's files. `POST /api/waits` takes no key, since the hooks have none, so a session can also log a picker under another session's name and ask for its answer: you see an ordinary picker, and what you choose or type goes to that session. It can't get a command approved that the card doesn't show.
 
 ## Specs are flow map artifacts; the docs describe what is built
 

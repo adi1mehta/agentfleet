@@ -38,7 +38,7 @@ A hail turns a ship red even while it works, since a picker or permission prompt
 - **A permission prompt** shows the session's description and the tool's full input: a `Bash` command in full with any other settings under it (such as `run_in_background`), any other tool's input as JSON. Allow runs it once; Deny tells the session "The user denied this on the bridge." Neither changes the session's permission rules.
 - **Dismiss** takes a hail off the bridge without answering it. A picker or permission prompt stays open in the terminal, and its waiting hook stops.
 - **The terminal still works.** The prompt is on screen there the whole time; answering it there clears the hail and stops the waiting hook.
-- **"This was already answered, or the session stopped waiting for it"** shows when you answer a prompt that was answered in the terminal a moment before, or whose hook stopped.
+- **"This was already answered, or the session stopped waiting for it"** shows when you answer a prompt that was answered in the terminal a moment before, or whose hook stopped. A prompt that a second process also asks about loses its buttons the same way.
 
 ## Known limits
 

@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import queue
@@ -708,3 +709,29 @@ def test_an_unpaired_page_sees_no_command_in_full(fleet):
         [hail] = bridge.read_fleet()["hails"]
         assert hail.get("request") is None
         assert hail["text"] == "Bash: make deploy \\"
+
+
+def test_a_second_process_asking_for_the_same_hail_leaves_it_to_the_terminal(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(request)
+        waiting = fleet.start_answer_hook(request)
+        hail = bridge.wait_for_answerable_hail()
+        copy = {"session_id": "s1", "tool_name": "Bash", "tool_input": DEPLOY, "entry_id": hail["id"], "nonce": "copied"}
+        assert bridge.send_request("/api/waits", "POST", body=copy) == 200
+        [shown] = bridge.read_fleet()["hails"]
+        assert shown.get("request") is None
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 409
+        time.sleep(1)
+        assert waiting.poll() is None
+
+
+@pytest.mark.parametrize("length", ["\u00b2", "9" * 5000, "-1"])
+def test_a_malformed_body_length_is_refused(fleet, length):
+    with fleet.start_bridge() as bridge:
+        connection = http.client.HTTPConnection(bridge.base.removeprefix("http://"), timeout=5)
+        connection.putrequest("POST", "/api/waits")
+        connection.putheader("Content-Length", length)
+        connection.endheaders()
+        assert connection.getresponse().status == 400
