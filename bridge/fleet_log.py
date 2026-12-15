@@ -8,7 +8,7 @@ import time
 
 BLOCKING_KINDS = ("question", "picker", "permission")
 SHIP_STATES = ("hailing", "docking", "reporting", "underway", "standing_by")
-ADDED_COLUMNS = (("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"))
+ADDED_COLUMNS = (("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
     session_id TEXT PRIMARY KEY,
@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS ships (
     repo TEXT,
     status TEXT NOT NULL DEFAULT 'idle',
     status_since REAL,
+    in_turn INTEGER,
     mission TEXT,
     updated_at REAL NOT NULL,
     left_at REAL
@@ -139,7 +140,7 @@ def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
 
-def read_report(db, session_id, through_id):
+def mark_report_read(db, session_id, through_id):
     db.execute(
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind = 'report' AND id <= ? AND resolved_at IS NULL",
         (time.time(), session_id, through_id),
@@ -165,36 +166,45 @@ def mark_ship_left(db, session_id):
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 
-def choose_state(status, hails, pull_requests, report):
+def choose_state(ship, hails, pull_requests, report):
     if hails:
         return "hailing"
-    if status == "working":
+    working = ship["status"] == "working"
+    # Claude Code also calls a session busy while a background task outlasts its turn.
+    if working and ship["in_turn"] != 0:
         return "underway"
     if pull_requests:
         return "docking"
-    return "reporting" if report and report["unread"] else "standing_by"
+    if report and report["unread"]:
+        return "reporting"
+    return "underway" if working else "standing_by"
 
 
 def read_first_line(text):
-    line = next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+    return next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+
+
+def strip_markdown(line):
     line = re.sub(r"\[([^\]]+)\]\([^)\s]+\)", r"\1", line)
-    return re.sub(r"^(?:#{1,6}|[>*-])\s+|\*\*|`", "", line)[:200]
+    return re.sub(r"^(?:#{1,6}|[>*-])\s+|\*\*|`", "", line)
 
 
 def describe_ship(ship, hails, pull_requests, report):
-    state = choose_state(ship["status"], hails, pull_requests, report)
-    since, line = ship["status_since"], read_first_line(ship["mission"])
+    state = choose_state(ship, hails, pull_requests, report)
+    since, line = ship["status_since"], strip_markdown(read_first_line(ship["mission"]))
     if state == "hailing":
         since, line = hails[0]["created_at"], read_first_line(hails[0]["text"])
+        if hails[0]["kind"] != "permission":
+            line = strip_markdown(line)
     elif state == "docking":
         since, numbers = pull_requests[0]["created_at"], [entry["url"].rsplit("/", 1)[1] for entry in pull_requests]
         title = pull_requests[0]["text"]
         line = f"{len(numbers)} pull requests: {', '.join(numbers)}" if len(numbers) > 1 else f"PR {numbers[0]}" + (f": {title}" if title else "")
     elif report and state in ("reporting", "standing_by"):
-        since, line = report["created_at"] if state == "reporting" else since, read_first_line(report["text"])
+        since, line = report["created_at"] if state == "reporting" else since, strip_markdown(read_first_line(report["text"]))
     return {
         "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
-        "state": state, "since": since, "line": line, "hails": hails, "pull_requests": pull_requests, "report": report,
+        "state": state, "since": since, "line": line[:200], "hails": hails, "pull_requests": pull_requests, "report": report,
     }
 
 

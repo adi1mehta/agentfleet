@@ -14,7 +14,6 @@ const drafts = {};
 const sentKeys = new Set();
 const notices = {};
 const seenReports = {};
-let bridgeKey = localStorage.getItem("bridgeKey");
 let paired = false;
 let ships = [];
 let openSession = null;
@@ -49,15 +48,19 @@ function describeAge(seconds) {
   return `${Math.floor(age / 86400)}d`;
 }
 
-function escapeHtml(text) {
-  return text.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
-}
-
-marked.use({ gfm: true, breaks: true, renderer: { html: ({ text }) => escapeHtml(text) } });
+// With no tokenizer for HTML, marked shows it as text.
+marked.use({ breaks: true, tokenizer: { html() {}, tag() {} }, renderer: { checkbox: ({ checked }) => checked ? "\u2611 " : "\u2610 " } });
 
 function formatText(text) {
-  const fragment = DOMPurify.sanitize(marked.parse(text), {
-    ALLOWED_TAGS: TEXT_TAGS, ALLOWED_ATTR: ["href", "start"], ALLOWED_URI_REGEXP: /^https?:\/\//i, RETURN_DOM_FRAGMENT: true,
+  let html;
+  try {
+    html = marked.parse(text);
+  } catch {
+    return document.createTextNode(text);
+  }
+  const fragment = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: TEXT_TAGS, ALLOWED_ATTR: ["href", "start"], ADD_URI_SAFE_ATTR: ["start"], ALLOWED_URI_REGEXP: /^https?:\/\//i,
+    RETURN_DOM_FRAGMENT: true,
   });
   for (const link of fragment.querySelectorAll("a[href]")) {
     Object.assign(link, { target: "_blank", rel: "noopener noreferrer", title: link.href });
@@ -68,7 +71,7 @@ function formatText(text) {
 // Requests
 
 async function callBridge(path, body) {
-  const headers = { "X-Bridge-Key": bridgeKey || "", "Content-Type": "application/json" };
+  const headers = { "X-Bridge-Key": localStorage.getItem("bridgeKey") || "", "Content-Type": "application/json" };
   try {
     const response = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
     findElement("trouble").textContent = "";
@@ -84,21 +87,18 @@ async function pairBrowser() {
   if (!code) return;
   history.replaceState(null, "", location.pathname);
   const response = await callBridge("/api/pair", { code });
-  if (response.ok) {
-    bridgeKey = (await response.json()).key;
-    localStorage.setItem("bridgeKey", bridgeKey);
-  }
+  if (response.ok) localStorage.setItem("bridgeKey", (await response.json()).key);
 }
 
 async function sendAnswer(hail, answer) {
   const { key } = hail.request;
   sentKeys.add(key);
   drawWaiting();
-  const response = await callBridge(`/api/answers/${key}`, answer);
-  if (!response.ok) {
+  const response = await callBridge(`/api/answers/${key}`, answer).catch(() => null);
+  if (!response?.ok) {
     sentKeys.delete(key);
-    notices[hail.id] = response.status === 409
-      ? "This was already answered, or the ship stopped waiting for it."
+    notices[hail.id] = !response ? "Your answer didn't reach the bridge. Send it again."
+      : response.status === 409 ? "This was already answered, or the ship stopped waiting for it."
       : "The bridge refused that answer.";
   }
   refreshBridge();
@@ -186,7 +186,9 @@ function drawChannelHeading() {
     makeElement("span", { text: ` at ${ship.repo} · ${STATES[ship.state].group}` }, heading);
   }
   const notice = findElement("notice");
-  notice.textContent = paired ? "Pick a ship to open its channel." : "To read a ship's conversation and answer it here, open the link the bridge printed when you started it. Each link works once.";
+  notice.textContent = !paired
+    ? "To read a ship's conversation and answer it here, open the link the bridge printed when you started it. Each link works once."
+    : openSession ? "This ship left. Pick another one to open its channel." : "Pick a ship to open its channel.";
   notice.hidden = paired && Boolean(ship);
   findElement("scroll").hidden = !paired || !ship;
 }
@@ -217,6 +219,11 @@ function scrollToLatest(scroll) {
   if (latest?.matches(".reply") && latest.offsetTop - scroll.offsetTop < scroll.scrollTop) scroll.scrollTop = latest.offsetTop - scroll.offsetTop - 16;
 }
 
+function checkReplyInView(scroll) {
+  const latest = [...document.querySelectorAll("#messages .reply")].at(-1);
+  return latest && latest.offsetTop - scroll.offsetTop + 24 < scroll.scrollTop + scroll.clientHeight;
+}
+
 async function refreshChannel() {
   const session = openSession;
   if (!paired || !session) return;
@@ -243,18 +250,19 @@ async function refreshChannel() {
   if (!continues) scrollToLatest(scroll);
   else if (atEnd) scroll.scrollTop = scroll.scrollHeight;
   const report = findOpenShip()?.report;
-  if (report && document.visibilityState === "visible") seenReports[session] = report.id;
+  if (report && document.visibilityState === "visible" && checkReplyInView(scroll)) seenReports[session] = report.id;
   if (!continues) loadEarlier();
 }
 
 async function loadEarlier() {
   const scroll = findElement("scroll");
-  const session = openSession;
-  if (!channel?.start || loadingFrom === channel.start || scroll.scrollTop > 300) return;
-  loadingFrom = channel.start;
-  const response = await callBridge(`/api/ships/${session}/messages?before=${loadingFrom}`);
-  const page = response.ok && await response.json();
-  if (!page || session !== openSession || channel?.start !== loadingFrom) return;
+  const session = openSession, before = channel?.start;
+  if (!before || loadingFrom === before || scroll.scrollTop > 300) return;
+  loadingFrom = before;
+  const response = await callBridge(`/api/ships/${session}/messages?before=${before}`).catch(() => null);
+  const page = response?.ok && await response.json();
+  loadingFrom = null;
+  if (!page || session !== openSession || channel?.start !== before) return;
   const height = scroll.scrollHeight;
   findElement("messages").prepend(...page.messages.map(drawMessage));
   scroll.scrollTop += scroll.scrollHeight - height;
@@ -303,7 +311,10 @@ function drawHail(box, hail) {
   }
   if (hail.request && hail.kind === "picker") drawPicker(card, actions, hail);
   else if (hail.request) drawPermission(card, actions, hail);
-  else if (hail.kind === "question") makeElement("p", { text: "This ship ended its turn on a question. Answer it in the terminal." }, card);
+  else if (hail.kind === "question") {
+    if (findOpenShip().report?.created_at > hail.created_at) card.appendChild(formatText(hail.text));
+    makeElement("p", { text: "This ship ended a turn on a question. Answer it in the terminal." }, card);
+  }
   else {
     for (const item of hail.options || [{ question: hail.text, options: [] }]) {
       makeElement("p", { class: "question", text: item.question }, card);
@@ -385,7 +396,7 @@ function drawPicker(card, actions, hail) {
 
 async function refreshBridge() {
   ({ paired, ships } = await (await callBridge("/api/fleet")).json());
-  if (!findOpenShip() && ships.length) openShip(ships[0].session_id);
+  if (!openSession && ships.length) openShip(ships[0].session_id);
   drawFleet();
   drawSummary();
   drawChannelHeading();
@@ -401,4 +412,5 @@ async function refreshForever() {
 }
 
 findElement("scroll").addEventListener("scroll", loadEarlier);
+window.addEventListener("hashchange", pairBrowser);
 pairBrowser().finally(refreshForever);

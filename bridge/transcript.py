@@ -6,6 +6,7 @@ import re
 
 FIRST_READ_BYTES = 4_000_000
 PAGE_MESSAGES = 40
+COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
 
 
@@ -47,7 +48,10 @@ def read_prompt(record):
     if record.get("isMeta") or origin not in (None, "human"):
         return ""
     # Without an origin, a leading tag or bracket marks command output and interruptions.
-    return "" if origin is None and text.startswith(("<", "[Request interrupted")) else text
+    if origin is None and text.startswith(("<", "[Request interrupted")):
+        return ""
+    command = text.startswith("<command-") and COMMAND.search(text)
+    return " ".join(filter(None, command.groups())) if command else text
 
 
 def read_answers(record):
@@ -88,7 +92,11 @@ def list_messages(records):
     """Prompts, replies, notes, answers and events in order, with each run of tool calls as one count of steps."""
     messages = []
     for offset, record in records:
-        for message in read_record(record):
+        try:
+            found = list(read_record(record))
+        except (AttributeError, KeyError, TypeError):  # Claude Code can change a record's shape.
+            continue
+        for message in found:
             latest = messages[-1] if messages else {}
             if message["kind"] == "picker":
                 # The text before a picker explains its question, so it reads as a reply.

@@ -364,7 +364,6 @@ def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
     open_pull_request(fleet, 42)
     with fleet.start_bridge() as bridge:
         assert find_ship(bridge.read_fleet(), "checkout")["state"] == "underway"
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event("Stop", last_assistant_message="I opened the pull request."))
     with fleet.start_bridge() as bridge:
         ship = find_ship(bridge.read_fleet(), "checkout")
@@ -378,6 +377,8 @@ def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
             if ship["pull_requests"][1]["text"]:
                 break
             time.sleep(0.1)
+        fleet.send_hook(build_event("Stop", last_assistant_message="I opened the second one."))
+        [ship] = bridge.read_fleet()["ships"]
     assert [pull_request["text"] for pull_request in ship["pull_requests"]] == ["Refund part of an order", "Email the refund"]
     assert ship["line"] == "2 pull requests: 42, 43"
 
@@ -512,13 +513,49 @@ def test_your_next_prompt_reads_the_report_and_a_background_task_does_not(fleet)
     assert (ship["state"], ship["line"], ship["report"]["unread"]) == ("underway", "Now the docs", False)
 
 
+def test_a_report_shows_while_a_background_task_keeps_the_session_busy(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Review the refunds"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Two reviewers are reading it."))
+    command = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {}}
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("PostToolUse", agent_id="a1", **command))
+        ship = find_ship(bridge.read_fleet(), "checkout")
+        assert (ship["state"], ship["line"]) == ("reporting", "Two reviewers are reading it.")
+        fleet.send_hook(build_event("PostToolUse", **command))
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "underway"
+        fleet.send_hook(build_event("Stop", last_assistant_message="They found nothing."))
+        bridge.read_report("s1", find_ship(bridge.read_fleet(), "checkout")["report"]["id"])
+    with fleet.start_bridge() as bridge:
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "underway"
+
+
+@pytest.mark.parametrize("answer", [
+    [build_event("UserPromptSubmit", prompt="yes")],
+    [build_event("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": []}),
+     build_event("PostToolUse", tool_name="AskUserQuestion", tool_input={"questions": []}, tool_response={})],
+    [build_event("Stop", last_assistant_message="I ran it.", stop_hook_active=True)],
+], ids=["your prompt", "a picker you answered", "a stop hook sent it on"])
+def test_a_question_outlasts_a_turn_you_did_not_start(fleet, answer):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="It is ready.\n\nShould I run it on staging now?"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The build passed.", stop_hook_active=False))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+        assert (ship["state"], ship["line"]) == ("hailing", "Should I run it on staging now?")
+        for event in answer:
+            fleet.send_hook(event)
+        assert list_hails(bridge.read_fleet()) == []
+
+
 def test_ships_are_listed_by_what_they_need_and_then_by_the_longest_wait(fleet):
     ships = [
         ("s1", "standing", "idle"), ("s2", "underway", "busy"), ("s3", "answered-search", "idle"), ("s4", "zoom-fix", "idle"),
         ("s5", "docking", "idle"), ("s6", "approve-plan", "idle"), ("s7", "yaml-deploy", "busy"),
     ]
     fleet.set_running_sessions(*((sid, name, "/work/projects/api", status) for sid, name, status in ships))
-    fleet.send_hook(build_event("PermissionRequest", session="s7", tool_name="Bash", tool_input={"command": "make deploy"}))
+    fleet.send_hook(build_event("PermissionRequest", session="s7", tool_name="Bash", tool_input={"command": "rm -rf **/build `cat list`"}))
     fleet.send_hook(build_event("Stop", session="s4", last_assistant_message="Search is fixed."))
     open_pull_request(fleet, 42, session="s5")
     fleet.send_hook(build_event("Stop", session="s6", last_assistant_message="It is ready.\n\nShould I run it on staging now?"))
@@ -529,7 +566,7 @@ def test_ships_are_listed_by_what_they_need_and_then_by_the_longest_wait(fleet):
         ("yaml-deploy", "hailing"), ("approve-plan", "hailing"), ("docking", "docking"), ("zoom-fix", "reporting"),
         ("answered-search", "reporting"), ("underway", "underway"), ("standing", "standing_by"),
     ]
-    assert [ship["line"] for ship in state["ships"][:2]] == ["Bash: make deploy", "Should I run it on staging now?"]
+    assert [ship["line"] for ship in state["ships"][:2]] == ["Bash: rm -rf **/build `cat list`", "Should I run it on staging now?"]
 
 
 def test_a_session_can_report_while_the_bridge_waits_on_github(fleet):
@@ -869,6 +906,9 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
         *write_reply(write_text("The build passed."), message="m4"),
         write_prompt("Another Claude session sent a message:\n<cross-session-message>", origin={"kind": "peer"}, isMeta=True),
         write_prompt("<command-name>/mcp</command-name>", origin=None),
+        {"type": "assistant", "message": {"id": "m5", "content": [{"type": "text"}]}},
+        {"type": "user", "message": "a shape the bridge doesn't know"},
+        write_prompt("<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>--security</command-args>"),
         write_prompt("merged", origin=None),
         '{"type": "assistant", "message": {"id": "m5", "content": [{"type": "te',
     )
@@ -878,12 +918,14 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
     assert list_channel(page) == [
         ("prompt", "Add refunds [Image #1]"), ("note", "Reading the checkout code."), ("steps", 2), ("prompt", "Partial ones too"),
         ("reply", "**Refunds** are in."), ("event", "A background task finished"), ("reply", "The build passed."),
-        ("event", "Another session sent a message"), ("prompt", "merged"),
+        ("event", "Another session sent a message"), ("prompt", "/review --security"), ("prompt", "merged"),
     ]
 
 
 def test_scrolling_up_loads_the_earlier_messages_once(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Answer 119"))
+    fleet.write_transcript({"type": "file-history-snapshot", "snapshot": "x" * 12_000_000})
     for number in range(120):
         step = [*write_reply(write_tool_call(command="make logs"), message=f"a{number}", stop_reason="tool_use"),
                 write_tool_result("x" * (5_000_000 if number == 60 else 50_000))]

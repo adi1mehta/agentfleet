@@ -112,8 +112,7 @@ def read_messages(session_id, **cursor):
     path = transcript.find_transcript(session_id)
     try:
         return transcript.read_page(path, **cursor) if path else transcript.build_page([], 0)
-    except Exception:  # Claude Code can change the transcript's format.
-        traceback.print_exc()
+    except OSError:
         return transcript.build_page([], 0)
 
 
@@ -245,7 +244,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(404, "text/plain", b"not found")
             return
         page = read_messages(session_id, **({direction: int(offset)} if direction else {}))
-        if not page["messages"] and not page["start"] and ship["report"]:
+        if direction != "before" and not page["messages"] and not page["start"] and ship["report"]:
             page = transcript.build_page([{"kind": "reply", "text": ship["report"]["text"], "offset": 0, "at": None}], 0)
         self.send_json(200, page)
 
@@ -290,7 +289,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db = fleet_log.open_log()
         with db:
             if read:
-                fleet_log.read_report(db, read.group(1), int(read.group(2)))
+                fleet_log.mark_report_read(db, read.group(1), int(read.group(2)))
                 found = True
             else:
                 found = fleet_log.resolve_entry(db, int(dismissed.group(1)))
