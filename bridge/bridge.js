@@ -226,7 +226,7 @@ function checkReplyInView(scroll) {
 
 async function refreshChannel() {
   const session = openSession;
-  if (!paired || !session) return;
+  if (!paired || !findOpenShip()) return;
   const known = channel;
   const response = await callBridge(`/api/ships/${session}/messages${known ? `?after=${known.resume}` : ""}`);
   if (!response.ok || session !== openSession || known !== channel) return;
