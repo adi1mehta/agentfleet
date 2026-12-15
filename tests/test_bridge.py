@@ -471,10 +471,10 @@ def test_questions_under_a_heading_are_one_hail(fleet):
 def test_a_newer_report_replaces_the_one_you_have_not_read(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event("Stop", last_assistant_message="First pass done."))
-    fleet.send_hook(build_event("Stop", last_assistant_message="## Docs\n\n**Done** too."))
+    fleet.send_hook(build_event("Stop", last_assistant_message="## Docs for [api#42](https://github.com/acme/api/pull/42)\n\n**Done** too."))
     with fleet.start_bridge() as bridge:
         ship = find_ship(bridge.read_fleet(), "checkout")
-        assert (ship["state"], ship["line"]) == ("reporting", "Docs")
+        assert (ship["state"], ship["line"]) == ("reporting", "Docs for api#42")
         assert bridge.read_report("s1", ship["report"]["id"]) == 200
         assert find_ship(bridge.read_fleet(), "checkout")["state"] == "standing_by"
 

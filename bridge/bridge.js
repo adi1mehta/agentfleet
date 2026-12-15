@@ -139,8 +139,9 @@ function drawFleet() {
         type: "button", class: "row", style: `--state: var(--${state})`, "data-session": ship.session_id, "aria-current": ship.session_id === openSession,
       }, list);
       drawShipMark(row);
-      const name = makeElement("b", { text: ship.name, title: `${ship.name} at ${ship.repo}` }, row);
-      makeElement("span", { text: ` at ${ship.repo}` }, name);
+      const heading = makeElement("div", { class: "row-name", title: `${ship.name} at ${ship.repo}` }, row);
+      makeElement("b", { text: ship.name }, heading);
+      makeElement("span", { text: `at ${ship.repo}` }, heading);
       makeElement("time", { text: describeAge(ship.since) }, row);
       if (ship.line) makeElement("small", { text: ship.line, title: ship.line }, row);
       row.addEventListener("click", () => openShip(ship.session_id));
@@ -211,9 +212,9 @@ const checkAtEnd = scroll => scroll.scrollHeight - scroll.scrollTop - scroll.cli
 
 function scrollToLatest(scroll) {
   scroll.scrollTop = scroll.scrollHeight;
-  const replies = scroll.querySelectorAll(".reply");
-  const latest = replies[replies.length - 1];
-  if (latest && latest.offsetTop - scroll.offsetTop < scroll.scrollTop) scroll.scrollTop = latest.offsetTop - scroll.offsetTop - 16;
+  const latest = findElement("messages").lastElementChild;
+  // A finished reply taller than the pane opens at its first line.
+  if (latest?.matches(".reply") && latest.offsetTop - scroll.offsetTop < scroll.scrollTop) scroll.scrollTop = latest.offsetTop - scroll.offsetTop - 16;
 }
 
 async function refreshChannel() {
@@ -273,8 +274,8 @@ function drawWaiting() {
   const caret = document.activeElement?.selectionStart;
   const box = findElement("waiting");
   box.replaceChildren();
-  for (const pullRequest of ship.pull_requests) drawPullRequest(box, pullRequest);
   for (const hail of ship.hails) drawHail(box, hail);
+  for (const pullRequest of ship.pull_requests) drawPullRequest(box, pullRequest);
   const field = focused && box.querySelector(`[data-field="${CSS.escape(focused)}"]`);
   if (field) {
     field.focus();

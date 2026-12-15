@@ -182,6 +182,7 @@ def choose_state(status, hails, pull_requests, report):
 
 def read_first_line(text):
     line = next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+    line = re.sub(r"\[([^\]]+)\]\([^)\s]+\)", r"\1", line)
     return re.sub(r"^(?:#{1,6}|[>*-])\s+|\*\*|`", "", line)[:200]
 
 

@@ -30,9 +30,10 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px minma
 .row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 0 10px; align-items: center; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
 .row:hover { background: var(--panel); }
 .row[aria-current="true"] { background: var(--button); }
+.row-name { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
 .row b, .row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row b { font-weight: 600; }
-.row b span, .row time, .row small { color: var(--muted); font-weight: 400; font-size: 13px; }
+.row span, .row time, .row small { color: var(--muted); font-size: 13px; }
 .row small { grid-column: 2 / -1; }
 .ship-mark { width: 22px; height: 11px; fill: none; stroke: var(--state); stroke-width: 2.4; }
 
