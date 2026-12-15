@@ -55,7 +55,8 @@ def refresh_ships(db):
         running.add(session["sessionId"])
         fleet_log.save_ship(
             db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude",
-            status="working" if session.get("status") == "busy" else "idle", left_at=None,
+            # A session waiting on a prompt is still in its turn.
+            status="working" if session.get("status") in ("busy", "waiting") else "idle", left_at=None,
         )
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
         if row["session_id"] not in running:
@@ -70,9 +71,14 @@ def read_pull_request(url):
         return {}
 
 
-def refresh_pull_requests(db):
+def refresh_pull_requests(db, new_only):
+    """Read open pull requests from GitHub; `new_only` takes the ones under a minute old that have no title yet."""
+    rows = db.execute(
+        "SELECT id, session_id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL AND (NOT ? OR (text = '' AND created_at > ?))",
+        (new_only, time.time() - PR_POLL_SECONDS),
+    ).fetchall()
     # Ask GitHub with no transaction open: hooks in every session wait on the write lock meanwhile.
-    for row in db.execute("SELECT id, session_id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL").fetchall():
+    for row in rows:
         pull_request = read_pull_request(row["url"])
         with db:
             if pull_request.get("state") in ("MERGED", "CLOSED"):
@@ -81,12 +87,11 @@ def refresh_pull_requests(db):
                 fleet_log.save_title(db, row["id"], pull_request["title"])
 
 
-def refresh_fleet(include_pull_requests):
+def refresh_fleet(new_pull_requests_only):
     db = fleet_log.open_log()
     with db:
         refresh_ships(db)
-    if include_pull_requests:
-        refresh_pull_requests(db)
+    refresh_pull_requests(db, new_pull_requests_only)
     db.close()
 
 
@@ -96,7 +101,7 @@ def poll_forever():
         time.sleep(SHIP_POLL_SECONDS)
         due = time.time() - last_pr_check >= PR_POLL_SECONDS
         try:
-            refresh_fleet(include_pull_requests=due)
+            refresh_fleet(new_pull_requests_only=not due)
         except Exception:
             traceback.print_exc()
         if due:
@@ -326,7 +331,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=1701)
     port = parser.parse_args().port
-    refresh_fleet(include_pull_requests=True)
+    refresh_fleet(new_pull_requests_only=False)
     threading.Thread(target=poll_forever, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", port), BridgeHandler)
     server.desk = AnswerDesk()

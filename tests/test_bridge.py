@@ -367,9 +367,15 @@ def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
         ship = find_ship(bridge.read_fleet(), "checkout")
     assert (ship["state"], ship["line"]) == ("docking", "PR 42: Refund part of an order")
 
-    open_pull_request(fleet, 43)
     with fleet.start_bridge() as bridge:
-        [ship] = bridge.read_fleet()["ships"]
+        fleet.pr_file.write_text('{"state": "OPEN", "title": "Email the refund"}')
+        open_pull_request(fleet, 43)
+        for _ in range(80):
+            [ship] = bridge.read_fleet()["ships"]
+            if ship["pull_requests"][1]["text"]:
+                break
+            time.sleep(0.1)
+    assert [pull_request["text"] for pull_request in ship["pull_requests"]] == ["Refund part of an order", "Email the refund"]
     assert ship["line"] == "2 pull requests: 42, 43"
 
 
@@ -627,7 +633,7 @@ DEPLOY = {"command": "make deploy \\\n  --env production", "description": "Deplo
 
 
 def test_you_answer_a_picker_from_the_bridge(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
     with fleet.start_bridge() as bridge:
         waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
@@ -637,7 +643,8 @@ def test_you_answer_a_picker_from_the_bridge(fleet):
         assert bridge.answer(hail["request"]["key"], {"answers": {"Which files should I create?": "a.txt"}}) == 400
         assert bridge.answer(hail["request"]["key"], {"answers": answers}) == 200
         assert fleet.read_decision(waiting) == {"behavior": "allow", "updatedInput": {**PICKER, "answers": answers}}
-        assert list_hails(bridge.read_fleet()) == []
+        ship = find_ship(bridge.read_fleet(), "checkout")
+        assert (ship["hails"], ship["state"]) == ([], "underway")
 
 
 def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
