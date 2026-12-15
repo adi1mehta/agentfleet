@@ -238,7 +238,8 @@ def test_running_sessions_appear_as_ships_at_their_repo(fleet):
     assert find_ship(state, "search")["state"] == "standing_by"
     assert {ship["name"]: ship["repo"] for ship in state["ships"]} == {"checkout": "api", "search": "web"}
     with fleet.start_bridge() as bridge:
-        assert [ship["since"] for ship in bridge.read_fleet()["ships"]] == [ship["since"] for ship in state["ships"]]
+        since = {ship["name"]: ship["since"] for ship in bridge.read_fleet()["ships"]}
+    assert all(since.values()) and since == {ship["name"]: ship["since"] for ship in state["ships"]}
 
 
 def test_a_turn_ending_without_a_question_waits_as_a_report(fleet):
