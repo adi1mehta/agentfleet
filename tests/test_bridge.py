@@ -1,18 +1,23 @@
+import http.client
 import json
 import os
+import queue
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 HOOK = REPO / "hooks" / "fleet-log.py"
+ANSWER_HOOK = REPO / "hooks" / "wait-for-bridge-answer.py"
 SERVER = REPO / "bridge" / "serve.py"
 
 FAKE_CLAUDE = """#!/bin/sh
@@ -35,20 +40,29 @@ def fleet(tmp_path):
     agents_file.write_text("[]")
     pr_file = tmp_path / "pr.json"
     pr_file.write_text('{"state": "OPEN"}')
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
     env = {
         **os.environ,
         "AGENTFLEET_HOME": str(tmp_path / "home"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_AGENTS_FILE": str(agents_file),
         "FAKE_PR_STATE_FILE": str(pr_file),
+        "AGENTFLEET_BRIDGE_PORT": str(port),
     }
-    return Fleet(env, agents_file, pr_file, bin_dir, tmp_path)
+    fleet = Fleet(env, agents_file, pr_file, bin_dir, tmp_path)
+    yield fleet
+    for process in fleet.answer_hooks:
+        if process.poll() is None:
+            process.kill()
 
 
 class Fleet:
     def __init__(self, env, agents_file, pr_file, bin_dir, tmp_path):
         self.env, self.agents_file, self.pr_file = env, agents_file, pr_file
         self.bin_dir, self.tmp_path = bin_dir, tmp_path
+        self.answer_hooks = []
 
     def set_running_sessions(self, *sessions):
         self.agents_file.write_text(json.dumps([
@@ -68,52 +82,89 @@ class Fleet:
         assert result.stdout == "", "the hook must print nothing: stdout becomes session context"
         return result
 
-    @contextmanager
-    def start_bridge(self):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
+    def start_answer_hook(self, event):
         process = subprocess.Popen(
-            [sys.executable, str(SERVER), "--port", str(port)], env=self.env,
+            [sys.executable, str(ANSWER_HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, env=self.env,
+        )
+        process.stdin.write(json.dumps(event))
+        process.stdin.close()
+        self.answer_hooks.append(process)
+        return process
+
+    def read_decision(self, process):
+        process.wait(timeout=10)
+        output, errors = process.stdout.read(), process.stderr.read()
+        assert process.returncode == 0, errors
+        if not output:
+            return None
+        decision = json.loads(output)["hookSpecificOutput"]
+        assert decision["hookEventName"] == "PermissionRequest"
+        return decision["decision"]
+
+    @contextmanager
+    def start_bridge(self, paired=True):
+        port = self.env["AGENTFLEET_BRIDGE_PORT"]
+        process = subprocess.Popen(
+            [sys.executable, str(SERVER), "--port", port], env=self.env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
-        base = f"http://127.0.0.1:{port}"
         try:
-            for _ in range(50):
-                try:
-                    urllib.request.urlopen(base + "/api/fleet", timeout=1)
-                    break
-                except OSError:
-                    time.sleep(0.1)
-            yield Bridge(base)
+            lines = queue.Queue()
+            threading.Thread(target=lambda: [lines.put(line) for line in process.stdout], daemon=True).start()
+            printed = ""
+            while "#pair=" not in printed:
+                printed += lines.get(timeout=10)
+            bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0])
+            if paired:
+                assert bridge.pair(bridge.pairing_code) == 200
+            yield bridge
         finally:
             process.terminate()
             process.wait(timeout=5)
 
 
 class Bridge:
-    def __init__(self, base):
-        self.base = base
+    def __init__(self, base, pairing_code):
+        self.base, self.pairing_code, self.key = base, pairing_code, None
 
-    def read_fleet(self):
-        with urllib.request.urlopen(self.base + "/api/fleet", timeout=5) as response:
-            return json.load(response)
-
-    def mark_read(self, entry_id):
-        request = urllib.request.Request(f"{self.base}/api/entries/{entry_id}/resolve", method="POST")
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status
-
-    def send_request(self, path, method="GET", headers=None):
-        request = urllib.request.Request(self.base + path, method=method, headers=headers or {})
+    def send_request(self, path, method="GET", headers=None, body=None):
+        headers = {**({"X-Bridge-Key": self.key} if self.key else {}), **(headers or {})}
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
+                self.last_body = response.read()
                 return response.status
         except urllib.error.HTTPError as error:
             return error.code
 
+    def read_fleet(self):
+        assert self.send_request("/api/fleet") == 200
+        return json.loads(self.last_body)
+
+    def pair(self, code):
+        status = self.send_request("/api/pair", "POST", body={"code": code})
+        if status == 200:
+            self.key = json.loads(self.last_body)["key"]
+        return status
+
+    def mark_read(self, entry_id):
+        return self.send_request(f"/api/entries/{entry_id}/resolve", "POST")
+
     def mark_all_read(self, through_id):
         return self.send_request(f"/api/reports/resolve?through={through_id}", "POST", {"Origin": self.base})
+
+    def answer(self, request_key, answer):
+        return self.send_request(f"/api/answers/{request_key}", "POST", body=answer)
+
+    def wait_for_answerable_hail(self):
+        for _ in range(50):
+            hail = next((hail for hail in self.read_fleet()["hails"] if hail.get("request")), None)
+            if hail:
+                return hail
+            time.sleep(0.1)
+        raise AssertionError("no hook waits on any hail")
 
     def read_page(self):
         with urllib.request.urlopen(self.base + "/", timeout=5) as response:
@@ -211,7 +262,10 @@ def test_a_permission_hail_names_the_command_until_it_runs_or_fails(fleet):
     with fleet.start_bridge() as bridge:
         assert [(hail["kind"], hail["text"]) for hail in bridge.read_fleet()["hails"]] == [("permission", "Bash: make deploy")]
 
-    fleet.send_hook(build_event("PostToolUseFailure", tool_name="Bash", tool_input={"command": "make deploy"}, error="exit status 2"))
+    fleet.send_hook(build_event(
+        "PostToolUseFailure", tool_name="Bash", tool_input={"command": "make deploy\n  --env staging", "description": "Deploy"},
+        error="exit status 2",
+    ))
     with fleet.start_bridge() as bridge:
         assert bridge.read_fleet()["hails"] == []
 
@@ -387,11 +441,10 @@ def test_another_site_cannot_read_or_clear_the_bridge(fleet):
     fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/infra", last_assistant_message="Should I promote it to production?"))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-        [report], [hail] = state["reports"], state["hails"]
+        [report] = state["reports"]
         assert bridge.send_request("/api/fleet", headers={"Host": "attacker.example:1701"}) == 403
         resolve_report = f"/api/entries/{report['id']}/resolve"
         assert bridge.send_request(resolve_report, "POST", {"Origin": "https://attacker.example"}) == 403
-        assert bridge.send_request(f"/api/entries/{hail['id']}/resolve", "POST", {"Origin": bridge.base}) == 404
         assert bridge.send_request(resolve_report, "POST", {"Origin": bridge.base}) == 200
         state = bridge.read_fleet()
     assert state["reports"] == []
@@ -426,6 +479,13 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
         "SessionStart": [None], "UserPromptSubmit": [None], "PreToolUse": ["AskUserQuestion"], "PermissionRequest": [None],
         "PostToolUse": [None], "PostToolUseFailure": [None], "Notification": [None], "Stop": [None], "SessionEnd": [None],
     }
+    [answer_hook] = [
+        hook for event, groups in hooks.items() for group in groups for hook in group["hooks"]
+        if "wait-for-bridge-answer.py" in hook["command"]
+    ]
+    assert answer_hook["command"].endswith(" || true")
+    assert answer_hook["timeout"] >= 24 * 3600
+    assert "wait-for-bridge-answer.py" in str(hooks["PermissionRequest"])
     assert [command for _, command in registered["UserPromptSubmit"] if "list-merged-worktrees" in command] == [
         f"{old_command} || true"
     ]
@@ -445,5 +505,233 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
 def test_the_hook_never_fails_a_session(fleet):
     fleet.send_hook("not json")
     fleet.send_hook({"hook_event_name": "Stop"})
+    assert fleet.read_decision(fleet.start_answer_hook("not json")) is None
+    assert fleet.read_decision(fleet.start_answer_hook({"hook_event_name": "PermissionRequest"})) is None
     (Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db").mkdir(parents=True)
     assert fleet.send_hook(build_event("Stop", last_assistant_message="Done.")).stderr == ""
+
+
+PICKER = {"questions": [
+    {"question": "Which files should I create?", "header": "Files", "multiSelect": True, "options": [
+        {"label": "a.txt", "description": "Create a.txt"}, {"label": "b.txt", "description": "Create b.txt"},
+        {"label": "c.txt", "description": "Create c.txt"},
+    ]},
+    {"question": "What should the extra file be called?", "header": "Name", "multiSelect": False, "options": [
+        {"label": "one.txt", "description": "A short name"}, {"label": "two.txt", "description": "Another"},
+    ]},
+]}
+DEPLOY = {"command": "make deploy \\\n  --env production", "description": "Deploy to production"}
+
+
+def test_you_answer_a_picker_from_the_bridge(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+    with fleet.start_bridge() as bridge:
+        waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
+        hail = bridge.wait_for_answerable_hail()
+        assert hail["request"]["tool_input"] == PICKER
+        answers = {"Which files should I create?": "a.txt, c.txt", "What should the extra file be called?": "zed.txt"}
+        assert bridge.answer(hail["request"]["key"], {"answers": {"Which files should I create?": "a.txt"}}) == 400
+        assert bridge.answer(hail["request"]["key"], {"answers": answers}) == 200
+        assert fleet.read_decision(waiting) == {"behavior": "allow", "updatedInput": {**PICKER, "answers": answers}}
+        assert bridge.read_fleet()["hails"] == []
+
+
+def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(request)
+        waiting = fleet.start_answer_hook(request)
+        hail = bridge.wait_for_answerable_hail()
+        assert hail["request"]["tool_input"]["command"] == DEPLOY["command"]
+        assert bridge.answer(hail["request"]["key"], {"behavior": "deny"}) == 200
+        denied = fleet.read_decision(waiting)
+        assert denied["behavior"] == "deny" and "bridge" in denied["message"]
+        assert bridge.read_fleet()["hails"] == []
+
+        fleet.send_hook(request)
+        first = fleet.start_answer_hook(request)
+        bridge.wait_for_answerable_hail()
+        fleet.send_hook(request)
+        again = fleet.start_answer_hook(request)
+        assert fleet.read_decision(first) is None
+        hail = bridge.wait_for_answerable_hail()
+        assert len(bridge.read_fleet()["hails"]) == 1
+        assert again.poll() is None
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
+        assert fleet.read_decision(again) == {"behavior": "allow"}
+
+
+def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
+    with fleet.start_bridge(paired=False) as bridge:
+        waiting = fleet.start_answer_hook(request)
+        stranger = Bridge(bridge.base, None)
+        [report] = stranger.read_fleet()["reports"]
+        assert stranger.read_fleet()["paired"] is False
+        assert stranger.pair("not-the-code") == 403
+
+        assert bridge.pair(bridge.pairing_code) == 200
+        assert bridge.read_fleet()["paired"] is True
+        assert stranger.pair(bridge.pairing_code) == 403
+        hail = bridge.wait_for_answerable_hail()
+        assert stranger.answer(hail["request"]["key"], {"behavior": "allow"}) == 403
+        assert stranger.send_request(f"/api/entries/{hail['id']}/resolve", "POST") == 403
+        assert stranger.mark_read(report["id"]) == 403
+        assert waiting.poll() is None
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
+        assert fleet.read_decision(waiting) == {"behavior": "allow"}
+    with fleet.start_bridge(paired=False) as restarted:
+        restarted.key = bridge.key
+        assert restarted.read_fleet()["paired"] is False
+        assert restarted.mark_read(report["id"]) == 403
+
+
+def test_answering_in_the_terminal_stops_the_waiting_hook(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+    with fleet.start_bridge() as bridge:
+        waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
+        hail = bridge.wait_for_answerable_hail()
+        answered = {**PICKER, "answers": {"Which files should I create?": "b.txt", "What should the extra file be called?": "one.txt"}}
+        fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input=answered, tool_response=answered))
+        late = {"Which files should I create?": "a.txt", "What should the extra file be called?": "two.txt"}
+        assert bridge.answer(hail["request"]["key"], {"answers": late}) == 409
+        assert fleet.read_decision(waiting) is None
+        assert bridge.read_fleet()["hails"] == []
+
+
+def test_dismissing_a_hail_leaves_it_to_the_terminal(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    fleet.send_hook(build_event(
+        "PostToolUse", session="s2", cwd="/work/projects/web", tool_name="Bash", tool_input={"command": "gh pr create --draft"},
+        tool_response={"stdout": "https://github.com/acme/web/pull/42\n"},
+    ))
+    with fleet.start_bridge() as bridge:
+        waiting = fleet.start_answer_hook(request)
+        hail = bridge.wait_for_answerable_hail()
+        [pull_request] = [hail for hail in bridge.read_fleet()["hails"] if hail["kind"] == "pr"]
+        assert bridge.send_request(f"/api/entries/{hail['id']}/resolve", "POST") == 200
+        assert fleet.read_decision(waiting) is None
+        assert bridge.send_request(f"/api/entries/{pull_request['id']}/resolve", "POST") == 200
+        assert bridge.read_fleet()["hails"] == []
+
+
+def test_a_hail_no_hook_waits_on_is_answered_in_the_terminal(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
+    with fleet.start_bridge() as bridge:
+        [hail] = bridge.read_fleet()["hails"]
+        assert hail.get("request") is None
+        assert bridge.answer(hail["request_key"], {"behavior": "allow"}) == 409
+
+
+def test_the_waiting_hook_ends_with_its_session(fleet):
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    event_file = fleet.tmp_path / "request.json"
+    event_file.write_text(json.dumps(request))
+    runs_hook = (
+        "import subprocess, sys\n"
+        f"shell = subprocess.Popen(['sh', '-c', '{sys.executable} {ANSWER_HOOK} < {event_file} || true'])\n"
+        "print(shell.pid, flush=True)\nshell.wait()\n"
+    )
+    session = subprocess.Popen([sys.executable, "-c", runs_hook], stdout=subprocess.PIPE, text=True, env=fleet.env, start_new_session=True)
+    shell_pid = int(session.stdout.readline())
+    try:
+        time.sleep(1)
+        session.kill()
+        session.wait()
+        for _ in range(50):
+            try:
+                os.kill(shell_pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        raise AssertionError("the hook kept waiting after its session ended")
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(session.pid, signal.SIGKILL)
+
+
+def test_an_answer_its_hook_never_collected_is_not_given_to_a_later_ask(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(request)
+        first = fleet.start_answer_hook(request)
+        hail = bridge.wait_for_answerable_hail()
+        first.kill()
+        first.wait()
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
+
+        fleet.send_hook(request)
+        again = fleet.start_answer_hook(request)
+        bridge.wait_for_answerable_hail()
+        time.sleep(1)
+        assert again.poll() is None
+
+
+def test_another_tool_finishing_leaves_the_prompt_answerable(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(request)
+        waiting = fleet.start_answer_hook(request)
+        bridge.wait_for_answerable_hail()
+        fleet.send_hook(build_event("PostToolUse", tool_name="Read", tool_input={"file_path": "/work/projects/api/README.md"}, tool_response={}))
+        time.sleep(1)
+        assert waiting.poll() is None
+        hail = bridge.wait_for_answerable_hail()
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
+        assert fleet.read_decision(waiting) == {"behavior": "allow"}
+
+
+def test_with_no_bridge_running_the_prompt_stays_in_the_terminal(fleet):
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    assert fleet.read_decision(fleet.start_answer_hook(request)) is None
+
+
+def test_an_unpaired_page_sees_no_command_in_full(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge:
+        fleet.start_answer_hook(request)
+        time.sleep(1.5)
+        [hail] = bridge.read_fleet()["hails"]
+        assert hail.get("request") is None
+        assert hail["text"] == "Bash: make deploy \\"
+
+
+def test_a_second_process_asking_for_the_same_hail_leaves_it_to_the_terminal(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(request)
+        waiting = fleet.start_answer_hook(request)
+        hail = bridge.wait_for_answerable_hail()
+        copy = {"session_id": "s1", "tool_name": "Bash", "tool_input": DEPLOY, "entry_id": hail["id"], "nonce": "copied"}
+        assert bridge.send_request("/api/waits", "POST", body=copy) == 200
+        [shown] = bridge.read_fleet()["hails"]
+        assert shown.get("request") is None
+        assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 409
+        time.sleep(1)
+        assert waiting.poll() is None
+
+
+@pytest.mark.parametrize("length", ["\u00b2", "9" * 5000, "-1"])
+def test_a_malformed_body_length_is_refused(fleet, length):
+    with fleet.start_bridge() as bridge:
+        connection = http.client.HTTPConnection(bridge.base.removeprefix("http://"), timeout=5)
+        connection.putrequest("POST", "/api/waits")
+        connection.putheader("Content-Length", length)
+        connection.endheaders()
+        assert connection.getresponse().status == 400

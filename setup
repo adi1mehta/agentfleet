@@ -50,6 +50,7 @@ wanted = [
     ("SessionStart", "compact", "remind-after-compaction.py", 10),
     ("PostToolUse", "Bash", "check-code-style.py", 30),
     ("UserPromptSubmit", None, "list-merged-worktrees.py", 30),
+    ("PermissionRequest", None, "wait-for-bridge-answer.py", 86400),
     *((event, matcher, "fleet-log.py", 10) for event, matcher in (
         ("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "AskUserQuestion"), ("PermissionRequest", None),
         ("PostToolUse", None), ("PostToolUseFailure", None), ("Notification", None), ("Stop", None), ("SessionEnd", None),

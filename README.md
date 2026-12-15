@@ -29,7 +29,7 @@ To update, `git pull` in the clone; Codex also needs `./setup --host codex` agai
 python3 bridge/serve.py
 ```
 
-Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code session a ship in orbit around it; a red ship waits on you, and "Waiting on you" lists what for. `docs/bridge.md` says what each color, hail and report means, where it comes from and what clears it. The bridge reads only: you still answer in the session.
+Start it yourself, in your own terminal: it prints a link that works once, and opening it lets that browser answer. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code session a ship in orbit around it; a red ship waits on you, and "Waiting on you" lists what for. You answer pickers and allow or deny commands from the page, or in the session as before. `docs/bridge.md` says what each color, hail and report means, where it comes from and what clears it.
 
 ## Prime directives
 
