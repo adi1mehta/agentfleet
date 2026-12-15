@@ -37,8 +37,8 @@ aside h2 + div { margin-bottom: 22px; }
 .meta b { color: var(--text); font-weight: 600; }
 .kind { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 4px; margin-right: 6px; background: rgba(255, 90, 95, .15); color: var(--asks); }
 .text { white-space: pre-wrap; word-break: break-word; }
-.report .text { max-height: 8.7em; overflow: hidden; }
-.report.open .text { max-height: none; }
+.report .text, .kind-pr .text { max-height: 8.7em; overflow: hidden; }
+.card.open .text { max-height: none; }
 .question { margin-top: 8px; font-weight: 600; }
 .options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
 .options span { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 12px; }
@@ -88,7 +88,7 @@ button:hover, .card a:hover { border-color: var(--muted); }
 <script>
 const SVG = "http://www.w3.org/2000/svg";
 const KIND_LABELS = { question: "Question", picker: "Picker", permission: "Permission", pr: "PR to merge" };
-const openReports = new Set();
+const openCards = new Set();
 let pickedSession = null;
 let lastFleet = null;
 let idleStep = -1;
@@ -209,7 +209,7 @@ function drawHails(hails) {
   box.replaceChildren();
   if (!hails.length) { makeElement("div", { class: "none", text: "Nothing waits on you." }, box); return; }
   for (const hail of hails) {
-    const card = makeElement("div", { class: "card hail", "data-session": hail.session_id }, box);
+    const card = makeElement("div", { class: `card hail kind-${hail.kind}${openCards.has(hail.id) ? " open" : ""}`, "data-session": hail.session_id }, box);
     drawMeta(card, hail, KIND_LABELS[hail.kind] || hail.kind);
     if (hail.kind === "picker" && hail.options) {
       for (const item of hail.options) {
@@ -218,13 +218,22 @@ function drawHails(hails) {
         for (const label of item.options) makeElement("span", { text: label }, options);
       }
     } else {
-      makeElement("div", { class: "text", text: hail.text }, card);
+      const text = makeElement("div", { class: "text", text: hail.text }, card);
+      if (text.scrollHeight > text.clientHeight || openCards.has(hail.id)) drawToggle(makeElement("div", { class: "actions" }, card), hail.id);
     }
     if (hail.url) {
-      const actions = makeElement("div", { class: "actions" }, card);
+      const actions = card.querySelector(".actions") || makeElement("div", { class: "actions" }, card);
       makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
     }
   }
+}
+
+function drawToggle(actions, id) {
+  const toggle = makeElement("button", { text: openCards.has(id) ? "Less" : "More" }, actions);
+  toggle.addEventListener("click", () => {
+    if (openCards.has(id)) openCards.delete(id); else openCards.add(id);
+    refreshBridge();
+  });
 }
 
 function drawReports(reports) {
@@ -239,15 +248,11 @@ function drawReports(reports) {
     });
   }
   for (const report of reports) {
-    const card = makeElement("div", { class: `card report${openReports.has(report.id) ? " open" : ""}`, "data-session": report.session_id }, box);
+    const card = makeElement("div", { class: `card report${openCards.has(report.id) ? " open" : ""}`, "data-session": report.session_id }, box);
     drawMeta(card, report);
     makeElement("div", { class: "text", text: report.text }, card);
     const actions = makeElement("div", { class: "actions" }, card);
-    const toggle = makeElement("button", { text: openReports.has(report.id) ? "Less" : "More" }, actions);
-    toggle.addEventListener("click", () => {
-      if (openReports.has(report.id)) openReports.delete(report.id); else openReports.add(report.id);
-      refreshBridge();
-    });
+    drawToggle(actions, report.id);
     const done = makeElement("button", { text: "Mark read" }, actions);
     done.addEventListener("click", async () => {
       await fetch(`/api/entries/${report.id}/resolve`, { method: "POST" });

@@ -1,6 +1,7 @@
 """The fleet log: one SQLite file that every session's hooks write and the bridge reads."""
 import json
 import os
+import re
 import sqlite3
 import time
 
@@ -69,6 +70,25 @@ def add_entry(db, session_id, kind, text, options=None, url=None):
         "INSERT INTO entries (session_id, kind, text, options, url, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (session_id, kind, text, json.dumps(options) if options is not None else None, url, time.time()),
     )
+
+
+def find_pull_request_mention(url, text):
+    repo, number = url.split("/")[-3], url.split("/")[-1]
+    return re.search(
+        rf"{re.escape(url)}(?!\d)|(?<![\w/-]){re.escape(repo)}#{number}\b|(?<![\w#/-])#{number}\b", text
+    )
+
+
+def save_report(db, session_id, text):
+    open_pull_requests = db.execute(
+        "SELECT id, url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL ORDER BY id",
+        (session_id,),
+    ).fetchall()
+    named = next((row["id"] for row in open_pull_requests if find_pull_request_mention(row["url"], text)), None)
+    if named:
+        db.execute("UPDATE entries SET text = ? WHERE id = ?", (text, named))
+    else:
+        add_entry(db, session_id, "report", text)
 
 
 def resolve_entries(db, session_id, kinds):

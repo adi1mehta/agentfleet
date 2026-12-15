@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath
 import fleet_log  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
+PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
 NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
@@ -40,7 +41,7 @@ def describe_tool_call(tool_name, tool_input):
 
 
 def record_pull_request(db, session, event):
-    if "gh pr create" not in str(event.get("tool_input", {}).get("command", "")):
+    if not PR_CREATE.search(str(event.get("tool_input", {}).get("command", ""))):
         return
     match = PR_URL.search(json.dumps(event.get("tool_response", "")))
     if not match:
@@ -87,7 +88,7 @@ def record_event(db, event):
         if question:
             fleet_log.add_entry(db, session, "question", question)
         elif message.strip():
-            fleet_log.add_entry(db, session, "report", message.strip())
+            fleet_log.save_report(db, session, message.strip())
     elif name == "SessionEnd":
         fleet_log.mark_ship_left(db, session)
 
