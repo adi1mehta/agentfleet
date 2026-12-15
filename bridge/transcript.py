@@ -102,9 +102,8 @@ def list_messages(records):
 
 
 def build_page(messages, start):
-    """`start` pages back from here; `resume` is the last thing said, read again since what follows can change it."""
-    resume = next((message["offset"] for message in reversed(messages) if message["kind"] != "steps"), start)
-    return {"messages": messages, "start": start, "resume": resume}
+    """`before=start` gives the page above; `after=resume` reads the last message again, since what follows can change it."""
+    return {"messages": messages, "start": start, "resume": messages[-1]["offset"] if messages else start}
 
 
 def read_page(path, before=None, after=None):

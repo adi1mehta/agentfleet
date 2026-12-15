@@ -100,11 +100,6 @@ def find_pull_request_mention(url, text):
     )
 
 
-def save_report(db, session_id, text):
-    resolve_entries(db, session_id, ("report",))
-    add_entry(db, session_id, "report", text)
-
-
 def resolve_entries(db, session_id, kinds):
     marks = ", ".join("?" for _ in kinds)
     db.execute(

@@ -237,6 +237,8 @@ def test_running_sessions_appear_as_ships_at_their_repo(fleet):
     assert find_ship(state, "checkout")["state"] == "underway"
     assert find_ship(state, "search")["state"] == "standing_by"
     assert {ship["name"]: ship["repo"] for ship in state["ships"]} == {"checkout": "api", "search": "web"}
+    with fleet.start_bridge() as bridge:
+        assert [ship["since"] for ship in bridge.read_fleet()["ships"]] == [ship["since"] for ship in state["ships"]]
 
 
 def test_a_turn_ending_without_a_question_waits_as_a_report(fleet):
@@ -511,8 +513,8 @@ def test_your_next_prompt_reads_the_report_and_a_background_task_does_not(fleet)
 
 def test_ships_are_listed_by_what_they_need_and_then_by_the_longest_wait(fleet):
     ships = [
-        ("s1", "standing", "idle"), ("s2", "underway", "busy"), ("s3", "reported-late", "idle"), ("s4", "reported-early", "idle"),
-        ("s5", "docking", "idle"), ("s6", "asked-late", "idle"), ("s7", "asked-early", "busy"),
+        ("s1", "standing", "idle"), ("s2", "underway", "busy"), ("s3", "answered-search", "idle"), ("s4", "zoom-fix", "idle"),
+        ("s5", "docking", "idle"), ("s6", "approve-plan", "idle"), ("s7", "yaml-deploy", "busy"),
     ]
     fleet.set_running_sessions(*((sid, name, "/work/projects/api", status) for sid, name, status in ships))
     fleet.send_hook(build_event("PermissionRequest", session="s7", tool_name="Bash", tool_input={"command": "make deploy"}))
@@ -523,8 +525,8 @@ def test_ships_are_listed_by_what_they_need_and_then_by_the_longest_wait(fleet):
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
     assert [(ship["name"], ship["state"]) for ship in state["ships"]] == [
-        ("asked-early", "hailing"), ("asked-late", "hailing"), ("docking", "docking"), ("reported-early", "reporting"),
-        ("reported-late", "reporting"), ("underway", "underway"), ("standing", "standing_by"),
+        ("yaml-deploy", "hailing"), ("approve-plan", "hailing"), ("docking", "docking"), ("zoom-fix", "reporting"),
+        ("answered-search", "reporting"), ("underway", "underway"), ("standing", "standing_by"),
     ]
     assert [ship["line"] for ship in state["ships"][:2]] == ["Bash: make deploy", "Should I run it on staging now?"]
 
@@ -882,9 +884,10 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
 def test_scrolling_up_loads_the_earlier_messages_once(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     for number in range(120):
+        step = [*write_reply(write_tool_call(command="make logs"), message=f"a{number}", stop_reason="tool_use"),
+                write_tool_result("x" * (5_000_000 if number == 60 else 50_000))]
         fleet.write_transcript(
-            write_prompt(f"Question {number}"), *write_reply(write_tool_call(command="make logs"), message=f"a{number}", stop_reason="tool_use"),
-            write_tool_result("x" * 150_000), *write_reply(write_text(f"Answer {number}"), message=f"b{number}"),
+            write_prompt(f"Question {number}"), *step * 3, *write_reply(write_text(f"Answer {number}"), message=f"b{number}"),
         )
     with fleet.start_bridge() as bridge:
         page = bridge.read_channel()
@@ -895,7 +898,7 @@ def test_scrolling_up_loads_the_earlier_messages_once(fleet):
             shown = page["messages"] + shown
     said = [message["text"] for message in shown if message["kind"] in ("prompt", "reply")]
     assert said == [f"{word} {number}" for number in range(120) for word in ("Question", "Answer")]
-    assert [message["count"] for message in shown if message["kind"] == "steps"] == [1] * 120
+    assert [message["count"] for message in shown if message["kind"] == "steps"] == [3] * 120
 
 
 def follow_channel(bridge, page):
