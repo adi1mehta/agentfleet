@@ -110,7 +110,7 @@ def list_messages(records):
 
 
 def build_page(messages, start):
-    """`before=start` gives the page above; `after=resume` reads the last message again, since what follows can change it."""
+    # What follows the last message can change it, so reading on starts from it.
     return {"messages": messages, "start": start, "resume": messages[-1]["offset"] if messages else start}
 
 

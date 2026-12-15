@@ -93,14 +93,14 @@ async function pairBrowser() {
 async function sendAnswer(hail, answer) {
   const { key } = hail.request;
   sentKeys.add(key);
-  drawWaiting();
+  drawWaitingCards();
   const response = await callBridge(`/api/answers/${key}`, answer).catch(() => null);
   if (!response?.ok) {
     sentKeys.delete(key);
     notices[hail.id] = !response ? "Your answer didn't reach the bridge. Send it again."
       : response.status === 409 ? "This was already answered, or the ship stopped waiting for it."
       : "The bridge refused that answer.";
-    drawWaiting();
+    drawWaitingCards();
   }
   refreshBridge();
 }
@@ -248,15 +248,15 @@ async function refreshChannel() {
     start: continues ? known.start : page.start, resume: page.resume,
     messages: [...(continues ? known.messages.filter(message => message.offset < page.start) : []), ...page.messages],
   };
-  drawWaiting();
+  drawWaitingCards();
   if (!continues || (atEnd && changed)) scrollToLatest(scroll);
   else if (atEnd) scroll.scrollTop = scroll.scrollHeight;
   const report = findOpenShip()?.report;
   if (report && document.visibilityState === "visible" && checkReplyInView(scroll)) seenReports[session] = report.id;
-  if (!continues) loadEarlier();
+  if (!continues) loadEarlierMessages();
 }
 
-async function loadEarlier() {
+async function loadEarlierMessages() {
   const scroll = findElement("scroll");
   const session = openSession, before = channel?.start;
   if (!before || loadingFrom === before || scroll.scrollTop > 300) return;
@@ -269,12 +269,12 @@ async function loadEarlier() {
   findElement("messages").prepend(...page.messages.map(drawMessage));
   scroll.scrollTop += scroll.scrollHeight - height;
   channel = { ...channel, start: page.start, messages: [...page.messages, ...channel.messages] };
-  loadEarlier();
+  loadEarlierMessages();
 }
 
 // What waits on you
 
-function drawWaiting() {
+function drawWaitingCards() {
   const ship = findOpenShip();
   if (!ship || !paired) return;
   const shown = JSON.stringify([ship.session_id, ship.state, ship.report?.id, ship.hails, ship.pull_requests, notices, [...sentKeys]]);
@@ -413,6 +413,6 @@ async function refreshForever() {
   }
 }
 
-findElement("scroll").addEventListener("scroll", loadEarlier);
+findElement("scroll").addEventListener("scroll", loadEarlierMessages);
 window.addEventListener("hashchange", pairBrowser);
 pairBrowser().finally(refreshForever);

@@ -152,7 +152,6 @@ def save_title(db, entry_id, title):
 
 
 def close_pull_request(db, pull_request):
-    """Clear a merged or closed pull request, with its ship's report if that names it."""
     resolve_entry(db, pull_request["id"])
     for report in db.execute(
         "SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (pull_request["session_id"],)

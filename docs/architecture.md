@@ -36,7 +36,7 @@ The repo is public, so the prime directives, skills and docs use neutral example
 
 | Hook | Runs on | Does |
 |---|---|---|
-| `fleet-log.py` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` on `AskUserQuestion`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `SessionEnd` | Records ships, hails, pull requests and reports in the fleet log; prints nothing, so it never answers or blocks; its errors go to `~/.agentfleet/fleet-log-errors.log` |
+| `fleet-log.py` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` on `AskUserQuestion`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `StopFailure`, `SessionEnd` | Records ships, hails, pull requests and reports in the fleet log; prints nothing, so it never answers or blocks; its errors go to `~/.agentfleet/fleet-log-errors.log` |
 | `wait-for-bridge-answer.py` | `PermissionRequest`, with a one-day timeout | Waits while the picker or permission prompt stays open, asking the bridge every half second for your answer to that exact request; prints the answer as Claude Code's decision, or nothing once the prompt is answered in the terminal, dismissed, no bridge runs or its session ends |
 | `check-code-style.py` | `PostToolUse` on `Bash` | After a `git commit`, reports the branch's comment ratio and new names against `rules/code.md` |
 | `list-merged-worktrees.py` | `UserPromptSubmit` | When the prompt says "merged", lists worktrees and branches whose pull request merged; extra folders to search go in `~/.agentfleet/repo-globs` |

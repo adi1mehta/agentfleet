@@ -205,7 +205,6 @@ def write_prompt(text, **fields):
 
 
 def write_reply(*blocks, message="m1", stop_reason="end_turn", **fields):
-    """Claude Code writes one record per block, each with its message's id and stop reason."""
     return [
         {"type": "assistant", "message": {"id": message, "role": "assistant", "content": [block], "stop_reason": stop_reason},
          "isSidechain": False, "timestamp": "2026-12-15T09:01:00.000Z", **fields}
@@ -955,7 +954,6 @@ def test_scrolling_up_loads_the_earlier_messages_once(fleet):
 
 
 def follow_channel(bridge, page):
-    """What the page holds after it asks for what's new: the messages before the resume point, then the new ones."""
     newer = bridge.read_channel(query=f"?after={page['resume']}")
     assert newer["start"] == page["resume"]
     kept = [message for message in page["messages"] if message["offset"] < newer["start"]]
