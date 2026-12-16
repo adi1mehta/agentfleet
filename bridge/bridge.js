@@ -233,6 +233,7 @@ function drawShipList(container) {
 
 function drawInbox() {
   findElement("controls").hidden = !fleet.paired;
+  drawReturnedOrders();
   if (!fleet.paired) {
     redrawElement("rows", [view.planet, view.session, fleet.ships], drawShipList);
     return;
@@ -241,7 +242,6 @@ function drawInbox() {
   search.placeholder = `Search ${place}`;
   search.setAttribute("aria-label", `Search ${place}`);
   redrawElement("tabs", [view.tab, countKinds(fleet.messages.filter(matchZoom))], drawTabs);
-  drawReturnedOrders();
   findElement("undo-bar").hidden = !lastClear;
   redrawElement("undo-bar", lastClear, bar => {
     if (!lastClear) return;

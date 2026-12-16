@@ -10,19 +10,19 @@ function saveDraft(session, text) {
 }
 
 /** Puts an order's text back in its ship's box, below what you typed there since, so it never moves your cursor. */
-function returnOrder({ session_id: session, text }) {
-  const draft = readDraft(session);
-  // Another tab may have put it back already.
-  if (!`\n\n${draft}\n\n`.includes(`\n\n${text}\n\n`)) saveDraft(session, [draft, text].filter(Boolean).join("\n\n"));
+function returnOrder(session, text) {
+  saveDraft(session, [readDraft(session), text].filter(Boolean).join("\n\n"));
   delete drawn["order-box"];
 }
 
 /** Puts the orders of the last start of the bridge back in their boxes, since it keeps them only in memory. */
 function returnLostOrders(nextFleet) {
   if (fleet.start_id === nextFleet.start_id) return;
-  for (const order of fleet.orders) {
-    returnOrder(order);
-    orderNotices[order.session_id] = `The bridge restarted, so your queued orders are back in the box. ${order.ship} may have taken one: its conversation shows it.`;
+  for (const session of new Set(fleet.orders.map(order => order.session_id))) {
+    const orders = fleet.orders.filter(order => order.session_id === session), text = orders.map(order => order.text).join("\n\n");
+    // Another tab may have put them back already.
+    if (!`\n\n${readDraft(session)}\n\n`.includes(`\n\n${text}\n\n`)) returnOrder(session, text);
+    orderNotices[session] = `The bridge restarted, so your queued orders are back in the box. ${orders[0].ship} may have taken one: its conversation shows it.`;
   }
 }
 
@@ -35,7 +35,7 @@ async function sendOrder({ session_id: session, name }) {
   drawBridge();
   const response = await callBridge(`/api/ships/${session}/orders`, { text }).catch(() => null);
   if (!response?.ok) {
-    returnOrder({ session_id: session, text });
+    returnOrder(session, text);
     orderNotices[session] = response ? `${name} can't take orders right now, so yours is back in the box.` : "Your order didn't reach the bridge. Send it again.";
     drawBridge();
   }
@@ -50,10 +50,12 @@ async function takeBackOrder(order, button) {
   button.disabled = Boolean(response);
   orderNotices[session] = response?.status === 409 ? "That order had already left the queue." : "";
   const ship = findShip(session);
+  if (response?.ok) fleet.orders = fleet.orders.filter(({ id }) => id !== order.id);
   if (response?.ok && ship) {
-    returnOrder(order);
+    returnOrder(session, order.text);
     if ((view.talking || view.open?.session_id || view.session) !== session) zoomTo(ship.repo, session);
   }
+  drawBridge();
   await refreshBridge();
 }
 
@@ -71,7 +73,7 @@ function drawQueuedOrders(ship, list) {
 /** The orders that won't run by themselves: their session ended, or an API error ended the turn they waited for. */
 function drawReturnedOrders() {
   const returned = fleet.orders.filter(order => order.returned);
-  findElement("returned-orders").hidden = !returned.length;
+  pauseClicks("returned-orders", returned.map(({ id }) => id));
   redrawElement("returned-orders", returned.map(order => [order, Boolean(findShip(order.session_id))]), list => {
     for (const order of returned) {
       const row = makeElement("div", { class: "returned-order" }, list), action = findShip(order.session_id) ? "Take back" : "Dismiss";
@@ -86,6 +88,7 @@ function drawOrderBox(ship, box) {
   const { session_id: session, name } = ship;
   if (orderNotices[session]) makeElement("p", { class: "hint", role: "status", text: orderNotices[session] }, box);
   if (!ship.listening) {
+    if (readDraft(session)) makeElement("p", { class: "kept-draft", text: readDraft(session) }, box);
     makeElement("p", { class: "hint", text: `Reply in the terminal. ${name} takes orders from here after your next prompt there.` }, box);
     return;
   }

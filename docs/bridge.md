@@ -77,7 +77,7 @@ The box at the bottom of the reader sends orders to the ship you are looking at:
 | "Orders for checkout" | The ship is between turns. It takes the order within about a second, goes under way and shows the order as its last |
 | "Orders for checkout, once its turn ends" | The ship is working, or waits on your answer. Orders wait above the box, marked "Queued", and go one per turn in the order you sent them |
 | × on a queued order | It goes back in the box, unless the ship has just taken it |
-| "Reply in the terminal" | No hook of this ship waits for orders: it doesn't run in a terminal, or it was open when `setup` registered `wait-for-bridge-orders.py` and has had no prompt since. The box comes back after your next prompt there |
+| "Reply in the terminal" | No hook of this ship waits for orders: it doesn't run in a terminal, or it was open when `setup` registered `wait-for-bridge-orders.py` and has had no prompt since. The box comes back after your next prompt there, and text you had typed shows above this line until then |
 
 - **An order is work, never your approval.** The session reads it as an order typed on the bridge that approves nothing, and Claude Code labels it the same way. So before something that needs your yes, such as deleting a folder, the ship hails you with a picker, also when your order was only "yes".
 - **An order clears what it answers:** the ship's question and the reports that were there when you sent it. A report that arrives while the order waits stays unread.

@@ -169,10 +169,10 @@ def return_orders(db, session_id):
 
 
 def describe_order(db, order):
-    ship = db.execute("SELECT name, status, orders_returned_at FROM ships WHERE session_id = ?", (order["session_id"],)).fetchone()
+    ship = db.execute("SELECT name, orders_returned_at FROM ships WHERE session_id = ?", (order["session_id"],)).fetchone()
     return {
         "id": order["id"], "session_id": order["session_id"], "text": order["text"], "ship": ship["name"] or order["session_id"][:8],
-        "returned": ship["status"] == "left" or order["sent_at"] < (ship["orders_returned_at"] or 0),
+        "returned": order["sent_at"] < (ship["orders_returned_at"] or 0),
     }
 
 
@@ -219,6 +219,7 @@ def close_pull_request(db, pull_request):
 
 def mark_ship_left(db, session_id):
     save_ship(db, session_id, status="left")
+    return_orders(db, session_id)
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 

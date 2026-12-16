@@ -153,6 +153,7 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 #orders { position: sticky; bottom: 0; flex: none; margin: 0 -22px; padding: 12px 22px 14px; border-top: 3px solid var(--line); background: var(--panel); }
 #order-box { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 #order-box .hint { width: 100%; }
+#order-box .kept-draft { width: 100%; max-height: 8.7em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #order-box .typed { flex: 1; width: auto; border-color: var(--edge); }
 #order-box button { min-height: 46px; padding: 0 22px; border: 0; background: var(--text); color: var(--bg); font-weight: 700; }
 #queued-orders { max-height: 170px; overflow-y: auto; scrollbar-color: #4d649c transparent; }
