@@ -134,14 +134,14 @@ async function clearMessages(messages, text) {
 }
 
 async function finishStep(step) {
-  const rows = listRows(), { open } = view, ship = findShip(step.session_id);
+  const rows = listRows(), { open } = view;
   const response = await callBridge(`/api/steps/${step.id}/done`, {}).catch(() => null);
   if (!response?.ok) {
     await refreshBridge();
     return;
   }
-  const { told } = await response.json();
-  dropMessages([step.id], `Done. ${told ? `${ship.name} checks it${ship.in_turn ? " once its turn ends" : ""}.` : "Nobody checks it."}`, rows, open);
+  const { checked_by: ship } = await response.json();
+  dropMessages([step.id], `Done. ${ship ? `${ship} checks it${findShip(step.session_id)?.in_turn ? " once its turn ends" : ""}.` : "Nobody checks it."}`, rows, open);
 }
 
 /** Takes messages off the page at once, with a way to undo it, and opens the next one. */
@@ -166,9 +166,9 @@ async function restoreMessages(ids, open) {
   forgetReports(ids);
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
-  if (view.open?.id === before && view.tab === tab && (open ? matchZoom(open) : ids.includes(before))) {
+  if (view.open?.id === before && view.tab === tab && open && matchZoom(open)) {
     view.open = open;
-    if (open?.kind === "report") showReport(open, true);
+    if (open.kind === "report") showReport(open, true);
   }
   await refreshBridge();
 }
@@ -204,7 +204,7 @@ function drawRow({ message, earlier }, container) {
   if (view.session) return;
   const source = makeElement("div", { class: "row-source" }, row);
   if (ship) {
-    const button = makeButton(undefined, () => zoomTo(repo, ship.session_id), { "aria-label": `Show only ${name}`, "data-field": `ship ${message.id}` }, source);
+    const button = makeButton(undefined, () => zoomTo(ship.repo, ship.session_id), { "aria-label": `Show only ${name}`, "data-field": `ship ${message.id}` }, source);
     drawShip(ship, button);
     button.append(name);
   } else makeElement("span", { text: `${name}, has left` }, source);
@@ -267,9 +267,9 @@ function drawInbox() {
 function drawReaderHeading(heading) {
   const session = view.talking || view.open?.session_id, ship = findShip(session);
   if (!session) return;
-  const name = ship?.name || view.open.ship || "A ship that left", repo = ship?.repo || view.open.repo;
+  const name = ship?.name || view.open.ship || "A ship that left", repo = view.talking ? ship.repo : findRepo(view.open);
   if (ship) {
-    const button = makeButton(undefined, () => zoomTo(repo, session), { class: "ship-name", "aria-label": `Show only ${name}`, "data-field": "reader-ship" }, heading);
+    const button = makeButton(undefined, () => zoomTo(ship.repo, session), { class: "ship-name", "aria-label": `Show only ${name}`, "data-field": "reader-ship" }, heading);
     drawShip(ship, button);
     button.append(name);
   } else makeElement("b", { text: name }, heading);
@@ -283,7 +283,7 @@ function drawReaderHeading(heading) {
   }
   const others = countKinds(listShipMessages(session).filter(({ id, kind }) => id !== view.open.id && !(kind === "report" && view.open.kind === "report")));
   if (ship && !view.session && others.length) {
-    makeButton(`Also from this ship: ${describeCounts(others)}`, () => zoomTo(repo, session), { class: "aside", "data-field": "others" }, heading);
+    makeButton(`Also from this ship: ${describeCounts(others)}`, () => zoomTo(ship.repo, session), { class: "aside", "data-field": "others" }, heading);
   }
 }
 
@@ -326,7 +326,7 @@ function drawReader() {
     drawWaitingHails();
     return;
   }
-  pauseClicks("card", [open?.id, open?.request?.key, sentAnswers.get(open?.id)]);
+  pauseClicks("card", [open?.id, open?.options, open?.request?.key, sentAnswers.get(open?.id)]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
   const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
   redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));

@@ -80,6 +80,7 @@ def open_log():
         except sqlite3.OperationalError as error:
             if "duplicate column" not in str(error):
                 raise
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS open_steps ON entries (repo, text COLLATE NOCASE) WHERE kind = 'step' AND resolved_at IS NULL")
     return db
 
 
@@ -159,9 +160,9 @@ def clear_prompts(db, session_id, running_agents=None):
 
 def record_order(db, session_id, order):
     """Start the ship's turn. An order you typed becomes its last, and clears the question and reports that were open when you sent it."""
-    save_ship(db, session_id, status="working", in_turn=True)
+    save_ship(db, session_id, status="working", in_turn=True, used_steps=None)
     if order["step_id"]:
-        save_outcome(db, order["step_id"], "done")
+        settle_step(db, order["step_id"], "done")
         return
     save_ship(db, session_id, mission=read_first_line(order["text"])[:200])
     db.execute(
@@ -210,7 +211,7 @@ def clear_messages(db, ids):
 
 def restore_messages(db, ids):
     db.executemany(
-        "UPDATE entries SET resolved_at = NULL, outcome = NULL"
+        "UPDATE OR IGNORE entries SET resolved_at = NULL, outcome = NULL"
         " WHERE id = ? AND (kind = 'step' OR session_id IN (SELECT session_id FROM ships WHERE status != 'left'))",
         [(entry_id,) for entry_id in ids],
     )
@@ -232,7 +233,6 @@ def mark_ship_left(db, session_id):
     save_ship(db, session_id, status="left")
     return_orders(db, session_id)
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
-    db.execute("UPDATE entries SET outcome = 'done' WHERE session_id = ? AND outcome = 'unchecked'", (session_id,))
 
 
 def choose_state(ship, kinds):
@@ -327,9 +327,12 @@ def describe_ship(ship, messages):
 
 def list_planets(db, ships, messages):
     """The repos with a running ship or an open step, each with a number that stays its own: the order the log first saw them in."""
-    repos = [row["planet"] for row in db.execute("SELECT COALESCE(NULLIF(repo, ''), 'unknown') AS planet FROM ships GROUP BY planet ORDER BY MIN(rowid)")]
+    repos = [row["planet"] for row in db.execute(
+        "SELECT COALESCE(NULLIF(repo, ''), 'unknown') AS planet, rowid AS place, 0 AS later FROM ships"
+        " UNION ALL SELECT repo, id, 1 FROM entries WHERE kind = 'step' ORDER BY later, place"
+    )]
     shown = {ship["repo"] for ship in ships} | {message["repo"] for message in messages}
-    return [{"name": repo, "look": look} for look, repo in enumerate(repos) if repo in shown]
+    return [{"name": repo, "look": look} for look, repo in enumerate(dict.fromkeys(repos)) if repo in shown]
 
 
 def read_fleet(db):
@@ -353,9 +356,9 @@ def read_sent_back(db, session_id):
 
 
 def check_steps_used(db, session_id):
-    """Whether the ship ran the `agentfleet` command in its current turn."""
+    """Whether the ship ran the `agentfleet` command in its current turn, or has a step open that its reply may name."""
     ship = read_ship(db, session_id)
-    return bool(ship and ship["used_steps"])
+    return bool(ship and ship["used_steps"]) or any(step["session_id"] == session_id for step in list_open_steps(db))
 
 
 def check_orders_hook(db, session_id, hook_id):
@@ -386,7 +389,8 @@ def read_last_report(db, session_id):
 
 def find_planet(db, session_id, cwd):
     ship = db.execute("SELECT repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
-    return ship["repo"] if ship and ship["repo"] else name_repo(cwd)
+    repo = ship["repo"] if ship and ship["repo"] is not None else name_repo(cwd)
+    return repo or "unknown"
 
 
 def list_open_steps(db, repo=None):
@@ -417,18 +421,9 @@ def file_step(db, session_id, repo, title, options):
     return "filed", db.execute("SELECT * FROM entries WHERE id = last_insert_rowid()").fetchone()
 
 
-def settle_step(db, step_id, outcome, repo=None):
-    """Take an open step off the list and return it, or None when it isn't open there."""
-    step = next((step for step in list_open_steps(db, repo) if step["id"] == step_id), None)
-    if step:
-        db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (time.time(), outcome, step_id))
-    return step
+def find_open_step(db, step_id):
+    return next((step for step in list_open_steps(db) if step["id"] == step_id), None)
 
 
-def save_outcome(db, step_id, outcome):
-    db.execute("UPDATE entries SET outcome = ? WHERE id = ?", (outcome, step_id))
-
-
-def restore_unchecked_steps(db):
-    """Put back each step whose check was still queued when the bridge stopped, since it keeps orders only in memory."""
-    db.execute("UPDATE entries SET resolved_at = NULL, outcome = NULL WHERE outcome = 'unchecked'")
+def settle_step(db, step_id, outcome):
+    db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ? AND resolved_at IS NULL", (time.time(), outcome, step_id))

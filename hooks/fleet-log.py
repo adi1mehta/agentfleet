@@ -25,8 +25,8 @@ MARKDOWN_HEADING = re.compile(r"^#{1,6}[ \t].*$", re.M)
 WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
 NUMBERED_QUESTION = re.compile(r"^[ \t]*\d+[.)][ \t]+(?:\*\*[^*\n]*\?\*\*|[^\n]*\?[ \t]*$)", re.M)
 HANDOVER = re.compile(
-    r"your (?:next )?(?:steps?|turn|side)\b|\byours\b|for you\b|needs? you\b|need you to\b|waiting (?:on|for) you\b|next from you\b|what'?s left\b"
-    r"|still (?:pending|to do|open)\b|you(?:'ll)? (?:need|have) to\b|once you(?:'ve|'re)?\b|when you(?:'ve|'re)\b|after you\b", re.I,
+    r"your (?:next )?(?:steps?|turn|side)\b|\byours\b|left for you\b|needs? you\b|need you to\b|waiting (?:on|for) you\b|next from you\b"
+    r"|still (?:pending|to do|open)\b|you(?:'ll)? (?:need|have) to\b", re.I,
 )
 STEP_ACTION = re.compile(
     r"\b(?:revoke|rotate|delete|create|add|set|sign in|log in|approve it|type `/|open [A-Z]\w+ →|fill in|paste|save|move `|rerun)\b", re.I
@@ -63,6 +63,13 @@ def check_step_left(message):
         if HANDOVER.search(paragraph) and STEP_ACTION.search(f"{paragraph}\n{below}" if heading else paragraph):
             return True
     return bool(TYPED_COMMAND.search(message))
+
+
+def keep_sent_back_reply(db, session):
+    """Report a reply that went back for a step when the ship asks you something next: what it asks would replace the reply."""
+    reply = fleet_log.read_sent_back(db, session)
+    if reply and check_step_left(reply):
+        fleet_log.add_entry(db, session, "report", reply)
 
 
 def describe_tool_call(tool_name, tool_input):
@@ -107,6 +114,7 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
+        keep_sent_back_reply(db, session)
         fleet_log.save_ship(db, session, cwd, sent_back=None)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
@@ -148,6 +156,8 @@ def record_event(db, event):
         if name == "Stop" and reasons and waiting.check_terminal_session() and not sent_back:
             fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=message)
             return "\n\n".join(reasons)
+        if question:
+            keep_sent_back_reply(db, session)
         fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None)
         if name == "StopFailure":
             fleet_log.return_orders(db, session)

@@ -60,15 +60,15 @@ agentfleet step close 14 'It no longer works, I tried it'
 |---|---|
 | A session files a step | It joins "Your steps" with its ship and planet. The session gets its number and the titles already open at that planet |
 | A session files a title that is already open there | The open step gets the new text and ship, and keeps its place and age |
-| A session ends its turn with a step in its reply, and didn't run the command in that turn | The ship goes back once to file it, and the list still shows the reply. A ship with nothing to file says so |
-| You open a step | How to do it and what you should see after. Each command in backticks and each address has a Copy button, which copies exactly the text shown |
+| A session ends its turn with a step in its reply, didn't run the command in that turn and has no step open | The ship goes back once to file it, and the list still shows the reply. A ship with nothing to file says so |
+| You open a step | How to do it and what you should see after. Each command in backticks and each address has a Copy button, which copies exactly the text shown. An address that could read as another site, for example through a lookalike letter, shows as the browser opens it |
 | You press Done | The step leaves the list, and its ship gets an order to check it: at once, or "Queued" until its turn ends. The card says beforehand when nobody will check, because the ship left or can't take orders |
 | The ship checks and it isn't right | The ship files the step again with what it found |
 | You press Dismiss | The step leaves the list for good: a session that files its title again at that planet is told when you dismissed it, and nothing appears |
 | You press Undo, or × on the queued check | The step is back in its place, and the ship no longer gets the check unless it has just taken it |
 | A session closes a step with a reason | The step leaves the list. The session is told to say so in its reply, and the fleet log keeps the reason |
 
-Done is an order like any other, so it approves nothing. It leaves the ship's question, reports and last orders as they are. If the bridge stops before the ship takes the check, the step is back in the list at the next start.
+Done is an order like any other, so it approves nothing. It leaves the ship's question, reports and last orders as they are. If the ship leaves before it takes the check, "Not taken by checkout" shows under the list: Dismiss leaves the step done. If the bridge stops before that, the step is back in the list at the next start.
 
 ## The conversation shows what was said
 
@@ -125,6 +125,7 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **A prefixed command isn't recognized as creating a PR,** for example `timeout 30 gh pr create`.
 - **A bare `#N` in a report counts as the ship's pull request with that number,** whichever repo was meant, so the report is read when that one merges.
 - **A step is noticed in a reply only when its wording is clear,** such as "Your steps:" over something to revoke, or a command to type after "!". Others stay in the report.
+- **Two repos whose folders have the same name are one planet,** so a step with the same title in both is one step, with the text of the last one filed.
 - **A command run together with others can need your approval,** for example `agentfleet steps; echo "$?"`. By itself it never does.
 - **A pull request leaves the list with its ship.** It comes back if you resume the session.
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.

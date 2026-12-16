@@ -43,12 +43,13 @@ async function sendOrder({ session_id: session, name }) {
   await refreshBridge();
 }
 
-/** Takes an order off the bridge and puts it back in its ship's box, or its step in the list. A ship that left has no box, so its order is dropped. */
+/** Takes an order off the bridge and puts it back in its ship's box, or its step in the list. When the ship left, the order is dropped and its step is done. */
 async function takeBackOrder(order, button) {
   const { session_id: session } = order;
   button.disabled = true;
-  if (order.step_id && findShip(session)) {
-    await restoreMessages([order.step_id]);
+  if (order.step_id) {
+    if (findShip(session)) await restoreMessages([order.step_id]);
+    else await callBridge(`/api/steps/${order.step_id}/done`, {}).then(refreshBridge, () => null);
     button.disabled = false;
     return;
   }

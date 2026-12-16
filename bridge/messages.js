@@ -66,9 +66,11 @@ function drawStepText(title, text, card) {
   const line = makeElement("p", {}, section);
   revealHiddenCharacters(text).split(/(`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
     if (index % 2 === 0) return line.append(part);
-    const copied = part.replaceAll("`", "");
+    const written = part.replaceAll("`", ""), address = /^https?:\/\//i.test(written) && URL.canParse(written) && new URL(written);
+    // A lookalike letter or a tab can make an address read as another site, so that one shows as the browser opens it.
+    const copied = address && !written.toLowerCase().startsWith(`${address.protocol}//${address.host}`) ? address.href : written;
     const item = makeElement("span", { class: "copied" }, line), code = makeElement("code", {}, item);
-    if (/^https?:\/\//i.test(copied)) makeElement("a", { href: copied, target: "_blank", rel: "noopener noreferrer", text: copied }, code);
+    if (address) makeElement("a", { href: copied, target: "_blank", rel: "noopener noreferrer", text: copied }, code);
     else code.append(copied);
     const copy = makeButton("Copy", async () => {
       await navigator.clipboard.writeText(copied);

@@ -71,9 +71,9 @@ A turn that would end on a question goes on instead: `fleet-log.py` prints a `bl
 
 ## Steps stay in the fleet log until somebody settles them
 
-`bin/agentfleet` writes to the fleet log directly, so it needs no bridge. It takes the session's id from `CLAUDE_CODE_SESSION_ID` and the planet from that ship, and the step keeps that planet when the ship moves or leaves. `entries.outcome` says how a step was settled: `done`, `dismissed` or `closed: <reason>`.
+`bin/agentfleet` writes to the fleet log directly, so it needs no bridge. It takes the session's id from `CLAUDE_CODE_SESSION_ID` and the planet from that ship, and the step keeps that planet when the ship moves or leaves. An index allows one open step per title and planet. `entries.outcome` says how a step was settled: `done`, `dismissed` or `closed: <reason>`.
 
-Done queues an order in the server's memory with the step's number, which tells the server to leave the ship's question, reports and last order alone, and to drop the order when the step is put back. Until the ship takes it the outcome is `unchecked`, and the next start of the bridge puts such steps back in the list. The order quotes text a session wrote, sent to the ship that last filed the step.
+Done queues an order in the server's memory with the step's number. The step stays open in the log until the ship takes that order, and `GET /api/fleet` leaves it out meanwhile, so putting it back only drops the order, and a restart of the bridge shows it again. The order leaves the ship's question, reports and last order alone, and quotes the step's text line by line, since a session wrote it. With no ship to ask, Done settles the step at once.
 
 `bridge/fleet_log.py` is the one module that reads and writes the fleet log; the hooks, the server and the `agentfleet` command import it. `bridge/waiting.py` has what the two waiting hooks share. What each hail and report means, and what clears it, is in `docs/bridge.md`.
 

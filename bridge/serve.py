@@ -40,9 +40,9 @@ MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
-CHECK_ORDER = """I did this step, so check it: {title}
+CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 
-After it, I should see: {check}
+{quote}
 
 If it isn't right, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
 
@@ -207,6 +207,11 @@ class AnswerDesk:
         return 200
 
 
+def write_check_order(step):
+    quote = "\n".join(f"> {line}" for line in f"{step['title']}\nAfter it: {step['options']['check']}".splitlines())
+    return CHECK_ORDER.format(quote=quote)
+
+
 class OrderDesk:
     """Your orders until a ship takes them or you take them back, and the ships whose hook asks; in memory, as the answers are."""
 
@@ -229,6 +234,9 @@ class OrderDesk:
     def remove_step_orders(self, step_ids):
         with self.lock:
             self.orders = [order for order in self.orders if order["step_id"] not in step_ids]
+
+    def list_step_ids(self):
+        return {order["step_id"] for order in self.list_orders()}
 
     def list_orders(self):
         with self.lock:
@@ -279,10 +287,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(404, "text/plain", b"not found")
 
     def send_fleet(self):
+        # Read the orders first: a ship that takes one in between has settled its step by the time the log is read.
+        queued = self.server.orders.list_orders()
         db = fleet_log.open_log()
         state = fleet_log.read_fleet(db)
-        orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
+        orders = [fleet_log.describe_order(db, order) for order in queued]
         db.close()
+        state["messages"] = [message for message in state["messages"] if message["id"] not in {order["step_id"] for order in queued}]
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
@@ -390,20 +401,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
 
     def finish_step(self, step_id):
-        """Take a step you did off the list, and have its ship check it when one is there to ask."""
+        """Have a step's ship check it, which settles the step once the ship takes the order; with no ship to ask, settle it now."""
+        desk = self.server.orders
         db = fleet_log.open_log()
         with db:
-            step = fleet_log.settle_step(db, step_id, "done")
-            told = bool(step and step["running"] and self.server.orders.check_listening(step["session_id"]))
-            if told:
-                fleet_log.save_outcome(db, step_id, "unchecked")
+            # Two clicks at once, or a session closing the step, wait for each other here.
+            db.execute("BEGIN IMMEDIATE")
+            step = fleet_log.find_open_step(db, step_id)
+            asked = bool(step and step["running"] and desk.check_listening(step["session_id"]))
+            open_still = step and not (asked and step_id in desk.list_step_ids())
+            if open_still and asked:
+                desk.add_order(step["session_id"], write_check_order(step), step_id)
+            elif open_still:
+                desk.remove_step_orders([step_id])
+                fleet_log.settle_step(db, step_id, "done")
         db.close()
-        if not step:
+        if open_still:
+            self.send_json(200, {"checked_by": step["ship"] if asked else None})
+        else:
             self.send_body(409, "text/plain", b"not open")
-            return
-        if told:
-            self.server.orders.add_order(step["session_id"], CHECK_ORDER.format(title=step["title"], **step["options"]), step_id)
-        self.send_json(200, {"told": told})
 
     def restore_entries(self, db, ids):
         self.server.orders.remove_step_orders(ids)
@@ -457,10 +473,6 @@ def main():
     parser.add_argument("--port", type=int, default=1701)
     port = parser.parse_args().port
     refresh_fleet(new_pull_requests_only=False)
-    db = fleet_log.open_log()
-    with db:
-        fleet_log.restore_unchecked_steps(db)
-    db.close()
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
     server.desk, server.orders, server.start_id = AnswerDesk(), OrderDesk(), secrets.token_hex(8)
     threading.Thread(target=poll_forever, daemon=True).start()

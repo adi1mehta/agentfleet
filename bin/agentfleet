@@ -49,11 +49,12 @@ def file_step(db, session_id, planet, title, options):
     return 0
 
 
-def close_step(db, planet, step_id, reason):
-    step = fleet_log.settle_step(db, step_id, f"closed: {reason}", planet)
+def close_step(db, step_id, reason):
+    step = fleet_log.find_open_step(db, step_id)
     if not step:
-        print(f"Step {step_id} isn't open at {planet}. `agentfleet steps` lists the open ones.")
+        print(f"Step {step_id} isn't open. `agentfleet steps` lists the open ones.")
         return 1
+    fleet_log.settle_step(db, step_id, f"closed: {reason}")
     print(f"Closed step {step_id}, \"{step['title']}\". Tell the user in your reply that you closed it, and why.")
     return 0
 
@@ -71,6 +72,8 @@ def main():
         parser.error("closing a step takes its number and a reason")
     if arguments.command == "step" and not closing and not (len(words) == 1 and words[0] and how and check):
         parser.error("a step takes one title, --how and --check")
+    if len(words[0] if words else "") > 200:
+        parser.error("a title has at most 200 characters")
 
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     db = fleet_log.open_log()
@@ -83,7 +86,7 @@ def main():
             print_steps(planet, fleet_log.list_open_steps(db, planet))
             return 0
         if closing:
-            return close_step(db, planet, int(words[1]), words[2])
+            return close_step(db, int(words[1]), words[2])
         return file_step(db, session_id, planet, words[0], {"how": how, "check": check})
 
 
