@@ -1,0 +1,113 @@
+const TEXT_TAGS = [
+  "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "strong", "em", "del", "code", "pre", "blockquote", "a",
+  "table", "thead", "tbody", "tr", "th", "td",
+];
+const CLICK_PAUSE_MS = 700;
+const drawn = {};
+const clickPauses = {};
+
+const findElement = id => document.getElementById(id);
+
+function makeElement(tag, { text, style = {}, ...attrs } = {}, parent) {
+  const element = document.createElement(tag);
+  if (text !== undefined) element.textContent = text;
+  for (const [name, value] of Object.entries(style)) element.style.setProperty(name, value);
+  for (const [name, value] of Object.entries(attrs)) if (value !== undefined && value !== false) element.setAttribute(name, value);
+  parent?.appendChild(element);
+  return element;
+}
+
+function makeButton(text, onClick, attrs, parent) {
+  const button = makeElement("button", { type: "button", text, ...attrs }, parent);
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+/** Draws a part of the page again only when its content changed, keeping the focus and scroll position. */
+function redrawElement(id, content, draw) {
+  const shown = JSON.stringify(content);
+  if (drawn[id] === shown) return;
+  drawn[id] = shown;
+  const container = findElement(id), { scrollTop, scrollLeft } = container;
+  const focused = container.contains(document.activeElement) ? document.activeElement : null;
+  const field = focused?.dataset.field, caret = focused?.selectionStart;
+  container.replaceChildren();
+  draw(container);
+  Object.assign(container, { scrollTop, scrollLeft });
+  const target = field ? container.querySelector(`[data-field="${CSS.escape(field)}"]`) : null;
+  (target || focused && container)?.focus({ preventScroll: true });
+  if (typeof caret === "number") target?.setSelectionRange?.(caret, caret);
+}
+
+/** Lets no click through for a moment after other buttons take a place, so a click meant for the last ones can't allow a command. */
+function pauseClicks(id, buttons) {
+  const shown = JSON.stringify(buttons), container = findElement(id);
+  if (clickPauses[id]?.shown === shown) return;
+  clearTimeout(clickPauses[id]?.timer);
+  container.toggleAttribute("data-paused", true);
+  clickPauses[id] = { shown, timer: setTimeout(() => container.removeAttribute("data-paused"), CLICK_PAUSE_MS) };
+}
+
+function describeAge(seconds) {
+  const minutes = Math.floor((Date.now() / 1000 - seconds) / 60);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes} min`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
+}
+
+function describePastAge(seconds) {
+  const age = describeAge(seconds);
+  return age === "now" ? "just now" : `${age} ago`;
+}
+
+/** An age that stays current by itself, so time passing doesn't draw the part around it again. */
+function makeAge(seconds, parent, attrs) {
+  return makeElement("time", { "data-at": seconds, ...attrs }, parent);
+}
+
+function updateAges() {
+  for (const element of document.querySelectorAll("time[data-at]")) {
+    const age = ("past" in element.dataset ? describePastAge : describeAge)(element.dataset.at);
+    if (element.textContent !== age) element.textContent = age;
+  }
+}
+
+// With no tokenizer for HTML, marked shows it as text.
+marked.use({ breaks: true, tokenizer: { html() {}, tag() {} }, renderer: { checkbox: ({ checked }) => checked ? "☑ " : "☐ " } });
+
+function formatText(text) {
+  let html;
+  try {
+    html = marked.parse(text);
+  } catch {
+    return document.createTextNode(text);
+  }
+  const fragment = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: TEXT_TAGS, ALLOWED_ATTR: ["href", "start"], ADD_URI_SAFE_ATTR: ["start"], ALLOWED_URI_REGEXP: /^https?:\/\//i,
+    RETURN_DOM_FRAGMENT: true,
+  });
+  for (const link of fragment.querySelectorAll("a[href]")) {
+    Object.assign(link, { target: "_blank", rel: "noopener noreferrer", title: link.href });
+  }
+  return fragment;
+}
+
+async function callBridge(path, body) {
+  const headers = { "X-Bridge-Key": localStorage.getItem("bridgeKey") || "", "Content-Type": "application/json" };
+  try {
+    const response = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
+    findElement("trouble").textContent = "";
+    return response;
+  } catch (error) {
+    findElement("trouble").textContent = "The bridge isn't answering. Start it again with python3 bridge/serve.py.";
+    throw error;
+  }
+}
+
+async function pairBrowser() {
+  const code = new URLSearchParams(location.hash.slice(1)).get("pair");
+  if (!code) return;
+  history.replaceState(null, "", location.pathname);
+  const response = await callBridge("/api/pair", { code });
+  if (response.ok) localStorage.setItem("bridgeKey", (await response.json()).key);
+}

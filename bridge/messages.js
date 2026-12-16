@@ -1,0 +1,212 @@
+const drafts = {};
+const sentAnswers = new Map();
+const notices = {};
+
+async function sendAnswer(hail, answer) {
+  const { key } = hail.request;
+  sentAnswers.set(hail.id, key);
+  drawBridge();
+  const response = await callBridge(`/api/answers/${key}`, answer).catch(() => null);
+  if (!response?.ok) {
+    sentAnswers.delete(hail.id);
+    notices[hail.id] = !response ? "Your answer didn't reach the bridge. Send it again."
+      : response.status === 409 ? "This was already answered, or the ship stopped waiting for it."
+      : "The bridge refused that answer.";
+    drawBridge();
+  }
+  refreshBridge();
+}
+
+/** One message as a block. Only a message that still waits on you gets buttons that change it. */
+function drawMessage(message, parent) {
+  const waiting = checkWaiting(message);
+  const card = makeElement("article", { class: "message", style: { "--kind": `var(--${findKind(message)})` } }, parent);
+  const actions = makeElement("div", { class: "actions" });
+  if (message.kind === "pr") drawPullRequest(card, actions, message);
+  else if (message.kind === "report") drawReports(card, actions, message, waiting);
+  else drawHail(card, actions, message, waiting);
+  if (waiting && message.kind !== "report") {
+    const title = message.kind === "pr" ? "Take it off the bridge. The pull request stays open." : "Take it off the bridge. It stays open in the terminal.";
+    makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title, "data-field": `dismiss ${message.id}` }, actions);
+  }
+  if (!waiting) drawOutcome(card, actions, message);
+  if (!view.talking && findShip(message.session_id)) {
+    makeButton("Open the conversation", () => openConversation(message.session_id), { "data-field": "talk" }, actions);
+  }
+  if (actions.childElementCount) card.appendChild(actions);
+}
+
+function drawOutcome(card, actions, message) {
+  if (!message.resolved_at) {
+    const left = !findShip(message.session_id);
+    makeElement("p", { class: "hint", text: left ? "This ship left, so its messages left the list." : "Answered or closed somewhere else, so it left the list." }, card);
+    return;
+  }
+  makeAge(message.resolved_at, makeElement("p", { class: "hint", text: "Cleared " }, card), { "data-past": "" });
+  if (message.kind === "report" && message.running) makeButton("Put it back", () => restoreMessages([message.id]), { class: "primary" }, actions);
+}
+
+function drawPullRequest(card, actions, pullRequest) {
+  makeElement("h2", { text: pullRequest.title }, card);
+  if (checkWaiting(pullRequest) && findShip(pullRequest.session_id).state === "underway") {
+    makeElement("p", { class: "hint", text: "Its ship is still working on something else." }, card);
+  }
+  if (pullRequest.url.startsWith("https://github.com/")) {
+    makeElement("a", { class: "primary", href: pullRequest.url, target: "_blank", rel: "noopener", text: "Open on GitHub" }, actions);
+  }
+}
+
+// Reports
+
+function drawReports(card, actions, report, waiting) {
+  if (report.resolved_at) {
+    makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
+    return;
+  }
+  const open = listShipMessages(report.session_id).filter(message => message.kind === "report");
+  const settled = [...openedReports.values()].filter(({ id, session_id }) => session_id === report.session_id && !open.some(message => message.id === id));
+  const reports = [...open, ...settled].sort((a, b) => b.id - a.id);
+  const listed = view.session ? reports.filter(({ id }) => shownReports.has(id)) : reports;
+  if (reports.length === 1) makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
+  else {
+    makeElement("h2", { text: view.session ? `${listed.length} of ${reports.length} reports open` : `${reports.length} reports from ${findShip(report.session_id)?.name || "a ship that left"}` }, card);
+    if (view.session) makeElement("p", { class: "hint", text: "Pick another in the list and it opens here too." }, card);
+    const list = makeElement("div", { class: "reports" }, card);
+    for (const item of listed) drawReport(item, list);
+  }
+  if (open.length) {
+    const label = open.length === 1 ? "Mark read" : `Mark all ${open.length} read`;
+    makeButton(label, () => markReportsRead(open), { class: "primary", "data-field": "mark-read" }, actions);
+  }
+  if (reports.length > 1 && waiting) {
+    const all = reports.every(({ id }) => shownReports.has(id));
+    makeButton(all ? "Close all" : "Open all", () => {
+      for (const item of reports) showReport(item, !all);
+      drawBridge();
+    }, { "data-field": "open-all" }, actions);
+  }
+}
+
+function drawReport(report, parent) {
+  const shown = shownReports.has(report.id);
+  const block = makeElement("article", { "data-open": shown && "", "data-report": report.id }, parent);
+  const toggle = makeButton(undefined, () => { showReport(report, !shown); drawBridge(); }, {
+    "aria-expanded": String(shown), "aria-label": report.title, "data-field": `report ${report.id}`,
+  }, block);
+  makeElement("span", { class: "sign", text: shown ? "-" : "+" }, toggle);
+  const text = makeElement("span", { class: "report-title" }, toggle);
+  if (!shown) {
+    makeElement("b", { text: report.title }, text);
+    text.append(` ${report.preview}`);
+  }
+  makeAge(report.created_at, toggle, { "data-past": "" });
+  if (shown) makeElement("div", { class: "said" }, block).appendChild(formatText(report.text));
+}
+
+// Hails
+
+function drawHail(card, actions, hail, waiting) {
+  if (waiting && hail.request && sentAnswers.get(hail.id) === hail.request.key) {
+    makeElement("h2", { text: hail.title }, card);
+    makeElement("p", { class: "hint", text: "Sent. Waiting for the ship to take your answer." }, card);
+    return;
+  }
+  if (waiting && hail.request && hail.kind === "picker") drawPicker(card, actions, hail);
+  else if (waiting && hail.request) drawPermission(card, actions, hail);
+  else drawUnanswerableHail(card, hail, waiting);
+  if (notices[hail.id]) makeElement("p", { class: "hint", text: notices[hail.id] }, card);
+}
+
+function drawUnanswerableHail(card, hail, waiting) {
+  if (hail.kind === "picker" && hail.options) {
+    for (const item of hail.options) {
+      const block = drawQuestion(item, card), list = makeElement("ul", {}, block);
+      for (const label of item.options) makeElement("li", { text: label }, list);
+    }
+  } else {
+    makeElement("h2", { text: hail.title }, card);
+    if (hail.text.trim() !== hail.title) makeElement("div", { class: "said" }, card).appendChild(formatText(hail.text));
+  }
+  if (!waiting) return;
+  makeElement("p", {
+    class: "hint",
+    text: hail.kind === "question" ? "This ship ended its turn on a question. Answer it in the terminal." : "Answer it in the terminal: the ship isn't waiting on the bridge for this one.",
+  }, card);
+}
+
+/** Spells out characters that are invisible, look like a space or reorder the text around them: a command could read as another one. */
+function revealHiddenCharacters(text) {
+  return text.replace(/(?![\n\t ])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}⠀]/gu, character => `\\u{${character.codePointAt(0).toString(16)}}`);
+}
+
+function drawPermission(card, actions, hail) {
+  const { tool_name: tool, tool_input: input } = hail.request;
+  makeElement("h2", { text: `Allow ${tool}?` }, card);
+  if (input.description) makeElement("p", { text: String(input.description) }, card);
+  const { command, description, ...settings } = input;
+  const detail = tool === "Bash" && typeof command === "string"
+    ? command + (Object.keys(settings).length ? `\n${JSON.stringify(settings, null, 2)}` : "")
+    : JSON.stringify(input, null, 2);
+  makeElement("pre", { class: "request", text: revealHiddenCharacters(detail) }, card);
+  makeButton("Allow", () => sendAnswer(hail, { behavior: "allow" }), { class: "primary", "data-field": `allow ${hail.id}` }, actions);
+  makeButton("Deny", () => sendAnswer(hail, { behavior: "deny" }), { "data-field": `deny ${hail.id}` }, actions);
+}
+
+function composeAnswers(hail) {
+  const answers = {};
+  for (const item of hail.request.tool_input.questions || []) {
+    const { chosen, typed } = drafts[hail.request.key][item.question];
+    const own = typed.trim();
+    const answer = item.multiSelect ? [...chosen, own].filter(Boolean).join(", ") : own || chosen[0];
+    if (!answer) return null;
+    answers[item.question] = answer;
+  }
+  return answers;
+}
+
+function drawQuestion(item, parent) {
+  const block = makeElement("section", { class: "question" }, parent);
+  if (item.header) makeElement("h3", { text: item.header }, block);
+  makeElement("p", { text: item.question + (item.multiSelect ? " (pick any)" : "") }, block);
+  return block;
+}
+
+function drawPicker(card, actions, hail) {
+  const draft = drafts[hail.request.key] ||= {};
+  const sendAnswers = () => { if (composeAnswers(hail)) sendAnswer(hail, { answers: composeAnswers(hail) }); };
+  const send = makeButton("Send", sendAnswers, { class: "primary", "data-field": `send ${hail.id}` }, actions);
+  for (const item of hail.request.tool_input.questions || []) {
+    const state = draft[item.question] ||= { chosen: [], typed: "" };
+    const block = drawQuestion(item, card), choices = makeElement("div", { class: "options" }, block);
+    const options = (item.options || []).map(option => {
+      const button = makeButton(undefined, () => {
+        const chosen = state.chosen.includes(option.label);
+        if (item.multiSelect) state.chosen = chosen ? state.chosen.filter(label => label !== option.label) : [...state.chosen, option.label];
+        else state.chosen = chosen ? [] : [option.label];
+        updatePicker();
+      }, { class: "option", "data-field": `${hail.id} ${item.question} ${option.label}` }, choices);
+      makeElement("b", { text: option.label }, button);
+      if (option.description) makeElement("small", { text: option.description }, button);
+      return [option.label, button];
+    });
+    const typed = makeElement("textarea", {
+      class: "typed", rows: 1, "aria-label": `Your own answer: ${item.question}`, "data-field": `${hail.id} ${item.question}`,
+      placeholder: item.multiSelect ? "Add your own answer, or a question" : "Or type your own answer, or a question",
+    }, block);
+    typed.value = state.typed;
+    const updatePicker = () => {
+      state.typed = typed.value;
+      for (const [label, button] of options) button.setAttribute("aria-pressed", state.chosen.includes(label) && (item.multiSelect || !state.typed.trim()));
+      send.disabled = !composeAnswers(hail);
+    };
+    typed.addEventListener("input", updatePicker);
+    typed.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        sendAnswers();
+      }
+    });
+    state.update = updatePicker;
+  }
+  Object.values(draft).forEach(state => state.update());
+}

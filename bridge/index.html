@@ -4,109 +4,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bridge</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M3 20L14 13L31 17L38 20L31 23L14 27Z M12 14L7 8M12 26L7 32' fill='none' stroke='%236ea8ff' stroke-width='3'/%3E%3C/svg%3E">
-<style>
-:root {
-  color-scheme: dark;
-  --bg: #070b17; --panel: #0e1424; --line: #1d2740; --text: #e6ebf5; --muted: #98a3b9; --button: #17203a;
-  --hailing: #ff6b82; --docking: #b69cf0; --reporting: #3fd0b5; --underway: #6ea8ff; --standing_by: #8b95ab;
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-button { font: inherit; color: inherit; cursor: pointer; }
-button:disabled { opacity: .5; cursor: default; }
-:focus-visible { outline: 2px solid var(--underway); outline-offset: 1px; }
-a[href] { color: var(--underway); }
-header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
-header h1 { margin: 0; font-size: 17px; }
-header h1 span, #summary { color: var(--muted); font-weight: 400; }
-#trouble { margin-left: auto; color: var(--hailing); font-size: 13px; }
-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); }
-
-/* Fleet list */
-#fleet { overflow-y: auto; border-right: 1px solid var(--line); padding: 6px 10px 20px; }
-#fleet h2 { margin: 16px 10px 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
-.row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 0 10px; align-items: center; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
-.row:hover { background: var(--panel); }
-.row[aria-current="true"] { background: var(--button); }
-.row-name { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
-.row b, .row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row b { font-weight: 600; }
-.row span, .row time, .row small { color: var(--muted); font-size: 13px; }
-.row small { grid-column: 2 / -1; }
-.ship-mark { width: 22px; height: 11px; fill: none; stroke: var(--state); stroke-width: 2.4; }
-
-/* Channel */
-#channel { display: flex; flex-direction: column; min-height: 0; }
-#channel h2 { margin: 0; padding: 12px 28px; font-size: 16px; border-bottom: 1px solid var(--line); }
-#channel h2 span { color: var(--muted); font-weight: 400; }
-#scroll { flex: 1; overflow-y: auto; overflow-anchor: none; padding: 20px 28px 32px; }
-#scroll > * { max-width: 780px; }
-.notice { margin: 24px 28px; max-width: 560px; color: var(--muted); }
-.prompt, .answer { margin: 18px 0; padding: 10px 14px; border-radius: 10px; background: var(--button); white-space: pre-wrap; overflow-wrap: anywhere; }
-.answer b { display: block; margin-bottom: 2px; font-weight: 400; color: var(--muted); font-size: 13px; }
-.note, .steps, .event { margin: 6px 0; color: var(--muted); font-size: 13px; }
-.reply { margin: 18px 0; }
-.said { overflow-wrap: anywhere; }
-.said > :first-child { margin-top: 0; } .said > :last-child { margin-bottom: 0; }
-.said h1, .said h2, .said h3, .said h4 { margin: 20px 0 8px; padding: 0; border: 0; font-size: 16px; }
-.said p, .said ul, .said ol { margin: 10px 0; } .note.said p { margin: 4px 0; }
-.said ul, .said ol { padding-left: 24px; } .said li { margin: 4px 0; }
-.said code, .request { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
-.said code { padding: 1px 5px; border-radius: 4px; background: var(--panel); } .note.said code { font-size: 12px; }
-.said pre { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-x: auto; }
-.said pre code { padding: 0; background: none; }
-.said table { display: block; overflow-x: auto; border-collapse: collapse; }
-.said th, .said td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-.said blockquote { margin: 10px 0; padding-left: 14px; border-left: 2px solid var(--line); color: var(--muted); }
-
-/* What waits on you, after the last message */
-.waiting { margin: 18px 0 0; padding: 14px 16px; border: 1px solid var(--state); border-radius: 10px; background: var(--panel); }
-.waiting p { margin: 0 0 8px; overflow-wrap: anywhere; } .waiting p:last-child { margin: 0; }
-.question { font-weight: 600; } .question:not(:first-child) { margin-top: 18px; }
-.hint { color: var(--muted); font-size: 13px; }
-.option { display: block; width: 100%; margin: 6px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--button); text-align: left; }
-.option:hover:not(:disabled) { border-color: var(--muted); }
-.option[aria-pressed="true"] { border-color: var(--underway); box-shadow: inset 0 0 0 1px var(--underway); }
-.option small { display: block; color: var(--muted); font-size: 13px; }
-.typed { display: block; width: 100%; min-height: 40px; max-height: 200px; margin: 6px 0 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; resize: none; field-sizing: content; }
-.typed::placeholder { color: var(--muted); opacity: 1; }
-.request { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
-.actions button, .actions a[href] { padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; text-decoration: none; }
-.actions .primary { border-color: transparent; background: var(--underway); color: #06101f; font-weight: 600; }
-.actions .quiet { border-color: transparent; color: var(--muted); }
-.actions .quiet:hover { color: var(--text); }
-.actions .quiet:first-child { padding-left: 0; }
-
-@media (max-width: 800px) {
-  main { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 38vh) minmax(0, 1fr); }
-  #fleet { border-right: 0; border-bottom: 1px solid var(--line); }
-  #channel h2, #scroll { padding-left: 16px; padding-right: 16px; }
-  header { flex-wrap: wrap; gap: 2px 12px; }
-}
-</style>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Cpath d='M5 1h6v2h2v2h2v6h-2v2h-2v2H5v-2H3v-2H1V5h2V3h2z' fill='%233b8fd0'/%3E%3Cpath d='M5 3h4v2h2v2H7v2H3V5h2z' fill='%23a8e06a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/bridge.css">
 </head>
 <body>
 <header>
-  <h1>Bridge <span>agentfleet</span></h1>
-  <div id="summary"></div>
-  <div id="trouble" role="status"></div>
+  <h1>Bridge</h1>
+  <p id="trouble" role="status"></p>
+  <p id="summary"></p>
 </header>
 <main>
-  <nav id="fleet" aria-label="Fleet"></nav>
-  <section id="channel" aria-label="Channel">
-    <h2 id="ship-name" hidden></h2>
-    <p class="notice" id="notice" hidden></p>
+  <section id="inbox" aria-label="Messages">
+    <div id="controls">
+      <div id="tabs"></div>
+      <input id="search" type="search" autocomplete="off">
+    </div>
+    <div id="rows" tabindex="-1"></div>
+    <div id="undo-bar" role="status" hidden></div>
+  </section>
+  <section id="map" aria-label="Map">
+    <div id="scene" tabindex="-1"></div>
+    <nav id="trail" aria-label="Zoom"></nav>
+  </section>
+  <section id="reader" aria-label="Message">
+    <div id="reader-heading"></div>
+    <div id="card" tabindex="-1"></div>
     <div id="scroll" tabindex="0" aria-label="Conversation" hidden>
-      <div id="messages"></div>
+      <div id="conversation"></div>
       <div id="waiting"></div>
     </div>
   </section>
 </main>
 <script src="/vendor/marked.umd.js"></script>
 <script src="/vendor/purify.min.js"></script>
+<script src="/page.js"></script>
+<script src="/map.js"></script>
+<script src="/messages.js"></script>
+<script src="/conversation.js"></script>
 <script src="/bridge.js"></script>
 </body>
 </html>

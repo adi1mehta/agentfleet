@@ -4,4 +4,4 @@
 - **No names in the repo.** The directives use neutral examples; a real repo, teammate, customer or PR number goes in the captain's log (`~/.agentfleet/captains-log.md`).
 - **Try `setup` on a scratch home,** never your own: `HOME=<scratch dir> ./setup --host claude`.
 - **Docs:** `docs/architecture.md` (how the pieces fit) and `docs/bridge.md` (what the bridge shows and what clears it) describe what the code does now; the PR that changes the behavior updates them. A feature's spec is a flow map artifact, not a file here: mark its paths built as they land.
-- **Tests:** `uvx pytest tests -q` runs the flow tests; each one drives a hook or the bridge the way Claude Code or your browser does.
+- **Tests:** `uvx --with playwright pytest tests -q` runs the flow tests; each one drives a hook, the bridge or its page the way Claude Code or you do. Without `playwright`, the page tests are skipped.

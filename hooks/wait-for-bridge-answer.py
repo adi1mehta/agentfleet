@@ -97,7 +97,7 @@ def wait_for_answer(event):
             if answer:
                 print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": build_decision(event, answer)}}), flush=True)
                 with db:
-                    fleet_log.resolve_entry(db, entry_id)
+                    fleet_log.clear_messages(db, [entry_id])
                 return
     finally:
         db.close()
