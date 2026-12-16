@@ -1,408 +1,349 @@
 const REFRESH_MS = 2000;
-const STATES = {
-  hailing: { group: "Hailing you", summary: count => `${count} hailing` },
-  docking: { group: "Asking to dock", summary: count => `${count} to dock` },
-  reporting: { group: "Report in", summary: count => `${count} ${count === 1 ? "report" : "reports"} in` },
-  underway: { group: "Under way", summary: count => `${count} under way` },
-  standing_by: { group: "Standing by" },
+const KINDS = {
+  hail: { group: "Hailing you", tab: "Hails", describe: count => `${count} ${count === 1 ? "hail" : "hails"}` },
+  dock: { group: "Asking to dock", tab: "To dock", describe: count => `${count} to dock` },
+  report: { group: "Reports in", tab: "Reports", describe: count => `${count} ${count === 1 ? "report" : "reports"}` },
 };
-const TEXT_TAGS = [
-  "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "strong", "em", "del", "code", "pre", "blockquote", "a",
-  "table", "thead", "tbody", "tr", "th", "td",
-];
-const drafts = {};
-const sentKeys = new Set();
-const notices = {};
-const seenReports = {};
-let paired = false;
-let ships = [];
-let openSession = null;
-let channel = null;
-let loadingFrom = null;
-let fleetShown = "";
-let waitingShown = "";
+const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
+const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null };
+const openedReports = new Map();
+const shownReports = new Set();
+let fleet = { paired: false, planets: [], ships: [], messages: [] };
+let clearedMessages = [];
+let lastClear = null;
+let refreshCount = 0;
 
-const findElement = id => document.getElementById(id);
+// What the page holds
 
-function makeElement(tag, attrs = {}, parent) {
-  const element = document.createElement(tag);
-  for (const [name, value] of Object.entries(attrs)) {
-    if (name === "text") element.textContent = value; else element.setAttribute(name, value);
+const findKind = message => message.kind === "pr" ? "dock" : message.kind === "report" ? "report" : "hail";
+const findShip = session => fleet.ships.find(ship => ship.session_id === session);
+const listShipMessages = session => fleet.messages.filter(message => message.session_id === session);
+const checkWaiting = message => !message.resolved_at && fleet.messages.some(({ id }) => id === message.id);
+
+function countKinds(messages) {
+  return Object.keys(KINDS).map(kind => [kind, messages.filter(message => findKind(message) === kind).length]).filter(([, count]) => count);
+}
+
+const describeCounts = counts => counts.map(([kind, count]) => KINDS[kind].describe(count)).join(", ");
+
+function checkInZoom(message) {
+  const repo = message.repo || findShip(message.session_id)?.repo;
+  return (!view.planet || repo === view.planet) && (!view.session || message.session_id === view.session);
+}
+
+function checkWords(message) {
+  const ship = findShip(message.session_id);
+  const text = [message.title, message.text, message.url, message.ship || ship?.name, message.repo || ship?.repo].join(" ").toLowerCase();
+  return view.words.toLowerCase().split(/\s+/).every(word => text.includes(word));
+}
+
+/** The rows of the list, where a ship's reports share one row until you zoom to it. */
+function listRows() {
+  const messages = (view.tab === "done" ? clearedMessages : fleet.messages).filter(message => checkInZoom(message) && checkWords(message));
+  if (view.tab === "done") return messages.map(message => ({ message, earlier: 0 }));
+  const rows = [];
+  for (const message of messages.filter(message => view.tab === "all" || findKind(message) === view.tab)) {
+    const shared = !view.session && message.kind === "report" && rows.find(row => row.message.kind === "report" && row.message.session_id === message.session_id);
+    if (shared) shared.earlier += 1;
+    else rows.push({ message, earlier: 0 });
   }
-  if (parent) parent.appendChild(element);
-  return element;
+  return rows;
 }
 
-function makeButton(text, onClick, className, parent) {
-  const button = makeElement("button", { type: "button", text, class: className }, parent);
-  button.addEventListener("click", onClick);
-  return button;
-}
+// What you do
 
-function describeAge(seconds) {
-  if (!seconds) return "";
-  const age = Date.now() / 1000 - seconds;
-  if (age < 60) return "now";
-  if (age < 3600) return `${Math.floor(age / 60)}m`;
-  if (age < 86400) return `${Math.floor(age / 3600)}h`;
-  return `${Math.floor(age / 86400)}d`;
-}
-
-// With no tokenizer for HTML, marked shows it as text.
-marked.use({ breaks: true, tokenizer: { html() {}, tag() {} }, renderer: { checkbox: ({ checked }) => checked ? "\u2611 " : "\u2610 " } });
-
-function formatText(text) {
-  let html;
-  try {
-    html = marked.parse(text);
-  } catch {
-    return document.createTextNode(text);
-  }
-  const fragment = DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: TEXT_TAGS, ALLOWED_ATTR: ["href", "start"], ADD_URI_SAFE_ATTR: ["start"], ALLOWED_URI_REGEXP: /^https?:\/\//i,
-    RETURN_DOM_FRAGMENT: true,
-  });
-  for (const link of fragment.querySelectorAll("a[href]")) {
-    Object.assign(link, { target: "_blank", rel: "noopener noreferrer", title: link.href });
-  }
-  return fragment;
-}
-
-// Requests
-
-async function callBridge(path, body) {
-  const headers = { "X-Bridge-Key": localStorage.getItem("bridgeKey") || "", "Content-Type": "application/json" };
-  try {
-    const response = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
-    findElement("trouble").textContent = "";
-    return response;
-  } catch (error) {
-    findElement("trouble").textContent = "The bridge isn't answering. Start it again with python3 bridge/serve.py.";
-    throw error;
-  }
-}
-
-async function pairBrowser() {
-  const code = new URLSearchParams(location.hash.slice(1)).get("pair");
-  if (!code) return;
-  history.replaceState(null, "", location.pathname);
-  const response = await callBridge("/api/pair", { code });
-  if (response.ok) localStorage.setItem("bridgeKey", (await response.json()).key);
-}
-
-async function sendAnswer(hail, answer) {
-  const { key } = hail.request;
-  sentKeys.add(key);
-  drawWaitingCards();
-  const response = await callBridge(`/api/answers/${key}`, answer).catch(() => null);
-  if (!response?.ok) {
-    sentKeys.delete(key);
-    notices[hail.id] = !response ? "Your answer didn't reach the bridge. Send it again."
-      : response.status === 409 ? "This was already answered, or the ship stopped waiting for it."
-      : "The bridge refused that answer.";
-    drawWaitingCards();
-  }
-  refreshBridge();
-}
-
-async function dismissEntry(id) {
-  await callBridge(`/api/entries/${id}/resolve`, {});
-  refreshBridge();
-}
-
-// Fleet list
-
-function drawShipMark(parent) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  const hull = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  svg.setAttribute("viewBox", "0 0 40 20");
-  svg.setAttribute("class", "ship-mark");
-  svg.setAttribute("aria-hidden", "true");
-  hull.setAttribute("d", "M3 10L14 5L31 7L38 10L31 13L14 15Z M12 6L8 2M12 14L8 18");
-  svg.appendChild(hull);
-  parent.appendChild(svg);
-}
-
-function drawFleet() {
-  const rows = ships.map(ship => [ship.session_id, ship.name, ship.repo, ship.state, describeAge(ship.since), ship.line]);
-  const shown = JSON.stringify([rows, openSession]);
-  if (shown === fleetShown) return;
-  fleetShown = shown;
-  const focused = document.activeElement?.dataset?.session;
-  const list = findElement("fleet");
-  list.replaceChildren();
-  if (!ships.length) makeElement("p", { class: "hint", text: "No ships yet. Start a Claude Code session and it shows here." }, list);
-  for (const [state, { group }] of Object.entries(STATES)) {
-    const members = ships.filter(ship => ship.state === state);
-    if (members.length) makeElement("h2", { text: group }, list);
-    for (const ship of members) {
-      const row = makeElement("button", {
-        type: "button", class: "row", style: `--state: var(--${state})`, "data-session": ship.session_id, "aria-current": ship.session_id === openSession,
-      }, list);
-      drawShipMark(row);
-      const heading = makeElement("div", { class: "row-name", title: `${ship.name} at ${ship.repo}` }, row);
-      makeElement("b", { text: ship.name }, heading);
-      makeElement("span", { text: `at ${ship.repo}` }, heading);
-      makeElement("time", { text: describeAge(ship.since) }, row);
-      if (ship.line) makeElement("small", { text: ship.line, title: ship.line }, row);
-      row.addEventListener("click", () => openShip(ship.session_id));
-      if (focused === ship.session_id) row.focus();
-    }
-  }
-}
-
-function drawSummary() {
-  const counts = Object.entries(STATES).map(([state, { summary }]) => [summary, ships.filter(ship => ship.state === state).length]);
-  findElement("summary").textContent = counts.filter(([summary, count]) => summary && count).map(([summary, count]) => summary(count)).join(" · ");
-  const hailing = ships.filter(ship => ship.state === "hailing").length;
-  document.title = hailing ? `(${hailing}) Bridge` : "Bridge";
-}
-
-const findOpenShip = () => ships.find(ship => ship.session_id === openSession);
-
-function openShip(session) {
-  if (session === openSession) return;
-  const left = findOpenShip();
-  if (left?.report?.unread && seenReports[left.session_id] === left.report.id) {
-    callBridge(`/api/ships/${left.session_id}/read?through=${left.report.id}`, {}).then(refreshBridge);
-  }
-  openSession = session;
-  channel = loadingFrom = null;
-  waitingShown = "";
-  findElement("messages").replaceChildren();
-  findElement("waiting").replaceChildren();
-  drawFleet();
-  drawChannelHeading();
-  refreshChannel();
-}
-
-// Channel
-
-function drawChannelHeading() {
-  const ship = findOpenShip();
-  const heading = findElement("ship-name");
-  heading.hidden = !ship;
-  if (ship) {
-    heading.textContent = ship.name;
-    makeElement("span", { text: ` at ${ship.repo} · ${STATES[ship.state].group}` }, heading);
-  }
-  const notice = findElement("notice");
-  notice.textContent = !paired
-    ? "To read a ship's conversation and answer it here, open the link the bridge printed when you started it. Each link works once."
-    : openSession ? "This ship left. Pick another one to open its channel." : "Pick a ship to open its channel.";
-  notice.hidden = paired && Boolean(ship);
-  findElement("scroll").hidden = !paired || !ship;
-}
-
-function drawMessage(message) {
-  const element = makeElement("div", { class: message.kind, "data-offset": message.offset });
-  if (message.at) element.title = new Date(message.at).toLocaleString();
-  if (message.kind === "reply" || message.kind === "note") {
-    element.classList.add("said");
-    element.appendChild(formatText(message.text));
-  } else if (message.kind === "steps") {
-    element.textContent = `${message.count} ${message.count === 1 ? "step" : "steps"}`;
-  } else if (message.kind === "answer") {
-    makeElement("b", { text: message.question }, element);
-    element.append(message.text);
-  } else {
-    element.textContent = message.text;
-  }
-  return element;
-}
-
-const checkAtEnd = scroll => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 60;
-
-function scrollToLatest(scroll) {
-  scroll.scrollTop = scroll.scrollHeight;
-  const latest = findElement("messages").lastElementChild;
-  // A finished reply taller than the pane opens at its first line.
-  if (latest?.matches(".reply") && latest.offsetTop - scroll.offsetTop < scroll.scrollTop) scroll.scrollTop = latest.offsetTop - scroll.offsetTop - 16;
-}
-
-function checkReplyInView(scroll) {
-  const latest = [...document.querySelectorAll("#messages .reply")].at(-1);
-  return latest && latest.offsetTop - scroll.offsetTop + 24 < scroll.scrollTop + scroll.clientHeight;
-}
-
-async function refreshChannel() {
-  const session = openSession;
-  if (!paired || !findOpenShip()) return;
-  const known = channel;
-  const response = await callBridge(`/api/ships/${session}/messages${known ? `?after=${known.resume}` : ""}`);
-  if (!response.ok || session !== openSession || known !== channel) return;
-  const page = await response.json();
-  if (session !== openSession || known !== channel) return;
-  const list = findElement("messages"), scroll = findElement("scroll");
-  const atEnd = checkAtEnd(scroll);
-  const continues = known && page.start === known.resume;
-  const replaced = continues ? known.messages.filter(message => message.offset >= page.start) : [];
-  const changed = !continues || JSON.stringify(replaced) !== JSON.stringify(page.messages);
-  if (changed) {
-    for (const element of [...list.children]) {
-      if (!continues || Number(element.dataset.offset) >= page.start) element.remove();
-    }
-    list.append(...page.messages.map(drawMessage));
-  }
-  channel = {
-    start: continues ? known.start : page.start, resume: page.resume,
-    messages: [...(continues ? known.messages.filter(message => message.offset < page.start) : []), ...page.messages],
-  };
-  drawWaitingCards();
-  if (!continues || (atEnd && changed)) scrollToLatest(scroll);
-  else if (atEnd) scroll.scrollTop = scroll.scrollHeight;
-  const report = findOpenShip()?.report;
-  if (report && document.visibilityState === "visible" && checkReplyInView(scroll)) seenReports[session] = report.id;
-  if (!continues) loadEarlierMessages();
-}
-
-async function loadEarlierMessages() {
-  const scroll = findElement("scroll");
-  const session = openSession, before = channel?.start;
-  if (!before || loadingFrom === before || scroll.scrollTop > 300) return;
-  loadingFrom = before;
-  const response = await callBridge(`/api/ships/${session}/messages?before=${before}`).catch(() => null);
-  const page = response?.ok && await response.json();
-  loadingFrom = null;
-  if (!page || session !== openSession || channel?.start !== before) return;
-  const height = scroll.scrollHeight;
-  findElement("messages").prepend(...page.messages.map(drawMessage));
-  scroll.scrollTop += scroll.scrollHeight - height;
-  channel = { ...channel, start: page.start, messages: [...page.messages, ...channel.messages] };
-  loadEarlierMessages();
-}
-
-// What waits on you
-
-function drawWaitingCards() {
-  const ship = findOpenShip();
-  if (!ship || !paired) return;
-  const shown = JSON.stringify([ship.session_id, ship.state, ship.report?.id, ship.hails, ship.pull_requests, notices, [...sentKeys]]);
-  if (shown === waitingShown) return;
-  waitingShown = shown;
-  const focused = document.activeElement?.dataset?.field;
-  const caret = document.activeElement?.selectionStart;
-  const box = findElement("waiting");
-  box.replaceChildren();
-  for (const hail of ship.hails) drawHail(box, hail);
-  for (const pullRequest of ship.pull_requests) drawPullRequest(box, pullRequest);
-  const field = focused && box.querySelector(`[data-field="${CSS.escape(focused)}"]`);
-  if (field) {
-    field.focus();
-    field.setSelectionRange?.(caret, caret);
-  }
-}
-
-function drawPullRequest(box, pullRequest) {
-  const card = makeElement("div", { class: "waiting", style: "--state: var(--docking)" }, box);
-  const number = pullRequest.url.split("/").pop();
-  makeElement("p", { text: `PR ${number}${pullRequest.text ? `: ${pullRequest.text}` : ""}` }, card);
-  const actions = makeElement("div", { class: "actions" }, card);
-  if (pullRequest.url.startsWith("https://github.com/")) {
-    makeElement("a", { href: pullRequest.url, target: "_blank", rel: "noopener", text: "Open on GitHub" }, actions);
-  }
-  makeButton("Dismiss", () => dismissEntry(pullRequest.id), "quiet", actions).title = "Take it off the bridge. The pull request stays open.";
-}
-
-function drawHail(box, hail) {
-  const card = makeElement("div", { class: "waiting", style: "--state: var(--hailing)" }, box);
-  const actions = makeElement("div", { class: "actions" });
-  if (hail.request && sentKeys.has(hail.request.key)) {
-    makeElement("p", { class: "hint", text: "Sent. Waiting for the ship to take your answer." }, card);
+function showReport(report, shown) {
+  if (!shown) {
+    shownReports.delete(report.id);
     return;
   }
-  if (hail.request && hail.kind === "picker") drawPicker(card, actions, hail);
-  else if (hail.request) drawPermission(card, actions, hail);
-  else if (hail.kind === "question") {
-    if (findOpenShip().report?.created_at > hail.created_at) card.appendChild(formatText(hail.text));
-    makeElement("p", { text: "This ship ended a turn on a question. Answer it in the terminal." }, card);
+  shownReports.add(report.id);
+  openedReports.set(report.id, report);
+}
+
+function forgetReports(ids) {
+  for (const id of ids) {
+    openedReports.delete(id);
+    shownReports.delete(id);
   }
-  else {
-    for (const item of hail.options || [{ question: hail.text, options: [] }]) {
-      makeElement("p", { class: "question", text: item.question }, card);
-      for (const label of item.options) makeElement("p", { text: label }, card);
+}
+
+/** Marks the reports you opened as read once you go anywhere but their ship. */
+function leaveShip(nextSession) {
+  const left = [...openedReports.values()].filter(report => report.session_id !== nextSession);
+  const read = left.filter(checkWaiting).map(report => report.id);
+  forgetReports(left.map(report => report.id));
+  if (!read.length) return;
+  fleet.messages = fleet.messages.filter(({ id }) => !read.includes(id));
+  callBridge("/api/entries/resolve", { ids: read }).finally(refreshBridge);
+}
+
+function openMessage(message) {
+  leaveShip(message.session_id);
+  lastClear = null;
+  Object.assign(view, { open: message, talking: null });
+  if (message.kind === "report" && !message.resolved_at) showReport(message, true);
+  drawBridge();
+  const reader = findElement("reader");
+  if (matchMedia("(max-width: 900px)").matches) reader.scrollIntoView();
+  else if (!view.session) reader.scrollTop = 0;
+  else reader.querySelector(`[data-report="${message.id}"]`)?.scrollIntoView({ block: "nearest" });
+}
+
+function zoomTo(planet = null, session = null) {
+  leaveShip(session);
+  startZoom(planet, session);
+  Object.assign(view, { planet, session, words: "", talking: null, tab: view.tab === "done" ? "done" : "all" });
+  findElement("search").value = "";
+  if (view.open && !(checkInZoom(view.open) && (view.tab === "done" || checkWaiting(view.open)))) view.open = null;
+  openFirstMessage();
+  drawBridge();
+}
+
+async function pickTab(tab) {
+  Object.assign(view, { tab, talking: null });
+  lastClear = null;
+  if (tab === "done" || view.open?.resolved_at || (tab !== "all" && view.open && findKind(view.open) !== tab)) view.open = null;
+  openFirstMessage();
+  drawBridge();
+  if (tab === "done") await refreshBridge();
+}
+
+/** Opens what waits first when nothing is open. A report never opens by itself, since opening it is what marks it read. */
+function openFirstMessage(rows = listRows()) {
+  if (view.tab !== "done") view.open ||= rows.find(({ message }) => message.kind !== "report" && checkWaiting(message))?.message || null;
+}
+
+function openNextMessage(rows) {
+  const index = rows.findIndex(({ message }) => message.id === view.open.id);
+  view.open = null;
+  openFirstMessage([...rows.slice(index + 1), ...rows.slice(0, Math.max(index, 0))]);
+}
+
+async function changeMessages(action, ids) {
+  const response = await callBridge(`/api/entries/${action}`, { ids }).catch(() => null);
+  if (response && !response.ok) findElement("trouble").textContent = "The bridge refused that. Reload the page and try again.";
+  return Boolean(response?.ok);
+}
+
+async function clearMessages(messages, text) {
+  const ids = messages.map(({ id }) => id), rows = listRows(), { open } = view;
+  if (!await changeMessages("resolve", ids)) return;
+  lastClear = { ids, text, open };
+  forgetReports(ids);
+  fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
+  if (view.open && ids.includes(view.open.id)) openNextMessage(rows);
+  drawBridge();
+  refreshBridge();
+}
+
+function markReportsRead(reports) {
+  const sessions = new Set(reports.map(report => report.session_id));
+  const from = sessions.size === 1 ? ` from ${findShip(reports[0].session_id).name}` : "";
+  return clearMessages(reports, `${KINDS.report.describe(reports.length)}${from} marked read.`);
+}
+
+async function restoreMessages(ids, open = null) {
+  if (!await changeMessages("restore", ids)) return;
+  lastClear = null;
+  await refreshBridge();
+  view.open = fleet.messages.find(({ id }) => id === open?.id) || null;
+  if (view.open?.kind === "report") showReport(view.open, true);
+  openFirstMessage();
+  drawBridge();
+}
+
+// The list
+
+function drawTabs(container) {
+  const inZoom = fleet.messages.filter(checkInZoom), counts = Object.fromEntries(countKinds(inZoom));
+  const tabs = [["all", `All ${inZoom.length}`], ...Object.entries(KINDS).map(([kind, { tab }]) => [kind, `${tab} ${counts[kind] || 0}`]), ["done", "Done"]];
+  for (const [tab, label] of tabs) makeButton(label, () => pickTab(tab), { "aria-pressed": String(view.tab === tab), "data-field": `tab ${tab}` }, container);
+}
+
+function drawGroup(name, kind, reports, container) {
+  const group = makeElement("div", { class: "group", style: { "--kind": `var(--${kind})` } }, container);
+  makeElement("h2", { text: name }, group);
+  if (reports.length > 1) makeButton(`Mark all ${reports.length} read`, () => markReportsRead(reports), { "data-field": "mark-all" }, group);
+}
+
+function checkRowOpen({ message }) {
+  if (message.kind !== "report" || message.resolved_at) return message.id === view.open?.id;
+  return view.session ? shownReports.has(message.id) : view.open?.kind === "report" && view.open.session_id === message.session_id;
+}
+
+function drawRow({ message, earlier }, container) {
+  const ship = findShip(message.session_id), repo = message.repo || ship?.repo, name = message.ship || ship?.name;
+  const row = makeElement("div", { class: "row", "data-open": checkRowOpen({ message }) && "" }, container);
+  makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
+  const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
+  const text = makeElement("span", { class: "row-text" }, title);
+  makeElement("b", { text: message.title }, text);
+  if (message.preview) text.append(` ${message.preview}`);
+  makeElement("time", { text: describeAge(message.resolved_at || message.created_at) }, title);
+  if (view.session) return;
+  const source = makeElement("div", { class: "row-source" }, row);
+  if (ship) {
+    const button = makeButton(undefined, () => zoomTo(repo, ship.session_id), { "aria-label": `Show only ${name}`, "data-field": `ship ${message.id}` }, source);
+    drawShip(ship, button);
+    button.append(name);
+  } else makeElement("span", { text: name }, source);
+  if (!view.planet && fleet.planets.some(planet => planet.name === repo)) {
+    makeButton(`at ${repo}`, () => zoomTo(repo), { "aria-label": `Show only ${repo}`, "data-field": `planet ${message.id}` }, source);
+  } else if (!view.planet) makeElement("span", { text: `at ${repo}` }, source);
+  if (earlier) makeElement("span", { class: "more", text: `+${earlier} earlier` }, source);
+}
+
+function describeEmptyList() {
+  if (view.words) return `No message has "${view.words}".`;
+  return view.tab === "done" ? "Messages you answer, read or dismiss are kept here." : "Nothing here needs you.";
+}
+
+function drawRows(container, rows) {
+  if (!rows.length) makeElement("p", { class: "empty", text: describeEmptyList() }, container);
+  let last = null;
+  for (const row of rows) {
+    const kind = view.tab === "done" ? "done" : findKind(row.message);
+    if (kind === "done" && !last) drawGroup("Cleared, newest first", "muted", [], container);
+    else if (kind !== last && kind !== "done") {
+      const reports = kind === "report" ? fleet.messages.filter(message => message.kind === "report" && checkInZoom(message) && checkWords(message)) : [];
+      drawGroup(KINDS[kind].group, kind, reports, container);
     }
-    makeElement("p", { class: "hint", text: "Answer it in the terminal: the ship isn't waiting on the bridge for this one." }, card);
+    last = kind;
+    drawRow(row, container);
   }
-  if (notices[hail.id]) makeElement("p", { class: "hint", text: notices[hail.id] }, card);
-  makeButton("Dismiss", () => dismissEntry(hail.id), "quiet", actions).title = "Take it off the bridge. It stays open in the terminal.";
-  card.appendChild(actions);
 }
 
-function drawPermission(card, actions, hail) {
-  const { tool_name: tool, tool_input: input } = hail.request;
-  makeElement("p", { class: "question", text: `Allow ${tool}?` }, card);
-  if (input.description) makeElement("p", { text: String(input.description) }, card);
-  const { command, description, ...settings } = input;
-  const detail = tool === "Bash" && typeof command === "string"
-    ? command + (Object.keys(settings).length ? `\n${JSON.stringify(settings, null, 2)}` : "")
-    : JSON.stringify(input, null, 2);
-  makeElement("pre", { class: "request", text: detail }, card);
-  makeButton("Allow", () => sendAnswer(hail, { behavior: "allow" }), "primary", actions);
-  makeButton("Deny", () => sendAnswer(hail, { behavior: "deny" }), "", actions);
+function drawShipList(container) {
+  for (const ship of fleet.ships.filter(ship => checkInZoom(ship))) {
+    const row = makeElement("div", { class: "row" }, container);
+    drawShip(ship, row);
+    const text = makeElement("div", { class: "row-text" }, row);
+    makeElement("b", { text: ship.name }, text);
+    text.append(` at ${ship.repo}. ${STATES[ship.state]}, ${describeAge(ship.since)}.`);
+  }
 }
 
-function composeAnswers(hail) {
-  const answers = {};
-  for (const item of hail.request.tool_input.questions || []) {
-    const { chosen, typed } = drafts[hail.request.key][item.question];
-    const own = typed.trim();
-    const answer = item.multiSelect ? [...chosen, own].filter(Boolean).join(", ") : own || chosen[0];
-    if (!answer) return null;
-    answers[item.question] = answer;
+function drawInbox() {
+  findElement("controls").hidden = !fleet.paired;
+  if (!fleet.paired) {
+    redrawElement("rows", [view.planet, view.session, fleet.ships.map(ship => [ship, describeAge(ship.since)])], drawShipList);
+    return;
   }
-  return answers;
+  const search = findElement("search"), place = findShip(view.session)?.name || view.planet || "all planets";
+  search.placeholder = `Search ${place}`;
+  search.setAttribute("aria-label", `Search ${place}`);
+  redrawElement("tabs", [view.tab, countKinds(fleet.messages.filter(checkInZoom))], drawTabs);
+  findElement("undo-bar").hidden = !lastClear;
+  redrawElement("undo-bar", lastClear, bar => {
+    if (!lastClear) return;
+    const { ids, text, open } = lastClear;
+    makeElement("span", { text }, bar);
+    makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
+  });
+  const rows = listRows();
+  const shown = rows.map(row => [row, checkRowOpen(row), describeAge(row.message.resolved_at || row.message.created_at), findShip(row.message.session_id)]);
+  redrawElement("rows", [view, shown, fleet.planets], container => drawRows(container, rows));
 }
 
-function drawPicker(card, actions, hail) {
-  const draft = drafts[hail.request.key] ||= {};
-  const sendAnswers = () => { if (composeAnswers(hail)) sendAnswer(hail, { answers: composeAnswers(hail) }); };
-  const send = makeButton("Send", sendAnswers, "primary", actions);
-  for (const item of hail.request.tool_input.questions || []) {
-    const state = draft[item.question] ||= { chosen: [], typed: "" };
-    makeElement("p", { class: "question", text: item.question + (item.multiSelect ? " (pick any)" : "") }, card);
-    const options = (item.options || []).map(option => {
-      const button = makeButton(option.label, () => {
-        const chosen = state.chosen.includes(option.label);
-        if (item.multiSelect) state.chosen = chosen ? state.chosen.filter(label => label !== option.label) : [...state.chosen, option.label];
-        else state.chosen = chosen ? [] : [option.label];
-        updatePicker();
-      }, "option", card);
-      button.dataset.field = `${hail.id} ${item.question} ${option.label}`;
-      if (option.description) makeElement("small", { text: option.description }, button);
-      return [option.label, button];
-    });
-    const typed = makeElement("textarea", {
-      class: "typed", rows: 1, "aria-label": `Your own answer: ${item.question}`, "data-field": `${hail.id} ${item.question}`,
-      placeholder: item.multiSelect ? "Add your own answer, or a question" : "Or type your own answer, or a question",
-    }, card);
-    typed.value = state.typed;
-    const updatePicker = () => {
-      state.typed = typed.value;
-      for (const [label, button] of options) button.setAttribute("aria-pressed", state.chosen.includes(label) && (item.multiSelect || !state.typed.trim()));
-      send.disabled = !composeAnswers(hail);
-    };
-    typed.addEventListener("input", updatePicker);
-    typed.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault();
-        sendAnswers();
-      }
-    });
-    draft[item.question].update = updatePicker;
+// The reader
+
+function drawReaderHeading(heading) {
+  const session = view.talking || view.open?.session_id, ship = findShip(session);
+  if (!session) return;
+  const name = ship?.name || view.open.ship || "A ship that left", repo = ship?.repo || view.open.repo;
+  if (ship) {
+    const button = makeButton(undefined, () => zoomTo(repo, session), { class: "ship-name", "aria-label": `Show only ${name}`, "data-field": "reader-ship" }, heading);
+    drawShip(ship, button);
+    button.append(name);
+  } else makeElement("b", { text: name }, heading);
+  if (repo) makeElement("span", { text: `at ${repo}, ${view.talking ? STATES[ship.state].toLowerCase() : describePastAge(view.open.created_at)}` }, heading);
+  if (view.talking) {
+    makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
+    return;
   }
-  Object.values(draft).forEach(state => state.update());
+  const others = countKinds(listShipMessages(session).filter(({ id, kind }) => id !== view.open.id && !(kind === "report" && view.open.kind === "report")));
+  if (ship && !view.session && others.length) {
+    makeButton(`Also from this ship: ${describeCounts(others)}`, () => zoomTo(repo, session), { class: "aside", "data-field": "others" }, heading);
+  }
+}
+
+function describeEmptyReader() {
+  const ship = findShip(view.session), reports = fleet.messages.filter(message => message.kind === "report" && checkInZoom(message)).length;
+  const orders = ship?.orders ? `Your last orders: ${ship.orders}` : "";
+  if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
+  if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];
+  if (view.tab === "done") return ["Pick a message to read it again", "The list holds the last ones you answered, read or dismissed."];
+  if (reports) return [KINDS.report.describe(reports) + (ship ? ` from ${ship.name}` : view.planet ? ` from ${view.planet}` : ""), "Pick one in the list to read it.", orders];
+  if (ship) return [`${ship.name} needs nothing from you`, orders];
+  return [view.planet ? `Nothing waits on you at ${view.planet}` : "Nothing waits on you", "The next message shows up in the list."];
+}
+
+function drawEmptyReader(card) {
+  const [title, ...lines] = describeEmptyReader();
+  const message = makeElement("div", { class: "message" }, card);
+  makeElement("h2", { text: title }, message);
+  for (const text of lines.filter(Boolean)) makeElement("p", { class: "hint", text }, message);
+  if (!fleet.paired || !findShip(view.session)) return;
+  const actions = makeElement("div", { class: "actions" }, message);
+  makeButton("Open the conversation", () => openConversation(view.session), { "data-field": "talk" }, actions);
+}
+
+function drawReader() {
+  const { open, talking } = view, session = talking || open?.session_id;
+  const color = talking || !open ? "line" : findKind(open);
+  document.querySelector("main").toggleAttribute("data-talking", Boolean(talking));
+  findElement("reader").style.setProperty("--kind", `var(--${color})`);
+  findElement("card").hidden = Boolean(talking);
+  findElement("scroll").hidden = !talking;
+  const ages = [open, ...listShipMessages(session)].map(message => message && describeAge(message.created_at));
+  const waiting = open && checkWaiting(open), messages = listShipMessages(session);
+  redrawElement("reader-heading", [talking, view.session, open, findShip(session), messages.map(({ id }) => id), ages[0]], drawReaderHeading);
+  if (talking) {
+    drawWaitingHails();
+    return;
+  }
+  const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports], ages];
+  const content = open ? [open, waiting, view.session, findShip(session)?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
+  redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
 }
 
 // Refresh
 
+function drawBridge() {
+  const hails = countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1];
+  const counts = describeCounts(countKinds(fleet.messages));
+  const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} at ${fleet.planets.length} ${fleet.planets.length === 1 ? "planet" : "planets"}.`;
+  document.title = hails ? `(${hails}) Bridge` : "Bridge";
+  findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
+  drawMap();
+  drawInbox();
+  drawReader();
+}
+
+function followFleet(rows) {
+  if (view.talking && !(fleet.paired && findShip(view.talking))) view.talking = null;
+  if (view.session && !findShip(view.session)) view.session = null;
+  if (view.planet && !fleet.planets.some(({ name }) => name === view.planet)) view.planet = null;
+  if (!fleet.paired) view.open = null;
+  for (const message of fleet.messages) {
+    if (message.id === view.open?.id) view.open = message;
+    if (openedReports.has(message.id)) openedReports.set(message.id, message);
+  }
+  if (view.open && !view.open.resolved_at && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextMessage(rows);
+  openFirstMessage();
+}
+
 async function refreshBridge() {
-  ({ paired, ships } = await (await callBridge("/api/fleet")).json());
-  if (!openSession && ships.length) openShip(ships[0].session_id);
-  drawFleet();
-  drawSummary();
-  drawChannelHeading();
-  await refreshChannel();
+  const count = ++refreshCount, rows = listRows(), done = view.tab === "done";
+  const [state, cleared] = await Promise.all([callBridge("/api/fleet"), done && callBridge("/api/done")]);
+  const nextFleet = await state.json(), nextCleared = cleared?.ok && await cleared.json();
+  if (count !== refreshCount) return;
+  fleet = nextFleet;
+  if (nextCleared) clearedMessages = nextCleared.entries;
+  followFleet(rows);
+  drawBridge();
+  await refreshConversation();
 }
 
 async function refreshForever() {
@@ -413,6 +354,10 @@ async function refreshForever() {
   }
 }
 
-findElement("scroll").addEventListener("scroll", loadEarlierMessages);
+findElement("search").addEventListener("input", event => {
+  view.words = event.target.value.trim();
+  drawBridge();
+});
+findElement("scroll").addEventListener("scroll", loadEarlierLines);
 window.addEventListener("hashchange", pairBrowser);
 pairBrowser().finally(refreshForever);

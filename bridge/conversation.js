@@ -1,0 +1,92 @@
+let conversation = null;
+let loadingFrom = null;
+
+function openConversation(session) {
+  view.talking = session;
+  conversation = loadingFrom = null;
+  delete drawn.waiting;
+  findElement("conversation").replaceChildren();
+  findElement("waiting").replaceChildren();
+  drawBridge();
+  refreshConversation();
+}
+
+function closeConversation() {
+  view.talking = null;
+  drawBridge();
+}
+
+function drawLine(line) {
+  const element = makeElement("div", { class: line.kind, "data-offset": line.offset });
+  if (line.at) element.title = new Date(line.at).toLocaleString();
+  if (line.kind === "reply" || line.kind === "note") {
+    element.classList.add("said");
+    element.appendChild(formatText(line.text));
+  } else if (line.kind === "steps") {
+    element.textContent = `${line.count} ${line.count === 1 ? "step" : "steps"}`;
+  } else if (line.kind === "answer") {
+    makeElement("b", { text: line.question }, element);
+    element.append(line.text);
+  } else {
+    element.textContent = line.text;
+  }
+  return element;
+}
+
+const checkAtEnd = scroll => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 60;
+
+function scrollToLatest(scroll) {
+  scroll.scrollTop = scroll.scrollHeight;
+  const latest = findElement("conversation").lastElementChild;
+  // A finished reply taller than the pane opens at its first line.
+  if (latest?.matches(".reply") && latest.offsetTop - scroll.offsetTop < scroll.scrollTop) scroll.scrollTop = latest.offsetTop - scroll.offsetTop - 16;
+}
+
+function drawWaitingHails() {
+  const hails = listShipMessages(view.talking).filter(message => findKind(message) === "hail");
+  redrawElement("waiting", [hails, notices, [...sentAnswers]], box => hails.forEach(hail => drawMessage(hail, box)));
+}
+
+async function refreshConversation() {
+  const session = view.talking;
+  if (!session) return;
+  const known = conversation;
+  const response = await callBridge(`/api/ships/${session}/messages${known ? `?after=${known.resume}` : ""}`);
+  if (!response.ok || session !== view.talking || known !== conversation) return;
+  const page = await response.json();
+  if (session !== view.talking || known !== conversation) return;
+  const list = findElement("conversation"), scroll = findElement("scroll");
+  const atEnd = checkAtEnd(scroll);
+  const continues = known && page.start === known.resume;
+  const replaced = continues ? known.lines.filter(line => line.offset >= page.start) : [];
+  const changed = !continues || JSON.stringify(replaced) !== JSON.stringify(page.messages);
+  if (changed) {
+    for (const element of [...list.children]) {
+      if (!continues || Number(element.dataset.offset) >= page.start) element.remove();
+    }
+    list.append(...page.messages.map(drawLine));
+  }
+  conversation = {
+    start: continues ? known.start : page.start, resume: page.resume,
+    lines: [...(continues ? known.lines.filter(line => line.offset < page.start) : []), ...page.messages],
+  };
+  if (!continues || (atEnd && changed)) scrollToLatest(scroll);
+  else if (atEnd) scroll.scrollTop = scroll.scrollHeight;
+  if (!continues) loadEarlierLines();
+}
+
+async function loadEarlierLines() {
+  const scroll = findElement("scroll");
+  const session = view.talking, before = conversation?.start;
+  if (!session || !before || loadingFrom === before || scroll.scrollTop > 300) return;
+  loadingFrom = before;
+  const response = await callBridge(`/api/ships/${session}/messages?before=${before}`).catch(() => null);
+  const page = response?.ok && await response.json();
+  loadingFrom = null;
+  if (!page || session !== view.talking || conversation?.start !== before) return;
+  const height = scroll.scrollHeight;
+  findElement("conversation").prepend(...page.messages.map(drawLine));
+  scroll.scrollTop += scroll.scrollHeight - height;
+  conversation = { ...conversation, start: page.start, lines: [...page.messages, ...conversation.lines] };
+  loadEarlierLines();
+}

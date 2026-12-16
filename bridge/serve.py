@@ -17,15 +17,19 @@ import fleet_log
 import transcript
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
-PAGE_FILES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/bridge.js": ("bridge.js", "text/javascript; charset=utf-8"),
-    "/vendor/marked.umd.js": ("vendor/marked.umd.js", "text/javascript; charset=utf-8"),
-    "/vendor/purify.min.js": ("vendor/purify.min.js", "text/javascript; charset=utf-8"),
+PAGE_FILES = (
+    "index.html", "bridge.css", "page.js", "map.js", "messages.js", "conversation.js", "bridge.js",
+    "vendor/marked.umd.js", "vendor/purify.min.js",
+    "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
+    "art/sky.png", "art/planets.png", "art/ships.png", "art/icons.png",
+)
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+    ".png": "image/png", ".woff2": "font/woff2",
 }
 # The page holds the key that allows commands and shows text from anywhere, so it runs and fetches only its own files.
 CONTENT_POLICY = (
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; "
+    "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
@@ -191,6 +195,11 @@ class AnswerDesk:
         return 200
 
 
+class BridgeServer(ThreadingHTTPServer):
+    # The default of 5 drops connections when a page loads its files while other tabs and waiting hooks ask too.
+    request_queue_size = 128
+
+
 class BridgeHandler(BaseHTTPRequestHandler):
     def verify_local_origin(self):
         # Refuse other sites: a rebound DNS name reading the log, or a page posting to it.
@@ -204,14 +213,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.verify_local_origin():
             return
-        if self.path in PAGE_FILES:
-            name, content_type = PAGE_FILES[self.path]
+        name = "index.html" if self.path == "/" else self.path[1:]
+        if name in PAGE_FILES:
             with open(os.path.join(FOLDER, name), "rb") as page:
-                self.send_body(200, content_type, page.read())
+                self.send_body(200, CONTENT_TYPES[os.path.splitext(name)[1]], page.read())
         elif self.path == "/api/fleet":
             self.send_fleet()
         elif self.path == "/api/done":
-            self.send_done()
+            self.send_cleared_messages()
         elif MESSAGES_PATH.match(self.path):
             self.send_messages(*MESSAGES_PATH.match(self.path).groups())
         else:
@@ -234,12 +243,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 message["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
         self.send_json(200, state)
 
-    def send_done(self):
+    def send_cleared_messages(self):
         if not self.check_key():
             self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
             return
         db = fleet_log.open_log()
-        entries = fleet_log.read_done(db)
+        entries = fleet_log.read_cleared_messages(db)
         db.close()
         self.send_json(200, {"entries": entries})
 
@@ -340,7 +349,7 @@ def main():
     port = parser.parse_args().port
     refresh_fleet(new_pull_requests_only=False)
     threading.Thread(target=poll_forever, daemon=True).start()
-    server = ThreadingHTTPServer(("127.0.0.1", port), BridgeHandler)
+    server = BridgeServer(("127.0.0.1", port), BridgeHandler)
     server.desk = AnswerDesk()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)

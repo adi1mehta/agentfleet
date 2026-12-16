@@ -8,7 +8,7 @@ import time
 
 BLOCKING_KINDS = ("question", "picker", "permission")
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
-DONE_LIMIT = 200
+CLEARED_LIMIT = 200
 ADDED_COLUMNS = (("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -208,7 +208,7 @@ def find_question_sentence(text):
     return next((sentence for sentence in sentences if sentence.endswith("?")), split_first_sentence(text)[0])
 
 
-def write_title(entry):
+def write_message_title(entry):
     if entry["kind"] == "pr":
         number = entry["url"].rsplit("/", 1)[1]
         return f"PR {number}: {entry['text']}" if entry["text"] else f"PR {number}"
@@ -223,7 +223,7 @@ def write_title(entry):
 
 def describe_message(row):
     entry = {**row, "options": json.loads(row["options"]) if row["options"] else None}
-    title, preview = split_first_sentence(row["text"]) if row["kind"] == "report" else (write_title(entry), "")
+    title, preview = split_first_sentence(row["text"]) if row["kind"] == "report" else (write_message_title(entry), "")
     return {**entry, "title": title[:200], "preview": preview[:240]}
 
 
@@ -274,10 +274,10 @@ def read_fleet(db):
     return {"planets": list_planets(db, ships), "ships": ships, "messages": messages}
 
 
-def read_done(db):
+def read_cleared_messages(db):
     rows = db.execute(
         "SELECT entries.*, ships.name, ships.repo, ships.status FROM entries JOIN ships USING (session_id)"
-        " WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, entries.id DESC LIMIT ?", (DONE_LIMIT,),
+        " WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, entries.id DESC LIMIT ?", (CLEARED_LIMIT,),
     )
     return [
         {**describe_message(row), "ship": row["name"] or row["session_id"][:8], "repo": row["repo"] or "unknown", "running": row["status"] != "left"}
