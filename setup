@@ -42,7 +42,7 @@ prepare_fleet_home() {
   done
 }
 
-register_hooks() {
+update_settings() {
   python3 - "$CLAUDE_DIR/settings.json" "$CLAUDE_DIR/hooks" <<'EOF'
 import json, os, sys
 path, hooks_dir = sys.argv[1], sys.argv[2]
@@ -83,10 +83,15 @@ for event, matcher, script, timeout in wanted:
         group = {"matcher": matcher, **group}
     groups.append(group)
     added.append(f"{script} on {event}")
+allowed = settings.setdefault("permissions", {}).setdefault("allow", [])
+for rule in ("Bash(agentfleet step:*)", "Bash(agentfleet steps)"):
+    if rule not in allowed:
+        allowed.append(rule)
+        added.append(f"permission for {rule[5:-1]}")
 if added:
     with open(path, "w") as out:
         out.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
-    print("  registered hooks: " + ", ".join(added))
+    print("  added to settings.json: " + ", ".join(added))
 EOF
 }
 
@@ -106,7 +111,9 @@ install_claude() {
   if [ -d "$CLAUDE_DIR/skills/dream" ] && [ ! -L "$CLAUDE_DIR/skills/dream" ]; then
     back_up "$CLAUDE_DIR/skills/dream" "skills/dream"
   fi
-  register_hooks
+  update_settings
+  link_path "$REPO/bin/agentfleet" "$HOME/.local/bin/agentfleet" "bin/agentfleet"
+  case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "  add $HOME/.local/bin to your PATH, so sessions find the agentfleet command" ;; esac
 }
 
 write_codex_agents() {

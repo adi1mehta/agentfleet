@@ -16,7 +16,7 @@ PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
 ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
-    ("ships", "orders_returned_at", "REAL"),
+    ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -43,8 +43,10 @@ CREATE TABLE IF NOT EXISTS entries (
     url TEXT,
     request_key TEXT,
     agent_id TEXT,
+    repo TEXT,
     created_at REAL NOT NULL,
-    resolved_at REAL
+    resolved_at REAL,
+    outcome TEXT
 );
 """
 
@@ -267,7 +269,7 @@ def write_message_title(entry):
     if entry["kind"] == "pr":
         number = entry["url"].rsplit("/", 1)[1]
         return f"PR {number}: {entry['text']}" if entry["text"] else f"PR {number}"
-    if entry["kind"] == "permission":
+    if entry["kind"] in ("permission", "step"):
         return entry["text"]
     if entry["kind"] == "question" or not entry["options"]:
         return find_question_sentence(entry["text"])
@@ -283,11 +285,11 @@ def describe_message(row):
 
 
 def list_messages(db, ships):
-    """What waits on you: hails and then docking requests with the longest wait first, then reports, newest first."""
+    """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first."""
     rows = db.execute(
         "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
         " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
-        " FROM entries WHERE resolved_at IS NULL ORDER BY created_at, id"
+        " FROM entries WHERE resolved_at IS NULL AND kind != 'step' ORDER BY created_at, id"
     ).fetchall()
     hails, pull_requests, reports = [], [], []
     for row in rows:
@@ -300,7 +302,7 @@ def list_messages(db, ships):
             hails.append(describe_message(row))
         elif row["turn_ended"] or not check_in_turn(ship):
             pull_requests.append(describe_message(row))
-    return hails + pull_requests + reports
+    return hails + list_open_steps(db) + pull_requests + reports
 
 
 def describe_ship(ship, messages):
@@ -313,11 +315,11 @@ def describe_ship(ship, messages):
     }
 
 
-def list_planets(db, ships):
-    """The repos with a running ship, each with a number that stays its own: the order the log first saw them in."""
+def list_planets(db, ships, messages):
+    """The repos with a running ship or an open step, each with a number that stays its own: the order the log first saw them in."""
     repos = [row["planet"] for row in db.execute("SELECT COALESCE(NULLIF(repo, ''), 'unknown') AS planet FROM ships GROUP BY planet ORDER BY MIN(rowid)")]
-    running = {ship["repo"] for ship in ships}
-    return [{"name": repo, "look": look} for look, repo in enumerate(repos) if repo in running]
+    shown = {ship["repo"] for ship in ships} | {message["repo"] for message in messages}
+    return [{"name": repo, "look": look} for look, repo in enumerate(repos) if repo in shown]
 
 
 def read_fleet(db):
@@ -327,16 +329,16 @@ def read_fleet(db):
         describe_ship(row, [message for message in messages if message["session_id"] == session_id])
         for session_id, row in rows.items()
     ]
-    return {"planets": list_planets(db, ships), "ships": ships, "messages": messages}
+    return {"planets": list_planets(db, ships, messages), "ships": ships, "messages": messages}
 
 
 def read_cleared_messages(db):
     rows = db.execute(
-        "SELECT entries.*, ships.name, ships.repo, ships.status FROM entries JOIN ships USING (session_id)"
+        "SELECT entries.*, ships.name, COALESCE(entries.repo, ships.repo) AS planet, ships.status FROM entries JOIN ships USING (session_id)"
         " WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, entries.id DESC LIMIT ?", (CLEARED_LIMIT,),
     )
     return [
-        {**describe_message(row), "ship": row["name"] or row["session_id"][:8], "repo": row["repo"] or "unknown", "running": row["status"] != "left"}
+        {**describe_message(row), "ship": row["name"] or row["session_id"][:8], "repo": row["planet"] or "unknown", "running": row["status"] != "left"}
         for row in rows
     ]
 
@@ -372,3 +374,43 @@ def check_ship_running(db, session_id):
 def read_last_report(db, session_id):
     row = db.execute("SELECT text FROM entries WHERE session_id = ? AND kind = 'report' ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
     return row["text"] if row else None
+
+
+# Steps only you can do
+
+
+def find_planet(db, session_id, cwd):
+    ship = db.execute("SELECT repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+    return ship["repo"] if ship and ship["repo"] else name_repo(cwd)
+
+
+def list_open_steps(db, repo=None):
+    rows = db.execute(
+        "SELECT entries.*, ships.name, ships.status FROM entries JOIN ships USING (session_id)"
+        " WHERE kind = 'step' AND resolved_at IS NULL AND (? IS NULL OR entries.repo = ?) ORDER BY created_at, entries.id", (repo, repo),
+    )
+    return [{**describe_message(row), "ship": row["name"] or row["session_id"][:8], "running": row["status"] != "left"} for row in rows]
+
+
+def file_step(db, session_id, repo, title, options):
+    """File a step, or update the open one with its title; a title you dismissed stays dismissed."""
+    title, options = " ".join(title.split()), json.dumps(options)
+    last = db.execute(
+        "SELECT * FROM entries WHERE kind = 'step' AND repo = ? AND text = ? COLLATE NOCASE ORDER BY resolved_at IS NULL DESC, id DESC",
+        (repo, title),
+    ).fetchone()
+    if last and last["outcome"] == "dismissed":
+        return "dismissed", last
+    if last and last["resolved_at"] is None:
+        db.execute("UPDATE entries SET session_id = ?, text = ?, options = ? WHERE id = ?", (session_id, title, options, last["id"]))
+        return "updated", last
+    save_ship(db, session_id)
+    db.execute(
+        "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'step', ?, ?, ?, ?)",
+        (session_id, title, options, repo, time.time()),
+    )
+    return "filed", db.execute("SELECT * FROM entries WHERE id = last_insert_rowid()").fetchone()
+
+
+def settle_step(db, step_id, outcome):
+    db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (time.time(), outcome, step_id))

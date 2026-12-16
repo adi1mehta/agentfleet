@@ -27,6 +27,7 @@ HOOK = REPO / "hooks" / "fleet-log.py"
 ANSWER_HOOK = REPO / "hooks" / "wait-for-bridge-answer.py"
 ORDERS_HOOK = REPO / "hooks" / "wait-for-bridge-orders.py"
 SERVER = REPO / "bridge" / "serve.py"
+COMMAND = REPO / "bin" / "agentfleet"
 
 FAKE_CLAUDE = """#!/bin/sh
 cat "$FAKE_AGENTS_FILE"
@@ -45,6 +46,7 @@ def fleet(tmp_path):
         path = bin_dir / name
         path.write_text(body)
         path.chmod(0o755)
+    (bin_dir / "agentfleet").symlink_to(COMMAND)
     agents_file = tmp_path / "agents.json"
     agents_file.write_text("[]")
     pr_file = tmp_path / "pr.json"
@@ -99,6 +101,17 @@ class Fleet:
         assert result.returncode == 0, result.stderr
         assert result.stdout == "", "the hook must print nothing: stdout becomes session context"
         return result
+
+    def run_command(self, *args, session="s1"):
+        """Run `agentfleet` the way a session's Bash tool does; return its exit code and what it printed."""
+        env = {**self.env, "CLAUDE_CODE_SESSION_ID": session}
+        result = subprocess.run(["agentfleet", *args], capture_output=True, text=True, env=env, cwd=self.tmp_path, timeout=10)
+        return result.returncode, result.stdout + result.stderr
+
+    def file_step(self, title="Revoke the test API key", how="Open the provider's dashboard", check="The key is listed as revoked", session="s1"):
+        status, printed = self.run_command("step", title, "--how", how, "--check", check, session=session)
+        assert status == 0, printed
+        return printed
 
     def end_turn(self, message, session="s1", **fields):
         """End a turn the way Claude Code does; return the reason when the hook sends the ship back to its turn."""
@@ -260,6 +273,10 @@ def list_messages(fleet_state, *kinds):
 
 def list_hails(fleet_state):
     return list_messages(fleet_state, "question", "picker", "permission")
+
+
+def list_steps(fleet_state):
+    return [message for message in fleet_state["messages"] if message["kind"] == "step"]
 
 
 def list_pull_requests(fleet_state):
@@ -824,12 +841,13 @@ def test_the_fleet_log_is_private(fleet):
     assert Path(fleet.env["AGENTFLEET_HOME"]).stat().st_mode & 0o077 == 0
 
 
-def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(fleet):
+def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_block_a_session(fleet):
     claude_home = fleet.tmp_path / "claude"
     claude_home.mkdir()
     old_command = f"python3 {claude_home / 'hooks' / 'list-merged-worktrees.py'}"
     (claude_home / "settings.json").write_text(json.dumps(
-        {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": old_command, "timeout": 30}]}]}}
+        {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": old_command, "timeout": 30}]}]},
+         "permissions": {"deny": ["Bash(rm:*)"]}}
     ))
     env = {**fleet.env, "HOME": str(fleet.tmp_path), "CLAUDE_HOME": str(claude_home)}
     for _ in range(2):
@@ -869,6 +887,11 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
     assert orders_hook["asyncRewake"] is True
 
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
+    settings = json.loads((claude_home / "settings.json").read_text())
+    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)"]}
+    env["PATH"] = f"{fleet.tmp_path / '.local' / 'bin'}:{fleet.env['PATH']}"
+    assert subprocess.run(["agentfleet", "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
+
     stop = json.dumps(build_event("Stop", last_assistant_message="Refunds are in."))
     subprocess.run(["sh", "-c", stop_command], input=stop, env=env, check=True, capture_output=True, text=True)
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
@@ -2238,3 +2261,122 @@ def test_a_hail_leaves_the_box_open_while_you_type(fleet, open_page):
         assert box.input_value() == "Now the docs"
         box.press("Enter")
         page.locator("#card").get_by_text("make deploy").first.wait_for()
+
+
+def start_two_ships(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/api", "idle"))
+    for session in ("s1", "s2"):
+        fleet.send_hook(build_event("SessionStart", session=session, source="startup"))
+
+
+def test_a_step_waits_below_hails_with_how_to_do_it_and_what_to_see(fleet):
+    start_two_ships(fleet)
+    printed = fleet.file_step()
+    open_pull_request(fleet, 7)
+    fleet.end_turn("The pull request is up.")
+    fleet.leave_question("Should I run the migration on staging now?", session="s2")
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [message["kind"] for message in state["messages"]] == ["question", "step", "pr", "report"]
+    [step] = list_steps(state)
+    assert (step["title"], step["options"]) == (
+        "Revoke the test API key", {"how": "Open the provider's dashboard", "check": "The key is listed as revoked"},
+    )
+    assert (step["ship"], step["repo"], step["running"]) == ("checkout", "api", True)
+    assert f"step {step['id']}" in printed
+    assert find_ship(state, "checkout")["state"] == "docking"
+
+
+def test_filing_an_open_step_again_updates_it_in_place(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    fleet.file_step("Create a sign-in client")
+    with fleet.start_bridge() as bridge:
+        before = list_steps(bridge.read_fleet())
+        fleet.file_step("revoke the test  API key", how="Open Developers, then API keys", session="s2")
+        after = list_steps(bridge.read_fleet())
+    assert [step["title"] for step in after] == ["revoke the test API key", "Create a sign-in client"]
+    assert [(step["id"], step["created_at"]) for step in after] == [(step["id"], step["created_at"]) for step in before]
+    assert (after[0]["options"]["how"], after[0]["ship"]) == ("Open Developers, then API keys", "search")
+
+
+def test_a_session_sees_the_steps_already_open_at_its_planet(fleet):
+    start_two_ships(fleet)
+    fleet.send_hook(build_event("SessionStart", session="s3", cwd="/work/projects/web", source="startup"))
+    fleet.file_step("Create a sign-in client", session="s3")
+    assert "Create a sign-in client" not in fleet.file_step()
+    printed = fleet.file_step("Delete the test key", session="s2")
+    assert "Revoke the test API key" in printed and "Create a sign-in client" not in printed
+    _, listed = fleet.run_command("steps", session="s2")
+    assert all(text in listed for text in ("Revoke the test API key", "Delete the test key", "Open the provider's dashboard", "The key is listed as revoked"))
+    assert "Create a sign-in client" not in listed
+
+
+def test_a_session_closes_a_step_with_a_reason(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+        status, printed = fleet.run_command("step", "close", str(step["id"]), "The key no longer works, I tried it", session="s2")
+        assert status == 0 and "reply" in printed
+        assert list_steps(bridge.read_fleet()) == []
+        status, printed = fleet.run_command("step", "close", str(step["id"]), "Again", session="s2")
+        assert status == 1 and "isn't open" in printed
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
+        [(outcome,)] = db.execute("SELECT outcome FROM entries WHERE id = ?", (step["id"],))
+    assert "The key no longer works, I tried it" in outcome
+
+
+def test_closing_takes_steps_only(fleet):
+    start_two_ships(fleet)
+    fleet.end_turn("Refunds are in.")
+    with fleet.start_bridge() as bridge:
+        [report] = list_reports(bridge.read_fleet())
+        status, _ = fleet.run_command("step", "close", str(report["id"]), "Not needed")
+        assert status == 1
+        assert list_reports(bridge.read_fleet()) == [report]
+
+
+def test_a_step_outlasts_its_session_and_a_later_one_can_close_it(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("checkout")
+    fleet.set_running_sessions(("s4", "cleanup", "/work/projects/web", "idle"))
+    for session in ("s1", "s2"):
+        fleet.send_hook(build_event("SessionEnd", session=session, reason="clear"))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        [step] = list_steps(state)
+        assert (step["ship"], step["repo"], step["running"]) == ("checkout", "api", False)
+        assert [planet["name"] for planet in state["planets"]] == ["api", "web"]
+        assert [ship["name"] for ship in state["ships"]] == ["cleanup"]
+        fleet.send_hook(build_event("SessionStart", session="s5", source="startup"))
+        assert "Revoke the test API key" in fleet.run_command("steps", session="s5")[1]
+        assert fleet.run_command("step", "close", str(step["id"]), "It is revoked", session="s5")[0] == 0
+        assert list_steps(bridge.read_fleet()) == []
+
+
+@pytest.mark.parametrize("args", [
+    ("step",), ("step", "Revoke the test API key"), ("step", " ", "--how", "Open it", "--check", "It is gone"),
+    ("step", "Revoke the key", "--how", " ", "--check", "It is gone"), ("step", "close", "x", "Not needed"), ("step", "close", "1"),
+])
+def test_an_incomplete_step_is_refused_with_how_to_type_it(fleet, args):
+    start_two_ships(fleet)
+    status, printed = fleet.run_command(*args)
+    assert status == 2 and "--how" in printed
+    with fleet.start_bridge() as bridge:
+        assert list_steps(bridge.read_fleet()) == []
+
+
+def test_a_step_is_kept_when_no_hook_has_recorded_its_session(fleet):
+    (fleet.tmp_path / ".git").mkdir()
+    fleet.file_step(session="s9")
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+    assert (step["ship"], step["repo"]) == ("s9", fleet.tmp_path.name)
+
+
+def test_a_step_filed_outside_claude_code_goes_in_the_reply(fleet):
+    status, printed = fleet.run_command("step", "Revoke the key", "--how", "Open it", "--check", "It is gone", session="")
+    assert status == 1 and "in your reply" in printed
