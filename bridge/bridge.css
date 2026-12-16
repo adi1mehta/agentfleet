@@ -64,7 +64,7 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 @keyframes burn { from { background-position-x: calc(-26px * var(--scale)); } to { background-position-x: calc(-78px * var(--scale)); } }
 
 /* Map */
-#map { grid-area: map; position: relative; height: clamp(300px, 38vh, 380px); overflow: hidden; background: var(--bg) url(/art/sky.png) 0 0 / 1520px 380px repeat-x; image-rendering: pixelated; }
+#map { grid-area: map; position: relative; height: clamp(340px, 38vh, 380px); overflow: hidden; background: var(--bg) url(/art/sky.png) 0 0 / 1520px 380px repeat-x; image-rendering: pixelated; }
 #map[data-flying] { animation: drift 70s steps(560) infinite linear; }
 #scene { position: absolute; inset: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #4d649c transparent; }
 .scene { position: relative; height: 100%; }
@@ -74,11 +74,11 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .place { position: absolute; padding: 4px; background: none; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .place:hover .place-name { text-decoration: underline; }
 .place-name { padding: 0 8px; background: var(--bg); font-weight: 700; line-height: 1.25; }
-.scene-planets .place-name { background: none; font: 400 25px/1 var(--pixel); }
+.scene-planets .place-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; font: 400 25px/1 var(--pixel); }
 .orbit { position: relative; display: block; line-height: 0; }
 .orbit .ship { --scale: 1.5; position: absolute; }
-.marks { display: flex; gap: 6px; min-height: 26px; }
-.mark { display: inline-flex; align-items: center; gap: 5px; padding-right: 6px; background: var(--bg); font-size: 15px; font-weight: 700; }
+.marks { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; min-height: 26px; }
+.mark { white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; padding-right: 6px; background: var(--bg); font-size: 15px; font-weight: 700; }
 .mark .hail { animation: blink 1.2s steps(1) infinite; }
 .scene-ships .place { width: 200px; gap: 4px; }
 .scene-ships .ship { --scale: 3; }
@@ -91,8 +91,11 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .scene-ship > div { position: relative; max-width: 440px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .scene-ship h2, .scene-ship p { padding: 1px 6px; background: var(--bg); }
 .scene-ship h2 { font: 400 44px/.95 var(--pixel); overflow-wrap: anywhere; }
+.scene-ship .marks { justify-content: start; }
 .scene-ship .mark { min-height: 40px; padding: 0 12px 0 6px; gap: 8px; font-size: 16px; }
 #trail { position: absolute; left: 0; top: 0; display: flex; max-width: 100%; }
+#trail button { white-space: nowrap; }
+#trail button:last-child { overflow: hidden; text-overflow: ellipsis; }
 @keyframes drift { to { background-position-x: -1520px; } }
 @keyframes bob { to { transform: translateY(8px); } }
 @keyframes blink { 60% { transform: translateY(-4px); } }
@@ -169,6 +172,6 @@ main[data-talking] #reader { display: flex; flex-direction: column; overflow: hi
   main, main[data-talking] { display: flex; flex-direction: column; height: auto; min-height: 0; }
   #map { order: -1; flex: none; } #rows { max-height: 430px; }
   main[data-talking] #reader { height: 85vh; }
-  .scene-ship .planet { opacity: .35; }
+  .scene-ship .planet { opacity: .35; } .scene-ship .ship { --scale: 4; } .scene-ship h2 { font-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

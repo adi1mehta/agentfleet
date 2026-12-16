@@ -22,7 +22,7 @@ function placePlanet(index, count) {
 }
 
 function placeShip(index, count) {
-  return count <= SHIP_SPOTS.length ? SHIP_SPOTS[index] : [8 + index / (count - 1) * 84, index % 2 ? 24 : 76];
+  return count <= SHIP_SPOTS.length ? SHIP_SPOTS[index] : [8 + index / (count - 1) * 84, index % 2 ? 27 : 77];
 }
 
 function drawMarks(counts, parent) {
@@ -54,7 +54,7 @@ function drawAllPlanets(scene) {
     picture.className = "orbit";
     drawPlanet(planet, picture);
     fleet.ships.filter(ship => ship.repo === planet.name).slice(0, 5).forEach((ship, position) => {
-      const angle = -0.6 + position * 2.2;
+      const angle = -0.6 + position * 2.4;
       drawShip(ship, picture, { left: `calc(50% + ${Math.round(Math.cos(angle) * 72 - 19)}px)`, top: `calc(50% + ${Math.round(Math.sin(angle) * 40 - 9)}px)` });
     });
   });
