@@ -2328,6 +2328,15 @@ def test_a_reply_sent_back_for_a_step_stays_a_report_when_its_turn_is_interrupte
         assert read_report_texts(bridge) == ["The build passed.", STEP_REPLY]
 
 
+def test_a_reply_you_read_while_its_step_is_filed_does_not_come_back(fleet):
+    start_two_ships(fleet)
+    assert fleet.end_turn(STEP_REPLY)
+    with fleet.start_bridge() as bridge:
+        assert bridge.resolve(*list_reports(bridge.read_fleet())) == 200
+        fleet.end_turn("I filed one step.", stop_hook_active=True)
+        assert read_report_texts(bridge) == ["I filed one step."]
+
+
 def test_a_reply_sent_back_for_its_question_only_is_no_report(fleet):
     start_two_ships(fleet)
     fleet.file_step()
@@ -2369,6 +2378,7 @@ def test_an_order_after_esc_starts_a_turn_that_counts_by_itself(fleet):
     start_two_ships(fleet)
     hook = fleet.start_orders_hook()
     fleet.run_command("steps")
+    assert fleet.end_turn("Refunds are in. Shall I start on the docs?")
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship()
         bridge.wait_for_listening_ship()
