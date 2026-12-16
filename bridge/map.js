@@ -49,7 +49,7 @@ function drawAllPlanets(scene) {
   scene.classList.add("scene-planets");
   scene.style.setProperty("min-width", `${fleet.planets.length * 100}px`);
   fleet.planets.forEach((planet, index) => {
-    const counts = countKinds(fleet.messages.filter(message => findShip(message.session_id)?.repo === planet.name));
+    const counts = countKinds(fleet.messages.filter(message => findRepo(message) === planet.name));
     const picture = drawPlace(placePlanet(index, fleet.planets.length), { id: planet.name, name: planet.name }, counts, () => zoomTo(planet.name), scene);
     picture.className = "orbit";
     drawPlanet(planet, picture);

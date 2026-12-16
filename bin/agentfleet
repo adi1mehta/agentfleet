@@ -41,7 +41,7 @@ def file_step(db, session_id, planet, title, options):
               "If your work can't go on without it, say so in your reply.")
         return 0
     print(f"Filed as step {step['id']}." if result == "filed" else f"This was already open as step {step['id']}, which now has your text.")
-    print("It stays on the bridge until the user does it, so your reply can name it without the details.")
+    print("It stays on the bridge until the user does it, and then you get an order to check it. Your reply can name it without the details.")
     others = [other for other in fleet_log.list_open_steps(db, planet) if other["id"] != step["id"]]
     if others:
         print(f"\nAlso open at {planet}:", *(f"{other['id']}. {other['title']}" for other in others), sep="\n")
@@ -50,11 +50,10 @@ def file_step(db, session_id, planet, title, options):
 
 
 def close_step(db, planet, step_id, reason):
-    step = next((step for step in fleet_log.list_open_steps(db, planet) if step["id"] == step_id), None)
+    step = fleet_log.settle_step(db, step_id, f"closed: {reason}", planet)
     if not step:
         print(f"Step {step_id} isn't open at {planet}. `agentfleet steps` lists the open ones.")
         return 1
-    fleet_log.settle_step(db, step_id, f"closed: {reason}")
     print(f"Closed step {step_id}, \"{step['title']}\". Tell the user in your reply that you closed it, and why.")
     return 0
 

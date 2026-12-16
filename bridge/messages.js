@@ -1,6 +1,11 @@
 const drafts = {};
 const sentAnswers = new Map();
 const notices = {};
+const DISMISS_TITLES = {
+  hail: "Take it off the bridge. It stays open in the terminal.",
+  step: "You won't do it. A session that files it again is told so, and it stays off the bridge.",
+  dock: "Take it off the bridge. The pull request stays open.",
+};
 
 async function sendAnswer(hail, answer) {
   const { key } = hail.request;
@@ -24,10 +29,10 @@ function drawMessage(message, parent) {
   const actions = makeElement("div", { class: "actions" });
   if (message.kind === "pr") drawPullRequest(card, actions, message);
   else if (message.kind === "report") drawReports(card, actions, message, waiting);
+  else if (message.kind === "step") drawStep(card, actions, message, waiting);
   else drawHail(card, actions, message, waiting);
   if (waiting && message.kind !== "report") {
-    const title = message.kind === "pr" ? "Take it off the bridge. The pull request stays open." : "Take it off the bridge. It stays open in the terminal.";
-    makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title, "data-field": `dismiss ${message.id}` }, actions);
+    makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title: DISMISS_TITLES[findKind(message)], "data-field": `dismiss ${message.id}` }, actions);
   }
   if (!waiting) drawOutcome(card, actions, message);
   if (!view.talking && findShip(message.session_id)) {
@@ -39,7 +44,7 @@ function drawMessage(message, parent) {
 function drawOutcome(card, actions, message) {
   if (!message.resolved_at) {
     const left = !findShip(message.session_id);
-    makeElement("p", { class: "hint", text: left ? "This ship left, so its messages left the list." : message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list." }, card);
+    makeElement("p", { class: "hint", text: message.kind === "step" ? "Done, dismissed or closed by a session, so it left the list." : left ? "This ship left, so its messages left the list." : message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list." }, card);
     return;
   }
   makeAge(message.resolved_at, makeElement("p", { class: "hint", text: "Cleared " }, card), { "data-past": "" });
@@ -54,6 +59,39 @@ function drawPullRequest(card, actions, pullRequest) {
   if (pullRequest.url.startsWith("https://github.com/")) {
     makeElement("a", { class: "primary", href: pullRequest.url, target: "_blank", rel: "noopener", text: "Open on GitHub" }, actions);
   }
+}
+
+// Steps
+
+/** Shows a step's text with a button that copies each command and address, exactly as it is shown. */
+function drawStepText(title, text, card) {
+  const section = makeElement("section", { class: "step" }, card);
+  makeElement("h3", { text: title }, section);
+  const line = makeElement("p", {}, section);
+  revealHiddenCharacters(text).split(/(`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
+    if (index % 2 === 0) return line.append(part);
+    const copied = part.replaceAll("`", "");
+    const item = makeElement("span", { class: "copied" }, line), code = makeElement("code", {}, item);
+    if (/^https?:\/\//i.test(copied)) makeElement("a", { href: copied, target: "_blank", rel: "noopener noreferrer", text: copied }, code);
+    else code.append(copied);
+    const copy = makeButton("Copy", async () => {
+      await navigator.clipboard.writeText(copied);
+      copy.textContent = copy.ariaLabel = "Copied";
+    }, { "aria-label": `Copy ${copied}` }, item);
+  });
+}
+
+function drawStep(card, actions, step, waiting) {
+  const ship = findShip(step.session_id);
+  makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
+  drawStepText("How", step.options.how, card);
+  drawStepText("What you should see after", step.options.check, card);
+  if (!waiting) return;
+  const check = ship?.listening ? `When you press Done, ${ship.name} gets an order to check it.`
+    : ship ? `${ship.name} can't take orders right now, so nobody checks it when you press Done.`
+    : "This ship has left, so nobody checks it when you press Done.";
+  makeElement("p", { class: "hint", text: check }, card);
+  makeButton("Done", () => finishStep(step), { class: "primary", "data-field": `done ${step.id}` }, actions);
 }
 
 // Reports

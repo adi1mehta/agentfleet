@@ -1,6 +1,7 @@
 const REFRESH_MS = 2000;
 const KINDS = {
   hail: { group: "Hailing you", tab: "Hails", describe: count => `${count} ${count === 1 ? "hail" : "hails"}` },
+  step: { group: "Your steps", tab: "Steps", describe: count => `${count} ${count === 1 ? "step" : "steps"}` },
   dock: { group: "Asking to dock", tab: "To dock", describe: count => `${count} to dock` },
   report: { group: "Reports in", tab: "Reports", describe: count => `${count} ${count === 1 ? "report" : "reports"}` },
 };
@@ -16,8 +17,9 @@ let refreshCount = 0;
 
 // What the page holds
 
-const findKind = message => message.kind === "pr" ? "dock" : message.kind === "report" ? "report" : "hail";
+const findKind = message => ({ pr: "dock", report: "report", step: "step" })[message.kind] || "hail";
 const findShip = session => fleet.ships.find(ship => ship.session_id === session);
+const findRepo = message => message.repo || findShip(message.session_id)?.repo;
 const listShipMessages = session => fleet.messages.filter(message => message.session_id === session);
 const checkWaiting = message => !message.resolved_at && fleet.messages.some(({ id }) => id === message.id);
 
@@ -28,13 +30,13 @@ function countKinds(messages) {
 const describeCounts = counts => counts.map(([kind, count]) => KINDS[kind].describe(count)).join(", ");
 
 function matchZoom(message) {
-  const repo = message.repo || findShip(message.session_id)?.repo;
-  return (!view.planet || repo === view.planet) && (!view.session || message.session_id === view.session);
+  return view.session ? message.session_id === view.session : !view.planet || findRepo(message) === view.planet;
 }
 
 function matchWords(message) {
   const ship = findShip(message.session_id);
-  const text = [message.title, message.text, message.url, message.ship || ship?.name, message.repo || ship?.repo].join(" ").toLowerCase();
+  const details = message.kind === "step" ? Object.values(message.options) : [];
+  const text = [message.title, message.text, ...details, message.url, message.ship || ship?.name, findRepo(message)].join(" ").toLowerCase();
   return view.words.toLowerCase().split(/\s+/).every(word => text.includes(word));
 }
 
@@ -91,7 +93,7 @@ function openMessage(message) {
 }
 
 function zoomTo(planet = null, session = null) {
-  const { open } = view, staysInView = !view.session && open && findShip(open.session_id)?.repo === planet;
+  const { open } = view, staysInView = !view.session && open && findRepo(open) === planet;
   leaveShip(session || (staysInView ? open.session_id : null));
   startZoom(planet, session);
   Object.assign(view, { planet, session, words: "", talking: null, tab: view.tab === "done" ? "done" : "all" });
@@ -131,7 +133,22 @@ async function changeMessages(action, ids) {
 
 async function clearMessages(messages, text) {
   const ids = messages.map(({ id }) => id), rows = listRows(), { open } = view;
-  if (!await changeMessages("resolve", ids)) return;
+  if (await changeMessages("resolve", ids)) dropMessages(ids, text, rows, open);
+}
+
+async function finishStep(step) {
+  const rows = listRows(), { open } = view, ship = findShip(step.session_id);
+  const response = await callBridge(`/api/steps/${step.id}/done`, {}).catch(() => null);
+  if (!response?.ok) {
+    await refreshBridge();
+    return;
+  }
+  const { told } = await response.json();
+  dropMessages([step.id], `Done. ${told ? `${ship.name} checks it${ship.in_turn ? " once its turn ends" : ""}.` : "Nobody checks it."}`, rows, open);
+}
+
+/** Takes messages off the page at once, with a way to undo it, and opens the next one. */
+function dropMessages(ids, text, rows, open) {
   lastClear = { ids, text, open };
   forgetReports(ids);
   fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
@@ -179,7 +196,7 @@ function checkRowOpen({ message }) {
 }
 
 function drawRow({ message, earlier }, container) {
-  const ship = findShip(message.session_id), repo = message.repo || ship?.repo, name = message.ship || ship?.name;
+  const ship = findShip(message.session_id), repo = findRepo(message), name = message.ship || ship?.name;
   const row = makeElement("div", { class: "row", "data-open": checkRowOpen({ message }) && "" }, container);
   makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
   const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
@@ -193,7 +210,7 @@ function drawRow({ message, earlier }, container) {
     const button = makeButton(undefined, () => zoomTo(repo, ship.session_id), { "aria-label": `Show only ${name}`, "data-field": `ship ${message.id}` }, source);
     drawShip(ship, button);
     button.append(name);
-  } else makeElement("span", { text: name }, source);
+  } else makeElement("span", { text: `${name}, has left` }, source);
   if (!view.planet && fleet.planets.some(planet => planet.name === repo)) {
     makeButton(`at ${repo}`, () => zoomTo(repo), { "aria-label": `Show only ${repo}`, "data-field": `planet ${message.id}` }, source);
   } else if (!view.planet) makeElement("span", { text: `at ${repo}` }, source);

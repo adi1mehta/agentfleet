@@ -159,8 +159,12 @@ def clear_prompts(db, session_id, running_agents=None):
 
 
 def record_order(db, session_id, order):
-    """Start the ship's turn with the order as its last, and clear the question and reports that were open when you sent it."""
-    save_ship(db, session_id, mission=read_first_line(order["text"])[:200], status="working", in_turn=True)
+    """Start the ship's turn. An order you typed becomes its last, and clears the question and reports that were open when you sent it."""
+    save_ship(db, session_id, status="working", in_turn=True)
+    if order["step_id"]:
+        save_outcome(db, order["step_id"], "done")
+        return
+    save_ship(db, session_id, mission=read_first_line(order["text"])[:200])
     db.execute(
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'report') AND created_at < ? AND resolved_at IS NULL",
         (time.time(), session_id, order["sent_at"]),
@@ -175,7 +179,7 @@ def return_orders(db, session_id):
 def describe_order(db, order):
     ship = db.execute("SELECT name, orders_returned_at FROM ships WHERE session_id = ?", (order["session_id"],)).fetchone()
     return {
-        "id": order["id"], "session_id": order["session_id"], "text": order["text"], "ship": ship["name"] or order["session_id"][:8],
+        "id": order["id"], "session_id": order["session_id"], "step_id": order["step_id"], "text": order["text"], "ship": ship["name"] or order["session_id"][:8],
         "returned": order["sent_at"] < (ship["orders_returned_at"] or 0),
     }
 
@@ -199,12 +203,16 @@ def resolve_request(db, request_key):
 
 def clear_messages(db, ids):
     now = time.time()
-    db.executemany("UPDATE entries SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", [(now, entry_id) for entry_id in ids])
+    db.executemany(
+        "UPDATE entries SET resolved_at = ?, outcome = CASE kind WHEN 'step' THEN 'dismissed' END WHERE id = ? AND resolved_at IS NULL",
+        [(now, entry_id) for entry_id in ids],
+    )
 
 
 def restore_messages(db, ids):
     db.executemany(
-        "UPDATE entries SET resolved_at = NULL WHERE id = ? AND session_id IN (SELECT session_id FROM ships WHERE status != 'left')",
+        "UPDATE entries SET resolved_at = NULL, outcome = NULL"
+        " WHERE id = ? AND (kind = 'step' OR session_id IN (SELECT session_id FROM ships WHERE status != 'left'))",
         [(entry_id,) for entry_id in ids],
     )
 
@@ -225,6 +233,7 @@ def mark_ship_left(db, session_id):
     save_ship(db, session_id, status="left")
     return_orders(db, session_id)
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
+    db.execute("UPDATE entries SET outcome = 'done' WHERE session_id = ? AND outcome = 'unchecked'", (session_id,))
 
 
 def choose_state(ship, kinds):
@@ -394,10 +403,11 @@ def find_planet(db, session_id, cwd):
 
 def list_open_steps(db, repo=None):
     rows = db.execute(
-        "SELECT entries.*, ships.name, ships.status FROM entries JOIN ships USING (session_id)"
+        "SELECT entries.*, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ship, ships.status != 'left' AS running"
+        " FROM entries JOIN ships USING (session_id)"
         " WHERE kind = 'step' AND resolved_at IS NULL AND (? IS NULL OR entries.repo = ?) ORDER BY created_at, entries.id", (repo, repo),
     )
-    return [{**describe_message(row), "ship": row["name"] or row["session_id"][:8], "running": row["status"] != "left"} for row in rows]
+    return [describe_message(row) for row in rows]
 
 
 def file_step(db, session_id, repo, title, options):
@@ -419,5 +429,18 @@ def file_step(db, session_id, repo, title, options):
     return "filed", db.execute("SELECT * FROM entries WHERE id = last_insert_rowid()").fetchone()
 
 
-def settle_step(db, step_id, outcome):
-    db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (time.time(), outcome, step_id))
+def settle_step(db, step_id, outcome, repo=None):
+    """Take an open step off the list and return it, or None when it isn't open there."""
+    step = next((step for step in list_open_steps(db, repo) if step["id"] == step_id), None)
+    if step:
+        db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (time.time(), outcome, step_id))
+    return step
+
+
+def save_outcome(db, step_id, outcome):
+    db.execute("UPDATE entries SET outcome = ? WHERE id = ?", (outcome, step_id))
+
+
+def restore_unchecked_steps(db):
+    """Put back each step whose check was still queued when the bridge stopped, since it keeps orders only in memory."""
+    db.execute("UPDATE entries SET resolved_at = NULL, outcome = NULL WHERE outcome = 'unchecked'")

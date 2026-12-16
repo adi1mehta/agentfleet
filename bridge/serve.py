@@ -39,6 +39,12 @@ WAIT_SECONDS = 5
 MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\d{1,15}))?$")
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
+STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
+CHECK_ORDER = """I did this step, so check it: {title}
+
+After it, I should see: {check}
+
+If it isn't right, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
 
 
 def read_running_sessions():
@@ -216,9 +222,13 @@ class OrderDesk:
         with self.lock:
             return time.time() - self.asked_at.get(session_id, 0) < WAIT_SECONDS
 
-    def add_order(self, session_id, text):
+    def add_order(self, session_id, text, step_id=None):
         with self.lock:
-            self.orders.append({"id": secrets.token_hex(8), "session_id": session_id, "text": text, "sent_at": time.time()})
+            self.orders.append({"id": secrets.token_hex(8), "session_id": session_id, "step_id": step_id, "text": text, "sent_at": time.time()})
+
+    def remove_step_orders(self, step_ids):
+        with self.lock:
+            self.orders = [order for order in self.orders if order["step_id"] not in step_ids]
 
     def list_orders(self):
         with self.lock:
@@ -336,8 +346,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             session_id, cancel = ORDERS_PATH.match(self.path).groups()
             status = self.cancel_order(session_id, body.get("id")) if cancel else self.queue_order(session_id, body.get("text"))
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
-        elif self.path in ("/api/entries/resolve", "/api/entries/restore"):
-            self.change_entries(body.get("ids"), fleet_log.clear_messages if self.path.endswith("resolve") else fleet_log.restore_messages)
+        elif STEP_DONE_PATH.match(self.path):
+            self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
+        elif self.path == "/api/entries/resolve":
+            self.change_entries(body.get("ids"), fleet_log.clear_messages)
+        elif self.path == "/api/entries/restore":
+            self.change_entries(body.get("ids"), self.restore_entries)
         else:
             self.send_body(404, "text/plain", b"not found")
 
@@ -385,6 +399,26 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def cancel_order(self, session_id, order_id):
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
+
+    def finish_step(self, step_id):
+        """Take a step you did off the list, and have its ship check it when one is there to ask."""
+        db = fleet_log.open_log()
+        with db:
+            step = fleet_log.settle_step(db, step_id, "done")
+            told = bool(step and step["running"] and self.server.orders.check_listening(step["session_id"]))
+            if told:
+                fleet_log.save_outcome(db, step_id, "unchecked")
+        db.close()
+        if not step:
+            self.send_body(409, "text/plain", b"not open")
+            return
+        if told:
+            self.server.orders.add_order(step["session_id"], CHECK_ORDER.format(title=step["title"], **step["options"]), step_id)
+        self.send_json(200, {"told": told})
+
+    def restore_entries(self, db, ids):
+        self.server.orders.remove_step_orders(ids)
+        fleet_log.restore_messages(db, ids)
 
     def check_key(self):
         return self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
@@ -434,6 +468,10 @@ def main():
     parser.add_argument("--port", type=int, default=1701)
     port = parser.parse_args().port
     refresh_fleet(new_pull_requests_only=False)
+    db = fleet_log.open_log()
+    with db:
+        fleet_log.restore_unchecked_steps(db)
+    db.close()
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
     server.desk, server.orders, server.start_id = AnswerDesk(), OrderDesk(), secrets.token_hex(8)
     threading.Thread(target=poll_forever, daemon=True).start()
