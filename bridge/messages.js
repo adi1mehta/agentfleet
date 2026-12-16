@@ -39,10 +39,10 @@ function drawMessage(message, parent) {
 function drawOutcome(card, actions, message) {
   if (!message.resolved_at) {
     const left = !findShip(message.session_id);
-    makeElement("p", { class: "hint", text: left ? "This ship left, so its messages left the list." : "Settled in the terminal or on GitHub, so it left the list." }, card);
+    makeElement("p", { class: "hint", text: left ? "This ship left, so its messages left the list." : "Answered or closed somewhere else, so it left the list." }, card);
     return;
   }
-  makeElement("p", { class: "hint", text: `Cleared ${describePastAge(message.resolved_at)}.` }, card);
+  makeAge(message.resolved_at, makeElement("p", { class: "hint", text: "Cleared " }, card), { "data-past": "" });
   if (message.kind === "report" && message.running) makeButton("Put it back", () => restoreMessages([message.id]), { class: "primary" }, actions);
 }
 
@@ -69,7 +69,7 @@ function drawReports(card, actions, report, waiting) {
   const listed = view.session ? reports.filter(({ id }) => shownReports.has(id)) : reports;
   if (reports.length === 1) makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
   else {
-    makeElement("h2", { text: view.session ? `${listed.length} of ${reports.length} reports open` : `${reports.length} reports from ${findShip(report.session_id)?.name}` }, card);
+    makeElement("h2", { text: view.session ? `${listed.length} of ${reports.length} reports open` : `${reports.length} reports from ${findShip(report.session_id)?.name || "a ship that left"}` }, card);
     if (view.session) makeElement("p", { class: "hint", text: "Pick another in the list and it opens here too." }, card);
     const list = makeElement("div", { class: "reports" }, card);
     for (const item of listed) drawReport(item, list);
@@ -99,7 +99,7 @@ function drawReport(report, parent) {
     makeElement("b", { text: report.title }, text);
     text.append(` ${report.preview}`);
   }
-  makeElement("time", { text: describePastAge(report.created_at) }, toggle);
+  makeAge(report.created_at, toggle, { "data-past": "" });
   if (shown) makeElement("div", { class: "said" }, block).appendChild(formatText(report.text));
 }
 

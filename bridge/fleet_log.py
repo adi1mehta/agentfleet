@@ -69,7 +69,12 @@ def make_request_key(session_id, tool_name, tool_input):
 
 
 def name_repo(cwd):
-    path = cwd.split("/.claude/worktrees/")[0].rstrip("/")
+    path = folder = cwd.split("/.claude/worktrees/")[0].rstrip("/")
+    while folder:
+        if os.path.exists(os.path.join(folder, ".git")):
+            path = folder
+            break
+        folder = folder.rpartition("/")[0]
     name = os.path.basename(path)
     return os.path.basename(os.path.dirname(path)) if name == "main" else name
 
@@ -134,11 +139,6 @@ def check_entry_open(db, entry_id):
     return row is not None and row["resolved_at"] is None
 
 
-def resolve_entry(db, entry_id):
-    cursor = db.execute("UPDATE entries SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", (time.time(), entry_id))
-    return cursor.rowcount > 0
-
-
 def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
@@ -149,7 +149,10 @@ def clear_messages(db, ids):
 
 
 def restore_messages(db, ids):
-    db.executemany("UPDATE entries SET resolved_at = NULL WHERE id = ?", [(entry_id,) for entry_id in ids])
+    db.executemany(
+        "UPDATE entries SET resolved_at = NULL WHERE id = ? AND session_id IN (SELECT session_id FROM ships WHERE status != 'left')",
+        [(entry_id,) for entry_id in ids],
+    )
 
 
 def save_title(db, entry_id, title):
@@ -157,12 +160,11 @@ def save_title(db, entry_id, title):
 
 
 def close_pull_request(db, pull_request):
-    resolve_entry(db, pull_request["id"])
-    for report in db.execute(
+    reports = db.execute(
         "SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (pull_request["session_id"],)
-    ).fetchall():
-        if find_pull_request_mention(pull_request["url"], report["text"]):
-            resolve_entry(db, report["id"])
+    ).fetchall()
+    mentions = [report["id"] for report in reports if find_pull_request_mention(pull_request["url"], report["text"])]
+    clear_messages(db, [pull_request["id"], *mentions])
 
 
 def mark_ship_left(db, session_id):
@@ -193,7 +195,7 @@ def read_first_line(text):
 
 def strip_markdown(line):
     line = re.sub(r"\[([^\]]+)\]\([^)\s]+\)", r"\1", line)
-    return re.sub(r"^(?:#{1,6}|[>*-])\s+|\*\*|`", "", line)
+    return re.sub(r"^(?:#{1,6}|[>*-]|\d+[.)])\s+|\*\*|`", "", line)
 
 
 def split_first_sentence(text):
@@ -206,7 +208,7 @@ def split_first_sentence(text):
 
 
 def find_question_sentence(text):
-    sentences = re.split(r"(?<=[.!?])\s+", " ".join(strip_markdown(line.strip()) for line in text[:SUMMARY_SOURCE_LIMIT].splitlines()).strip())
+    sentences = re.split(r"(?<=[!?])\s+|(?<=\.)\s+(?![a-z])", " ".join(strip_markdown(line.strip()) for line in text[:SUMMARY_SOURCE_LIMIT].splitlines()).strip())
     return next((sentence for sentence in sentences if sentence.endswith("?")), split_first_sentence(text)[0])
 
 
@@ -261,7 +263,7 @@ def describe_ship(ship, messages):
 
 def list_planets(db, ships):
     """The repos with a running ship, each with a number that stays its own: the order the log first saw them in."""
-    repos = [row["repo"] or "unknown" for row in db.execute("SELECT repo FROM ships GROUP BY repo ORDER BY MIN(rowid)")]
+    repos = [row["planet"] for row in db.execute("SELECT COALESCE(NULLIF(repo, ''), 'unknown') AS planet FROM ships GROUP BY planet ORDER BY MIN(rowid)")]
     running = {ship["repo"] for ship in ships}
     return [{"name": repo, "look": look} for look, repo in enumerate(repos) if repo in running]
 

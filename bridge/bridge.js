@@ -11,6 +11,7 @@ const shownReports = new Set();
 let fleet = { paired: false, planets: [], ships: [], messages: [] };
 let clearedMessages = [];
 let lastClear = null;
+let shownMessage;
 let refreshCount = 0;
 
 // What the page holds
@@ -86,15 +87,16 @@ function openMessage(message) {
   drawBridge();
   const reader = findElement("reader");
   if (matchMedia("(max-width: 900px)").matches) reader.scrollIntoView();
-  else if (!view.session) reader.scrollTop = 0;
-  else reader.querySelector(`[data-report="${message.id}"]`)?.scrollIntoView({ block: "nearest" });
+  else if (view.session) reader.querySelector(`[data-report="${message.id}"]`)?.scrollIntoView();
 }
 
 function zoomTo(planet = null, session = null) {
-  leaveShip(session);
+  const { open } = view, staysInView = !view.session && open && findShip(open.session_id)?.repo === planet;
+  leaveShip(session || (staysInView ? open.session_id : null));
   startZoom(planet, session);
   Object.assign(view, { planet, session, words: "", talking: null, tab: view.tab === "done" ? "done" : "all" });
   findElement("search").value = "";
+  findElement("rows").scrollTop = 0;
   if (view.open && !(matchZoom(view.open) && (view.tab === "done" || checkWaiting(view.open)))) view.open = null;
   openFirstMessage();
   drawBridge();
@@ -103,6 +105,7 @@ function zoomTo(planet = null, session = null) {
 async function pickTab(tab) {
   Object.assign(view, { tab, talking: null });
   lastClear = null;
+  findElement("rows").scrollTop = 0;
   if (tab === "done" || view.open?.resolved_at || (tab !== "all" && view.open && findKind(view.open) !== tab)) view.open = null;
   openFirstMessage();
   drawBridge();
@@ -117,7 +120,6 @@ function openFirstMessage(rows = listRows()) {
 function openNextMessage(rows) {
   const index = rows.findIndex(({ message }) => message.id === view.open.id);
   view.open = null;
-  findElement("reader").scrollTop = 0;
   openFirstMessage([...rows.slice(index + 1), ...rows.slice(0, Math.max(index, 0))]);
 }
 
@@ -144,14 +146,17 @@ function markReportsRead(reports) {
   return clearMessages(reports, `${KINDS.report.describe(reports.length)}${from} marked read.`);
 }
 
+/** Puts messages back and opens `open` again, unless you opened something else meanwhile. */
 async function restoreMessages(ids, open = null) {
+  const before = view.open?.id;
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
+  forgetReports(ids);
+  if (view.open?.id === before && (open ? matchZoom(open) : ids.includes(before))) {
+    view.open = open;
+    if (open?.kind === "report" && !open.resolved_at) showReport(open, true);
+  }
   await refreshBridge();
-  view.open = fleet.messages.find(({ id }) => id === open?.id) || null;
-  if (view.open?.kind === "report") showReport(view.open, true);
-  openFirstMessage();
-  drawBridge();
 }
 
 // The list
@@ -181,7 +186,7 @@ function drawRow({ message, earlier }, container) {
   const text = makeElement("span", { class: "row-text" }, title);
   makeElement("b", { text: message.title }, text);
   if (message.preview) text.append(` ${message.preview}`);
-  makeElement("time", { text: describeAge(message.resolved_at || message.created_at) }, title);
+  makeAge(message.resolved_at || message.created_at, title);
   if (view.session) return;
   const source = makeElement("div", { class: "row-source" }, row);
   if (ship) {
@@ -221,14 +226,15 @@ function drawShipList(container) {
     drawShip(ship, row);
     const text = makeElement("div", { class: "row-text" }, row);
     makeElement("b", { text: ship.name }, text);
-    text.append(` at ${ship.repo}. ${STATES[ship.state]}, ${describeAge(ship.since)}.`);
+    text.append(` at ${ship.repo}. ${STATES[ship.state]}, `);
+    makeAge(ship.since, text);
   }
 }
 
 function drawInbox() {
   findElement("controls").hidden = !fleet.paired;
   if (!fleet.paired) {
-    redrawElement("rows", [view.planet, view.session, fleet.ships.map(ship => [ship, describeAge(ship.since)])], drawShipList);
+    redrawElement("rows", [view.planet, view.session, fleet.ships], drawShipList);
     return;
   }
   const search = findElement("search"), place = findShip(view.session)?.name || view.planet || "all planets";
@@ -243,7 +249,7 @@ function drawInbox() {
     makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
   });
   const rows = listRows();
-  const shown = rows.map(row => [row, checkRowOpen(row), describeAge(row.message.resolved_at || row.message.created_at), findShip(row.message.session_id)]);
+  const shown = rows.map(row => [row, checkRowOpen(row), findShip(row.message.session_id)]);
   redrawElement("rows", [view, shown, fleet.planets], container => drawRows(container, rows));
 }
 
@@ -258,7 +264,10 @@ function drawReaderHeading(heading) {
     drawShip(ship, button);
     button.append(name);
   } else makeElement("b", { text: name }, heading);
-  if (repo) makeElement("span", { text: `at ${repo}, ${view.talking ? STATES[ship.state].toLowerCase() : describePastAge(view.open.created_at)}` }, heading);
+  if (repo) {
+    const place = makeElement("span", { text: `at ${repo}, ${view.talking ? STATES[ship.state].toLowerCase() : ""}` }, heading);
+    if (!view.talking) makeAge(view.open.created_at, place, { "data-past": "" });
+  }
   if (view.talking) {
     makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
     return;
@@ -275,6 +284,7 @@ function describeEmptyReader() {
   if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
   if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];
   if (view.tab === "done") return ["Pick a message to read it again", "The list holds the last ones you answered, read or dismissed."];
+  if (!listRows().length && fleet.messages.some(matchZoom)) return ["Nothing to open here", "The tab or the search hides the messages waiting on you.", orders];
   if (reports) return [KINDS.report.describe(reports) + (ship ? ` from ${ship.name}` : view.planet ? ` from ${view.planet}` : ""), "Pick one in the list to read it.", orders];
   if (ship) return [`${ship.name} needs nothing from you`, orders];
   return [view.planet ? `Nothing waits on you at ${view.planet}` : "Nothing waits on you", "The next message shows up in the list."];
@@ -297,18 +307,19 @@ function drawReader() {
   findElement("reader").style.setProperty("--kind", `var(--${color})`);
   findElement("card").hidden = Boolean(talking);
   findElement("scroll").hidden = !talking;
-  const ages = [open, ...listShipMessages(session)].map(message => message && describeAge(message.created_at));
-  const waiting = open && checkWaiting(open), messages = listShipMessages(session);
-  redrawElement("reader-heading", [talking, view.session, open, findShip(session), messages.map(({ id }) => id), ages[0]], drawReaderHeading);
+  const waiting = open && checkWaiting(open), messages = listShipMessages(session), ship = findShip(session);
+  if (shownMessage !== open?.id) findElement("reader").scrollTop = 0;
+  shownMessage = open?.id;
+  redrawElement("reader-heading", [talking, view.session, open, ship, messages.map(({ id }) => id)], drawReaderHeading);
   if (talking) {
     // Both show the same unsent answers, so the card is drawn again when the conversation closes.
     delete drawn.card;
     drawWaitingHails();
     return;
   }
-  pauseClicks("card", [open?.id, open?.request?.key]);
-  const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports], ages];
-  const content = open ? [open, waiting, view.session, findShip(session)?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
+  pauseClicks("card", [open?.id, open?.request?.key, sentAnswers.get(open?.id)]);
+  const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
+  const content = open ? [open, waiting, view.session, Boolean(ship), open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
   redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
 }
 
@@ -323,6 +334,7 @@ function drawBridge() {
   drawMap();
   drawInbox();
   drawReader();
+  updateAges();
 }
 
 function followFleet(rows) {
@@ -333,10 +345,8 @@ function followFleet(rows) {
   }
   if (view.planet && !fleet.planets.some(({ name }) => name === view.planet)) view.planet = null;
   if (!fleet.paired) view.open = null;
-  for (const message of fleet.messages) {
-    if (message.id === view.open?.id) view.open = message;
-    if (openedReports.has(message.id)) openedReports.set(message.id, message);
-  }
+  view.open = (view.open?.resolved_at ? clearedMessages : fleet.messages).find(({ id }) => id === view.open?.id) || view.open;
+  for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
   if (view.open && !view.open.resolved_at && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextMessage(rows);
   openFirstMessage();
 }

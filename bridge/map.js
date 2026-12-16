@@ -34,10 +34,10 @@ function drawMarks(counts, parent) {
   }
 }
 
-function drawPlace([left, top], name, counts, onClick, parent) {
+function drawPlace([left, top], { id, name }, counts, onClick, parent) {
   const words = counts.length ? describeCounts(counts) : "nothing waiting";
   const place = makeButton(undefined, onClick, {
-    class: "place", "aria-label": `Show only ${name}: ${words}`, "data-field": `place ${name}`, style: { left: `${left}%`, top: `${top}%` },
+    class: "place", "aria-label": `Show only ${name}: ${words}`, "data-field": `place ${id}`, style: { left: `${left}%`, top: `${top}%` },
   }, parent);
   const picture = makeElement("span", {}, place);
   makeElement("span", { class: "place-name", text: name }, place);
@@ -50,7 +50,7 @@ function drawAllPlanets(scene) {
   scene.style.setProperty("min-width", `${fleet.planets.length * 100}px`);
   fleet.planets.forEach((planet, index) => {
     const counts = countKinds(fleet.messages.filter(message => findShip(message.session_id)?.repo === planet.name));
-    const picture = drawPlace(placePlanet(index, fleet.planets.length), planet.name, counts, () => zoomTo(planet.name), scene);
+    const picture = drawPlace(placePlanet(index, fleet.planets.length), { id: planet.name, name: planet.name }, counts, () => zoomTo(planet.name), scene);
     picture.className = "orbit";
     drawPlanet(planet, picture);
     fleet.ships.filter(ship => ship.repo === planet.name).slice(0, 5).forEach((ship, position) => {
@@ -60,24 +60,15 @@ function drawAllPlanets(scene) {
   });
 }
 
-function drawOrbit(scene) {
-  const namespace = "http://www.w3.org/2000/svg", svg = document.createElementNS(namespace, "svg"), path = document.createElementNS(namespace, "ellipse");
-  const attributes = { viewBox: "0 0 900 380", preserveAspectRatio: "none", "aria-hidden": "true", fill: "none", stroke: "#5670ab", "stroke-width": 3, "stroke-dasharray": "8 10" };
-  for (const [name, value] of Object.entries(attributes)) svg.setAttribute(name, value);
-  for (const [name, value] of Object.entries({ cx: 450, cy: 190, rx: 330, ry: 120 })) path.setAttribute(name, value);
-  svg.appendChild(path);
-  scene.appendChild(svg);
-}
-
 function drawPlanetShips(scene, planet) {
   const ships = fleet.ships.filter(ship => ship.repo === planet.name);
   scene.classList.add("scene-ships");
   scene.style.setProperty("min-width", `${Math.max(640, ships.length > SHIP_SPOTS.length ? ships.length * 110 : 0)}px`);
   drawPlanet(planet, scene);
-  drawOrbit(scene);
+  makeElement("span", { class: "ring" }, scene);
   ships.forEach((ship, index) => {
     const counts = countKinds(listShipMessages(ship.session_id));
-    const picture = drawPlace(placeShip(index, ships.length), ship.name, counts, () => zoomTo(planet.name, ship.session_id), scene);
+    const picture = drawPlace(placeShip(index, ships.length), { id: ship.session_id, name: ship.name }, counts, () => zoomTo(planet.name, ship.session_id), scene);
     picture.className = "bob";
     drawShip(ship, picture);
   });

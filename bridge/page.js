@@ -35,7 +35,7 @@ function redrawElement(id, content, draw) {
   draw(container);
   Object.assign(container, { scrollTop, scrollLeft });
   const target = field ? container.querySelector(`[data-field="${CSS.escape(field)}"]`) : null;
-  target?.focus({ preventScroll: true });
+  (target || focused && container)?.focus({ preventScroll: true });
   if (typeof caret === "number") target?.setSelectionRange?.(caret, caret);
 }
 
@@ -58,6 +58,18 @@ function describeAge(seconds) {
 function describePastAge(seconds) {
   const age = describeAge(seconds);
   return age === "now" ? "just now" : `${age} ago`;
+}
+
+/** An age that stays current by itself, so time passing doesn't draw the part around it again. */
+function makeAge(seconds, parent, attrs) {
+  return makeElement("time", { "data-at": seconds, ...attrs }, parent);
+}
+
+function updateAges() {
+  for (const element of document.querySelectorAll("time[data-at]")) {
+    const age = ("past" in element.dataset ? describePastAge : describeAge)(element.dataset.at);
+    if (element.textContent !== age) element.textContent = age;
+  }
 }
 
 // With no tokenizer for HTML, marked shows it as text.
