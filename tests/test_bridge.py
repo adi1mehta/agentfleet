@@ -858,8 +858,8 @@ def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_blo
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
     settings = json.loads((claude_home / "settings.json").read_text())
     assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)"]}
-    env["PATH"] = f"{fleet.tmp_path / '.local' / 'bin'}:{fleet.env['PATH']}"
-    assert subprocess.run(["agentfleet", "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
+    command = fleet.tmp_path / ".local" / "bin" / "agentfleet"
+    assert subprocess.run([str(command), "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
 
     stop = json.dumps(build_event("Stop", last_assistant_message="Refunds are in."))
     subprocess.run(["sh", "-c", stop_command], input=stop, env=env, check=True, capture_output=True, text=True)
@@ -2319,6 +2319,24 @@ def test_a_reply_sent_back_for_a_step_stays_a_report_when_the_ship_then_asks(fle
     assert [report["text"] for report in list_reports(state)] == [STEP_REPLY, STEP_REPLY]
 
 
+def test_a_reply_sent_back_for_a_step_stays_a_report_when_its_turn_is_interrupted(fleet):
+    start_two_ships(fleet)
+    assert fleet.end_turn(STEP_REPLY)
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>"))
+    fleet.end_turn("The build passed.")
+    with fleet.start_bridge() as bridge:
+        assert read_report_texts(bridge) == ["The build passed.", STEP_REPLY]
+
+
+def test_a_reply_sent_back_for_its_question_only_is_no_report(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    assert "AskUserQuestion" in fleet.end_turn(f"{STEP_REPLY}\n\nShall I start on the docs?")
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+    with fleet.start_bridge() as bridge:
+        assert read_report_texts(bridge) == []
+
+
 def test_a_ship_with_nothing_to_file_ends_its_turn(fleet):
     start_two_ships(fleet)
     assert fleet.end_turn(STEP_REPLY)
@@ -2371,7 +2389,7 @@ def test_a_step_is_noticed_however_the_reply_puts_it(fleet, message):
 @pytest.mark.parametrize("message", [
     "Refunds are in, and the tests pass.", "I added the secret to the CI settings and deleted the old one.",
     "PR 7 is ready for you to review.", "The export now has a column for each tax rate.",
-    "Once you've merged it, I'll delete the branch and the worktree.", "The total now updates after you save the form.",
+    "Once you've merged it, I'll delete the branch and the worktree.", "The pull request is waiting for you.\n\nNext I'll add the refund page.", "The total now updates after you save the form.",
 ])
 def test_a_reply_without_a_step_ends_the_turn(fleet, message):
     start_two_ships(fleet)
@@ -2402,7 +2420,7 @@ def test_done_asks_the_ship_to_check_the_step_and_reads_nothing_else(fleet):
         [step] = list_steps(bridge.read_fleet())
         assert bridge.finish_step(step) == 200
         order = fleet.read_order(hook)
-        assert "\n> Revoke the test API key\n> After it: The key is listed as revoked\n> \n> Go ahead.\n" in order and "agentfleet step --help" in order
+        assert "\n> Revoke the test API key\n> How: Open the provider's dashboard\n> After it: The key is listed as revoked\n> \n> Go ahead.\n" in order and "agentfleet step --help" in order
         state = bridge.read_fleet()
         assert list_steps(state) == [] and find_ship(state, "checkout")["in_turn"]
         assert [report["text"] for report in list_reports(state)] == ["Refunds are in."]
@@ -2454,6 +2472,27 @@ def test_a_check_its_ship_never_took_keeps_the_step(fleet):
         assert ([order["step_id"] for order in list_orders(state, returned=True)], list_steps(state)) == ([left["id"]], [])
     with fleet.start_bridge() as restarted:
         assert [step["id"] for step in list_steps(restarted.read_fleet())] == [left["id"]]
+
+
+def test_a_step_that_changes_while_its_check_waits_drops_the_check(fleet):
+    start_two_ships(fleet, "busy")
+    fleet.file_step()
+    fleet.file_step("Create a sign-in client")
+    fleet.start_orders_hook()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship()
+        bridge.wait_for_listening_ship()
+        changed, closed = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(changed) == bridge.finish_step(closed) == 200
+        fleet.file_step()
+        state = bridge.read_fleet()
+        assert (list_steps(state), len(list_orders(state))) == ([], 2)
+
+        fleet.file_step(how="Open Developers, then API keys", session="s2")
+        fleet.run_command("step", "close", str(closed["id"]), "It exists already")
+        state = bridge.read_fleet()
+        assert [step["options"]["how"] for step in list_steps(state)] == ["Open Developers, then API keys"]
+        assert state["orders"] == []
 
 
 def test_pressing_done_twice_asks_for_one_check(fleet):
@@ -2696,8 +2735,8 @@ def test_a_restart_before_the_ship_takes_the_check_puts_the_step_back(fleet, ope
 
 
 @pytest.mark.parametrize("args", [
-    ("step",), ("step", "Revoke the test API key"), ("step", " ", "--how", "Open it", "--check", "It is gone"),
-    ("step", "Revoke the key", "--how", " ", "--check", "It is gone"), ("step", "close", "x", "Not needed"), ("step", "close", "1"),
+    ("step",), ("step", "Revoke the test API key"), ("step", "Revoke the test API key", "--how", "Open it"), ("step", " ", "--how", "Open it", "--check", "It is gone"),
+    ("step", "Revoke the key", "--how", " ", "--check", "It is gone"), ("step", "close", "x", "Not needed"), ("step", "close", "1"), ("step", "close", "1", " "),
     ("step", "Revoke " * 40, "--how", "Open it", "--check", "It is gone"),
 ])
 def test_an_incomplete_step_is_refused_with_how_to_type_it(fleet, args):

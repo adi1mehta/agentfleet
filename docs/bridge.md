@@ -65,6 +65,7 @@ agentfleet step close 14 'It no longer works, I tried it'
 | You press Done | The step leaves the list, and its ship gets an order to check it: at once, or "Queued" until its turn ends. The card says beforehand when nobody will check, because the ship left or can't take orders |
 | The ship checks and it isn't right | The ship files the step again with what it found |
 | You press Dismiss | The step leaves the list for good: a session that files its title again at that planet is told when you dismissed it, and nothing appears |
+| A session closes the step, or files it again with other words, while the check is queued | The check is dropped. A step with new words is back in the list, since you haven't done what it says now |
 | You press Undo, or × on the queued check | The step is back in its place, and the ship no longer gets the check unless it has just taken it |
 | A session closes a step with a reason | The step leaves the list. The session is told to say so in its reply, and the fleet log keeps the reason |
 

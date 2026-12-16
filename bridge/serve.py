@@ -208,7 +208,8 @@ class AnswerDesk:
 
 
 def write_check_order(step):
-    quote = "\n".join(f"> {line}" for line in f"{step['title']}\nAfter it: {step['options']['check']}".splitlines())
+    text = f"{step['title']}\nHow: {step['options']['how']}\nAfter it: {step['options']['check']}"
+    quote = "\n".join(f"> {line}" for line in text.splitlines())
     return CHECK_ORDER.format(quote=quote)
 
 
@@ -237,6 +238,15 @@ class OrderDesk:
 
     def list_step_ids(self):
         return {order["step_id"] for order in self.list_orders()}
+
+    def drop_outdated_checks(self, steps):
+        """Drop the check of a step that a session closed, or filed again with other words, since you did what the old ones said."""
+        current = {(step["id"], step["session_id"], write_check_order(step)) for step in steps}
+        with self.lock:
+            self.orders = [
+                order for order in self.orders
+                if order["step_id"] is None or (order["step_id"], order["session_id"], order["text"]) in current
+            ]
 
     def list_orders(self):
         with self.lock:
@@ -287,9 +297,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(404, "text/plain", b"not found")
 
     def send_fleet(self):
-        # Read the orders first: a ship that takes one in between has settled its step by the time the log is read.
-        queued = self.server.orders.list_orders()
         db = fleet_log.open_log()
+        self.server.orders.drop_outdated_checks(fleet_log.list_open_steps(db))
+        # Read the orders before the messages, so a step whose check is taken in between stays off the list.
+        queued = self.server.orders.list_orders()
         state = fleet_log.read_fleet(db)
         orders = [fleet_log.describe_order(db, order) for order in queued]
         db.close()
@@ -379,6 +390,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             with db:
                 # Wait for the log before taking the order, so you can take it back until it goes.
                 db.execute("BEGIN IMMEDIATE")
+                desk.drop_outdated_checks(fleet_log.list_open_steps(db))
                 if fleet_log.check_between_turns(db, session_id):
                     order = desk.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
                 if order:
@@ -407,6 +419,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         with db:
             # Two clicks at once, or a session closing the step, wait for each other here.
             db.execute("BEGIN IMMEDIATE")
+            desk.drop_outdated_checks(fleet_log.list_open_steps(db))
             step = fleet_log.find_open_step(db, step_id)
             asked = bool(step and step["running"] and desk.check_listening(step["session_id"]))
             open_still = step and not (asked and step_id in desk.list_step_ids())

@@ -123,6 +123,14 @@ def add_entry(db, session_id, kind, text, options=None, url=None, request_key=No
     )
 
 
+def extend_last_report(db, session_id, text):
+    """Add text to the ship's last report; return False when you have read it."""
+    return db.execute(
+        "UPDATE entries SET text = text || ? WHERE id = (SELECT MAX(id) FROM entries WHERE session_id = ? AND kind = 'report') AND resolved_at IS NULL",
+        (f"\n\n{text.strip()}", session_id),
+    ).rowcount > 0
+
+
 def find_pull_request_mention(url, text):
     repo, number = url.split("/")[-3], url.split("/")[-1]
     return re.search(
@@ -160,7 +168,7 @@ def clear_prompts(db, session_id, running_agents=None):
 
 def record_order(db, session_id, order):
     """Start the ship's turn. An order you typed becomes its last, and clears the question and reports that were open when you sent it."""
-    save_ship(db, session_id, status="working", in_turn=True, used_steps=None)
+    save_ship(db, session_id, status="working", in_turn=True, sent_back=None, used_steps=None)
     if order["step_id"]:
         settle_step(db, order["step_id"], "done")
         return
@@ -350,7 +358,7 @@ def read_ship(db, session_id):
 
 
 def read_sent_back(db, session_id):
-    """The reply that went back to the ship for its question, until it opens a picker or its turn ends."""
+    """The reply that went back to the ship, until it opens a picker or its turn ends; empty when a report already has it."""
     ship = read_ship(db, session_id)
     return ship["sent_back"] if ship else None
 
@@ -426,4 +434,4 @@ def find_open_step(db, step_id):
 
 
 def settle_step(db, step_id, outcome):
-    db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ? AND resolved_at IS NULL", (time.time(), outcome, step_id))
+    db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (time.time(), outcome, step_id))

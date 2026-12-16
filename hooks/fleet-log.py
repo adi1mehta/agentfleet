@@ -65,13 +65,6 @@ def check_step_left(message):
     return bool(TYPED_COMMAND.search(message))
 
 
-def keep_sent_back_reply(db, session):
-    """Report a reply that went back for a step when the ship asks you something next: what it asks would replace the reply."""
-    reply = fleet_log.read_sent_back(db, session)
-    if reply and check_step_left(reply):
-        fleet_log.add_entry(db, session, "report", reply)
-
-
 def describe_tool_call(tool_name, tool_input):
     detail = next((str(tool_input[key]) for key in TOOL_DETAIL_KEYS if tool_input.get(key)), "")
     return f"{tool_name}: {fleet_log.read_first_line(detail)[:200]}" if detail else tool_name
@@ -114,7 +107,6 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
-        keep_sent_back_reply(db, session)
         fleet_log.save_ship(db, session, cwd, sent_back=None)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
@@ -153,11 +145,12 @@ def record_event(db, event):
         reasons = [QUESTION_REASON] if question else []
         if check_step_left(message) and not fleet_log.check_steps_used(db, session) and shutil.which("agentfleet"):
             reasons.append(STEP_REASON)
-        if name == "Stop" and reasons and waiting.check_terminal_session() and not sent_back:
-            fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=message)
+        if name == "Stop" and reasons and waiting.check_terminal_session() and sent_back is None:
+            # Report a reply with a step now, so it stays whatever the ship does next; a question's reply gives way to its picker.
+            if STEP_REASON in reasons:
+                fleet_log.add_entry(db, session, "report", message)
+            fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back="" if STEP_REASON in reasons else message)
             return "\n\n".join(reasons)
-        if question:
-            keep_sent_back_reply(db, session)
         fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None)
         if name == "StopFailure":
             fleet_log.return_orders(db, session)
@@ -165,7 +158,7 @@ def record_event(db, event):
         if question:
             fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
-        elif sent_back or message.strip():
+        elif (sent_back or message.strip()) and not (sent_back == "" and fleet_log.extend_last_report(db, session, message)):
             fleet_log.add_entry(db, session, "report", f"{sent_back or ''}\n\n{message}".strip())
     elif name == "SessionEnd":
         fleet_log.save_ship(db, session, orders_hook=None)
