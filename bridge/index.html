@@ -3,402 +3,110 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agentfleet bridge</title>
+<title>Bridge</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath d='M3 20L14 13L31 17L38 20L31 23L14 27Z M12 14L7 8M12 26L7 32' fill='none' stroke='%236ea8ff' stroke-width='3'/%3E%3C/svg%3E">
 <style>
 :root {
-  --bg: #070b17; --panel: #0e1424; --line: #1d2740; --text: #e6ebf5; --muted: #8b95ab;
-  --working: #4c9bff; --report: #39c07f; --asks: #ff5a5f; --idle: #7d8799;
+  color-scheme: dark;
+  --bg: #070b17; --panel: #0e1424; --line: #1d2740; --text: #e6ebf5; --muted: #98a3b9; --button: #17203a;
+  --hailing: #ff6b82; --docking: #b69cf0; --reporting: #3fd0b5; --underway: #6ea8ff; --standing_by: #8b95ab;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-header { display: flex; align-items: center; gap: 18px; padding: 14px 22px; border-bottom: 1px solid var(--line); }
-.brand { font-weight: 700; font-size: 17px; letter-spacing: .02em; }
-.brand span { color: var(--muted); font-weight: 500; }
-.counts { display: flex; gap: 8px; flex-wrap: wrap; }
-.chip { padding: 3px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; }
-.chip b { margin-left: 4px; }
-button.chip { font-family: inherit; }
-.picked-ring { fill: none; stroke: #fff; stroke-width: 1.5; stroke-dasharray: 3 3; }
-.chip.hails b { color: var(--asks); } .chip.reports b { color: var(--report); } .chip.idle b { color: var(--idle); } .chip.working b { color: var(--working); }
-.updated { margin-left: auto; color: var(--muted); font-size: 12px; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; min-height: calc(100vh - 56px); }
-.chart { position: relative; padding: 10px; }
-.chart svg { width: 100%; height: auto; display: block; }
-.legend { display: flex; gap: 16px; padding: 4px 12px 12px; color: var(--muted); font-size: 12px; }
-.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
-.empty { color: var(--muted); padding: 40px 20px; text-align: center; }
-aside { border-left: 1px solid var(--line); padding: 16px 18px; overflow-y: auto; max-height: calc(100vh - 56px); }
-aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 6px 0 10px; }
-aside h2 + div { margin-bottom: 22px; }
-.card { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--idle); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
-.card.hail { border-left-color: var(--asks); } .card.report { border-left-color: var(--report); }
-.card.picked { outline: 1px solid var(--working); }
-.meta { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
-.meta b { color: var(--text); font-weight: 600; }
-.kind { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 4px; margin-right: 6px; background: rgba(255, 90, 95, .15); color: var(--asks); }
-.text { white-space: pre-wrap; word-break: break-word; }
-.report .text, .kind-pr .text { max-height: 8.7em; overflow: hidden; }
-.card.open .text { max-height: none; }
-.question { margin-top: 8px; font-weight: 600; }
-.options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
-.options span { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 12px; }
-.actions { display: flex; gap: 10px; margin-top: 8px; }
-button, .card a { background: none; border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; text-decoration: none; }
-button:hover, .card a:hover { border-color: var(--muted); }
-.mark-all { margin-bottom: 10px; }
-.pairing { margin: 0 0 16px; padding: 8px 10px; border: 1px dashed var(--muted); border-radius: 6px; color: var(--muted); font-size: 12px; }
-.request { white-space: pre-wrap; word-break: break-word; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; background: #0a0f1d; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 6px 0 0; }
-.options button.chosen { border-color: var(--working); background: rgba(76, 155, 255, .18); }
-.typed { width: 100%; margin-top: 6px; background: #0a0f1d; border: 1px solid var(--line); border-radius: 6px; color: var(--text); padding: 4px 8px; font: inherit; font-size: 12px; }
-.hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
-button.primary { border-color: var(--working); }
-button:disabled { opacity: .45; cursor: default; }
-.none { color: var(--muted); font-size: 13px; }
-.ship { cursor: pointer; }
-.ship text { fill: var(--muted); font-size: 13px; }
-.repo { fill: #fff; font-size: 15px; font-weight: 700; paint-order: stroke; stroke: #070b17; stroke-width: 3px; }
-.ship.asks text { fill: var(--text); }
-.pulse { fill: none; stroke: var(--asks); animation: pulse 1.6s ease-out infinite; transform-box: fill-box; transform-origin: center; }
-@keyframes pulse { from { opacity: .9; transform: scale(.6); } to { opacity: 0; transform: scale(1.8); } }
-@media (max-width: 900px) { main { grid-template-columns: 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); max-height: none; } }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--underway); outline-offset: 1px; }
+a[href] { color: var(--underway); }
+header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+header h1 { margin: 0; font-size: 17px; }
+header h1 span, #summary { color: var(--muted); font-weight: 400; }
+#trouble { margin-left: auto; color: var(--hailing); font-size: 13px; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); }
+
+/* Fleet list */
+#fleet { overflow-y: auto; border-right: 1px solid var(--line); padding: 6px 10px 20px; }
+#fleet h2 { margin: 16px 10px 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 0 10px; align-items: center; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.row:hover { background: var(--panel); }
+.row[aria-current="true"] { background: var(--button); }
+.row-name { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.row b, .row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row b { font-weight: 600; }
+.row span, .row time, .row small { color: var(--muted); font-size: 13px; }
+.row small { grid-column: 2 / -1; }
+.ship-mark { width: 22px; height: 11px; fill: none; stroke: var(--state); stroke-width: 2.4; }
+
+/* Channel */
+#channel { display: flex; flex-direction: column; min-height: 0; }
+#channel h2 { margin: 0; padding: 12px 28px; font-size: 16px; border-bottom: 1px solid var(--line); }
+#channel h2 span { color: var(--muted); font-weight: 400; }
+#scroll { flex: 1; overflow-y: auto; overflow-anchor: none; padding: 20px 28px 32px; }
+#scroll > * { max-width: 780px; }
+.notice { margin: 24px 28px; max-width: 560px; color: var(--muted); }
+.prompt, .answer { margin: 18px 0; padding: 10px 14px; border-radius: 10px; background: var(--button); white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer b { display: block; margin-bottom: 2px; font-weight: 400; color: var(--muted); font-size: 13px; }
+.note, .steps, .event { margin: 6px 0; color: var(--muted); font-size: 13px; }
+.reply { margin: 18px 0; }
+.said { overflow-wrap: anywhere; }
+.said > :first-child { margin-top: 0; } .said > :last-child { margin-bottom: 0; }
+.said h1, .said h2, .said h3, .said h4 { margin: 20px 0 8px; padding: 0; border: 0; font-size: 16px; }
+.said p, .said ul, .said ol { margin: 10px 0; } .note.said p { margin: 4px 0; }
+.said ul, .said ol { padding-left: 24px; } .said li { margin: 4px 0; }
+.said code, .request { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.said code { padding: 1px 5px; border-radius: 4px; background: var(--panel); } .note.said code { font-size: 12px; }
+.said pre { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow-x: auto; }
+.said pre code { padding: 0; background: none; }
+.said table { display: block; overflow-x: auto; border-collapse: collapse; }
+.said th, .said td { padding: 5px 12px 5px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.said blockquote { margin: 10px 0; padding-left: 14px; border-left: 2px solid var(--line); color: var(--muted); }
+
+/* What waits on you, after the last message */
+.waiting { margin: 18px 0 0; padding: 14px 16px; border: 1px solid var(--state); border-radius: 10px; background: var(--panel); }
+.waiting p { margin: 0 0 8px; overflow-wrap: anywhere; } .waiting p:last-child { margin: 0; }
+.question { font-weight: 600; } .question:not(:first-child) { margin-top: 18px; }
+.hint { color: var(--muted); font-size: 13px; }
+.option { display: block; width: 100%; margin: 6px 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--button); text-align: left; }
+.option:hover:not(:disabled) { border-color: var(--muted); }
+.option[aria-pressed="true"] { border-color: var(--underway); box-shadow: inset 0 0 0 1px var(--underway); }
+.option small { display: block; color: var(--muted); font-size: 13px; }
+.typed { display: block; width: 100%; min-height: 40px; max-height: 200px; margin: 6px 0 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: inherit; font: inherit; resize: none; field-sizing: content; }
+.typed::placeholder { color: var(--muted); opacity: 1; }
+.request { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.actions button, .actions a[href] { padding: 6px 14px; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; text-decoration: none; }
+.actions .primary { border-color: transparent; background: var(--underway); color: #06101f; font-weight: 600; }
+.actions .quiet { border-color: transparent; color: var(--muted); }
+.actions .quiet:hover { color: var(--text); }
+.actions .quiet:first-child { padding-left: 0; }
+
+@media (max-width: 800px) {
+  main { grid-template-columns: 1fr; grid-template-rows: minmax(120px, 38vh) minmax(0, 1fr); }
+  #fleet { border-right: 0; border-bottom: 1px solid var(--line); }
+  #channel h2, #scroll { padding-left: 16px; padding-right: 16px; }
+  header { flex-wrap: wrap; gap: 2px 12px; }
+}
 </style>
 </head>
 <body>
 <header>
-  <div class="brand">agentfleet <span>bridge</span></div>
-  <div class="counts">
-    <span class="chip">Ships<b id="count-ships">0</b></span>
-    <span class="chip hails">Hails<b id="count-hails">0</b></span>
-    <span class="chip reports">Reports<b id="count-reports">0</b></span>
-    <span class="chip working">Working<b id="count-working">0</b></span>
-    <button class="chip idle" id="step-idle" title="Step through idle ships">Idle crew<b id="count-idle">0</b></button>
-  </div>
-  <div class="updated" id="updated"></div>
+  <h1>Bridge <span>agentfleet</span></h1>
+  <div id="summary"></div>
+  <div id="trouble" role="status"></div>
 </header>
 <main>
-  <section class="chart">
-    <svg id="chart" viewBox="0 0 1200 560" role="img" aria-label="Star chart of sessions around their repos"></svg>
-    <div class="legend">
-      <span><i style="background:var(--working)"></i>Working</span>
-      <span><i style="background:var(--asks)"></i>Asks you</span>
-      <span><i style="background:var(--report)"></i>Report unread</span>
-      <span><i style="background:var(--idle)"></i>Idle</span>
+  <nav id="fleet" aria-label="Fleet"></nav>
+  <section id="channel" aria-label="Channel">
+    <h2 id="ship-name" hidden></h2>
+    <p class="notice" id="notice" hidden></p>
+    <div id="scroll" tabindex="0" aria-label="Conversation" hidden>
+      <div id="messages"></div>
+      <div id="waiting"></div>
     </div>
   </section>
-  <aside>
-    <div class="pairing" id="pairing" hidden>To answer, dismiss or mark read here, open the link the bridge printed when you started it. Each link works once.</div>
-    <h2>Waiting on you</h2>
-    <div id="hails"></div>
-    <h2>Reports</h2>
-    <div id="reports"></div>
-  </aside>
 </main>
-<script>
-const SVG = "http://www.w3.org/2000/svg";
-const KIND_LABELS = { question: "Question", picker: "Picker", permission: "Permission", pr: "PR to merge" };
-const openCards = new Set();
-const drafts = {};
-const notices = {};
-let bridgeKey = localStorage.getItem("bridgeKey");
-let paired = false;
-let hailsShown = "";
-let pickedSession = null;
-let lastFleet = null;
-let idleStep = -1;
-
-function makeElement(tag, attrs = {}, parent) {
-  const el = tag.includes(":") || ["svg", "g", "circle", "ellipse", "path", "text", "title", "defs", "radialGradient", "stop", "rect"].includes(tag)
-    ? document.createElementNS(SVG, tag) : document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs)) {
-    if (key === "text") el.textContent = value; else el.setAttribute(key, value);
-  }
-  if (parent) parent.appendChild(el);
-  return el;
-}
-
-function hashText(text) {
-  let h = 2166136261;
-  for (const ch of text) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
-  return h >>> 0;
-}
-
-function makeRandom(seed) {
-  return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-}
-
-function describeAge(seconds) {
-  const age = Date.now() / 1000 - seconds;
-  if (age < 60) return "just now";
-  if (age < 3600) return `${Math.floor(age / 60)}m ago`;
-  if (age < 86400) return `${Math.floor(age / 3600)}h ago`;
-  return `${Math.floor(age / 86400)}d ago`;
-}
-
-function drawChart(fleet) {
-  const svg = document.getElementById("chart");
-  svg.replaceChildren();
-  const planets = fleet.planets;
-  const columns = Math.max(1, Math.min(3, planets.length));
-  const rows = Math.max(1, Math.ceil(planets.length / columns));
-  const width = 1200, cellHeight = 250, height = Math.max(560, rows * cellHeight + 40);
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-
-  const defs = makeElement("defs", {}, svg);
-  const random = makeRandom(7);
-  for (let i = 0; i < 170; i++) {
-    makeElement("circle", { cx: random() * width, cy: random() * height, r: random() * 1.2 + 0.2, fill: "#c9d4ff", opacity: random() * 0.6 + 0.15 }, svg);
-  }
-  if (!planets.length) {
-    makeElement("text", { x: width / 2, y: height / 2, "text-anchor": "middle", fill: "#8b95ab", "font-size": 16, text: "No ships in orbit. Start a Claude Code session and it appears here." }, svg);
-    return;
-  }
-
-  const ships = Object.fromEntries(fleet.ships.map(ship => [ship.session_id, ship]));
-  const margin = 100, cellWidth = (width - 2 * margin) / columns;
-  planets.forEach((planet, index) => {
-    const hue = hashText(planet.repo) % 360;
-    const column = index % columns, row = Math.floor(index / columns);
-    const jitter = makeRandom(hashText(planet.repo));
-    const cx = margin + cellWidth * (column + 0.5) + (jitter() - 0.5) * 30;
-    const cy = 30 + cellHeight * (row + 0.5) + (jitter() - 0.5) * 30;
-    const radius = Math.min(46, 26 + planet.ships.length * 4);
-    const orbit = radius + 44;
-
-    const gradient = makeElement("radialGradient", { id: `planet-${index}`, cx: "35%", cy: "35%", r: "70%" }, defs);
-    makeElement("stop", { offset: "0%", "stop-color": `hsl(${hue} 70% 72%)` }, gradient);
-    makeElement("stop", { offset: "70%", "stop-color": `hsl(${hue} 55% 38%)` }, gradient);
-    makeElement("stop", { offset: "100%", "stop-color": `hsl(${hue} 60% 16%)` }, gradient);
-
-    makeElement("ellipse", { cx, cy, rx: orbit, ry: orbit * 0.62, fill: "none", stroke: "#2a3656", "stroke-dasharray": "3 5" }, svg);
-    makeElement("circle", { cx, cy, r: radius, fill: `url(#planet-${index})` }, svg);
-    makeElement("text", { class: "repo", x: cx, y: cy + 5, "text-anchor": "middle", text: planet.repo }, svg);
-
-    const start = (hashText(planet.repo) % 360) * Math.PI / 180;
-    planet.ships.forEach((sessionId, n) => {
-      const ship = ships[sessionId];
-      const angle = start + (n * 2 * Math.PI) / planet.ships.length;
-      const x = cx + Math.cos(angle) * orbit, y = cy + Math.sin(angle) * orbit * 0.62;
-      const heading = (Math.atan2(Math.cos(angle) * 0.62, -Math.sin(angle)) * 180) / Math.PI;
-      const color = `var(--${ship.state})`;
-      const group = makeElement("g", { class: `ship ${ship.state}`, "data-session": sessionId }, svg);
-      makeElement("title", { text: `${ship.name}: ${ship.state}${ship.mission ? `\n${ship.mission}` : ""}` }, group);
-      if (ship.state === "asks") makeElement("circle", { class: "pulse", cx: x, cy: y, r: 14, "stroke-width": 2 }, group);
-      if (sessionId === pickedSession) makeElement("circle", { class: "picked-ring", cx: x, cy: y, r: 17 }, group);
-      makeElement("path", { d: "M 9 0 L -6 -6 L -3 0 L -6 6 Z", fill: color, transform: `translate(${x} ${y}) rotate(${heading})` }, group);
-      const label = ship.name.length > 20 ? `${ship.name.slice(0, 19)}…` : ship.name;
-      const across = Math.cos(angle), anchor = across > 0.3 ? "start" : across < -0.3 ? "end" : "middle";
-      const lx = cx + across * (orbit + 14), ly = cy + Math.sin(angle) * (orbit * 0.62 + 16) + 4;
-      makeElement("text", { x: lx, y: ly, "text-anchor": anchor, text: label }, group);
-      group.addEventListener("click", () => pickSession(sessionId));
-    });
-  });
-}
-
-function pickSession(sessionId) {
-  pickedSession = pickedSession === sessionId ? null : sessionId;
-  document.querySelectorAll(".card").forEach(card => card.classList.toggle("picked", card.dataset.session === pickedSession));
-  const first = document.querySelector(`.card[data-session="${pickedSession}"]`);
-  if (first) first.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  if (lastFleet) drawChart(lastFleet);
-}
-
-document.getElementById("step-idle").addEventListener("click", () => {
-  const idle = lastFleet ? lastFleet.ships.filter(ship => ship.state === "idle") : [];
-  if (!idle.length) return;
-  idleStep = (idleStep + 1) % idle.length;
-  pickedSession = null;
-  pickSession(idle[idleStep].session_id);
-});
-
-function drawMeta(card, entry, kindLabel) {
-  const meta = makeElement("div", { class: "meta" }, card);
-  if (kindLabel) makeElement("span", { class: "kind", text: kindLabel }, meta);
-  makeElement("b", { text: entry.ship }, meta);
-  meta.append(` · ${entry.repo || "unknown"} · ${describeAge(entry.created_at)}`);
-}
-
-function drawHails(hails, force) {
-  const shown = JSON.stringify([hails, [...openCards], paired, notices]);
-  if (shown === hailsShown && !force) return;
-  hailsShown = shown;
-  const box = document.getElementById("hails");
-  box.replaceChildren();
-  if (!hails.length) { makeElement("div", { class: "none", text: "Nothing waits on you." }, box); return; }
-  for (const hail of hails) {
-    const card = makeElement("div", { class: `card hail kind-${hail.kind}${openCards.has(hail.id) ? " open" : ""}`, "data-session": hail.session_id }, box);
-    drawMeta(card, hail, KIND_LABELS[hail.kind] || hail.kind);
-    const actions = makeElement("div", { class: "actions" });
-    if (hail.request && hail.kind === "picker") {
-      drawPicker(card, actions, hail);
-    } else if (hail.request) {
-      drawPermission(card, actions, hail);
-    } else if (hail.kind === "picker" && hail.options) {
-      for (const item of hail.options) {
-        makeElement("div", { class: "question", text: item.question }, card);
-        const options = makeElement("div", { class: "options" }, card);
-        for (const label of item.options) makeElement("span", { text: label }, options);
-      }
-    } else {
-      const text = makeElement("div", { class: "text", text: hail.text }, card);
-      if (text.scrollHeight > text.clientHeight || openCards.has(hail.id)) drawToggle(actions, hail.id);
-    }
-    if (paired && !hail.request && (hail.kind === "picker" || hail.kind === "permission")) {
-      makeElement("div", { class: "hint", text: "Answer it in the terminal: the session isn't waiting on the bridge for this one." }, card);
-    }
-    if (notices[hail.id]) makeElement("div", { class: "hint", text: notices[hail.id] }, card);
-    if (String(hail.url).startsWith("https://github.com/")) makeElement("a", { href: hail.url, target: "_blank", rel: "noopener", text: "Open the PR" }, actions);
-    const dismiss = makeElement("button", { text: "Dismiss", title: "Take it off the bridge. The session still waits for your answer in the terminal." }, actions);
-    dismiss.disabled = !paired;
-    dismiss.addEventListener("click", async () => {
-      await sendChange(`/api/entries/${hail.id}/resolve`);
-      refreshBridge(true);
-    });
-    card.appendChild(actions);
-  }
-}
-
-function drawPermission(card, actions, hail) {
-  const { tool_name: tool, tool_input: input } = hail.request;
-  if (input.description) makeElement("div", { class: "text", text: input.description }, card);
-  const { command, description, ...settings } = input;
-  const detail = tool === "Bash" && typeof command === "string"
-    ? command + (Object.keys(settings).length ? `\n${JSON.stringify(settings, null, 2)}` : "")
-    : JSON.stringify(input, null, 2);
-  makeElement("pre", { class: "request", text: `${tool}\n${detail}` }, card);
-  for (const [label, behavior] of [["Allow", "allow"], ["Deny", "deny"]]) {
-    const button = makeElement("button", { text: label, class: behavior === "allow" ? "primary" : "" }, actions);
-    button.disabled = !paired;
-    button.addEventListener("click", () => sendAnswer(hail, { behavior }));
-  }
-}
-
-function composeAnswers(hail) {
-  const answers = {};
-  for (const item of hail.request.tool_input.questions || []) {
-    const draft = drafts[hail.request.key][item.question];
-    const typed = draft.typed.trim();
-    const answer = item.multiSelect ? [...draft.chosen, typed].filter(Boolean).join(", ") : typed || draft.chosen[0];
-    if (!answer) return null;
-    answers[item.question] = answer;
-  }
-  return answers;
-}
-
-function drawPicker(card, actions, hail) {
-  const draft = drafts[hail.request.key] ||= {};
-  const send = makeElement("button", { text: "Send", class: "primary" });
-  const updateSend = () => { send.disabled = !paired || !composeAnswers(hail); };
-  for (const item of hail.request.tool_input.questions || []) {
-    const state = draft[item.question] ||= { chosen: [], typed: "" };
-    makeElement("div", { class: "question", text: item.question + (item.multiSelect ? " (pick any)" : "") }, card);
-    const options = makeElement("div", { class: "options" }, card);
-    for (const option of item.options || []) {
-      const button = makeElement("button", { text: option.label, title: option.description || "", class: state.chosen.includes(option.label) ? "chosen" : "" }, options);
-      button.addEventListener("click", () => {
-        const chosen = state.chosen.includes(option.label);
-        if (item.multiSelect) state.chosen = chosen ? state.chosen.filter(label => label !== option.label) : [...state.chosen, option.label];
-        else state.chosen = chosen ? [] : [option.label];
-        refreshBridge(true);
-      });
-    }
-    const typed = makeElement("input", { class: "typed", placeholder: item.multiSelect ? "Add your own answer" : "Or type your own answer" }, card);
-    typed.value = state.typed;
-    typed.addEventListener("input", () => { state.typed = typed.value; updateSend(); });
-  }
-  updateSend();
-  send.addEventListener("click", () => sendAnswer(hail, { answers: composeAnswers(hail) }));
-  actions.appendChild(send);
-}
-
-async function sendAnswer(hail, body) {
-  const response = await sendChange(`/api/answers/${hail.request.key}`, body);
-  if (response.status === 409) notices[hail.id] = "This was already answered, or the session stopped waiting for it.";
-  else if (response.status === 403) notices[hail.id] = "Open the link the bridge printed when you started it, then try again.";
-  else if (!response.ok) notices[hail.id] = "The bridge refused that answer.";
-  else delete notices[hail.id];
-  refreshBridge(true);
-}
-
-function sendChange(path, body) {
-  return fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Bridge-Key": bridgeKey || "" },
-    body: JSON.stringify(body || {}),
-  });
-}
-
-async function pairBrowser() {
-  const code = new URLSearchParams(location.hash.slice(1)).get("pair");
-  if (!code) return;
-  history.replaceState(null, "", location.pathname);
-  const response = await sendChange("/api/pair", { code });
-  if (response.ok) {
-    bridgeKey = (await response.json()).key;
-    localStorage.setItem("bridgeKey", bridgeKey);
-  }
-}
-
-function drawToggle(actions, id) {
-  const toggle = makeElement("button", { text: openCards.has(id) ? "Less" : "More" }, actions);
-  toggle.addEventListener("click", () => {
-    if (openCards.has(id)) openCards.delete(id); else openCards.add(id);
-    refreshBridge(true);
-  });
-}
-
-function drawReports(reports) {
-  const box = document.getElementById("reports");
-  box.replaceChildren();
-  if (!reports.length) { makeElement("div", { class: "none", text: "No unread reports." }, box); return; }
-  if (reports.length > 1) {
-    const markAll = makeElement("button", { class: "mark-all", text: `Mark all ${reports.length} read` }, box);
-    markAll.disabled = !paired;
-    markAll.addEventListener("click", async () => {
-      await sendChange(`/api/reports/resolve?through=${Math.max(...reports.map(report => report.id))}`);
-      refreshBridge(true);
-    });
-  }
-  for (const report of reports) {
-    const card = makeElement("div", { class: `card report${openCards.has(report.id) ? " open" : ""}`, "data-session": report.session_id }, box);
-    drawMeta(card, report);
-    makeElement("div", { class: "text", text: report.text }, card);
-    const actions = makeElement("div", { class: "actions" }, card);
-    drawToggle(actions, report.id);
-    const done = makeElement("button", { text: "Mark read" }, actions);
-    done.disabled = !paired;
-    done.addEventListener("click", async () => {
-      await sendChange(`/api/entries/${report.id}/resolve`);
-      refreshBridge(true);
-    });
-  }
-}
-
-async function refreshBridge(force) {
-  try {
-    const fleet = await (await fetch("/api/fleet", { headers: { "X-Bridge-Key": bridgeKey || "" } })).json();
-    paired = fleet.paired;
-    document.getElementById("pairing").hidden = paired;
-    const working = fleet.ships.filter(ship => ship.state === "working").length;
-    for (const [key, value] of Object.entries({ ...fleet.counts, working })) {
-      const el = document.getElementById(`count-${key}`);
-      if (el) el.textContent = value;
-    }
-    document.title = fleet.counts.hails ? `(${fleet.counts.hails}) agentfleet bridge` : "agentfleet bridge";
-    lastFleet = fleet;
-    drawChart(fleet);
-    drawHails(fleet.hails, force);
-    drawReports(fleet.reports);
-    if (pickedSession) document.querySelectorAll(".card").forEach(card => card.classList.toggle("picked", card.dataset.session === pickedSession));
-    document.getElementById("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
-  } catch (error) {
-    document.getElementById("updated").textContent = "Bridge server is not answering";
-  }
-}
-
-pairBrowser().finally(() => {
-  refreshBridge();
-  setInterval(refreshBridge, 3000);
-});
-</script>
+<script src="/vendor/marked.umd.js"></script>
+<script src="/vendor/purify.min.js"></script>
+<script src="/bridge.js"></script>
 </body>
 </html>

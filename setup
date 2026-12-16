@@ -53,7 +53,8 @@ wanted = [
     ("PermissionRequest", None, "wait-for-bridge-answer.py", 86400),
     *((event, matcher, "fleet-log.py", 10) for event, matcher in (
         ("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "AskUserQuestion"), ("PermissionRequest", None),
-        ("PostToolUse", None), ("PostToolUseFailure", None), ("Notification", None), ("Stop", None), ("SessionEnd", None),
+        ("PostToolUse", None), ("PostToolUseFailure", None), ("Notification", None), ("Stop", None), ("StopFailure", None),
+        ("SessionEnd", None),
     )),
 ]
 settings = json.load(open(path)) if os.path.exists(path) else {}

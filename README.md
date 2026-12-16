@@ -2,7 +2,7 @@
 
 <p align="center"><img src="https://media.giphy.com/media/eNjn0dffKMVzWJJrXH/giphy.gif" width="360" alt="Kirk buried in tribbles"><br><sub>GIFs from the official Star Trek channel on GIPHY</sub></p>
 
-One set of instructions, skills and hooks for every Claude Code and Codex session you run, and a bridge: a local page that shows every session and what waits on you, so no question gets buried while five sessions run.
+One set of instructions, skills and hooks for every Claude Code and Codex session you run, and a bridge: a local page that lists every session by what it needs from you, so no question gets buried while five sessions run.
 
 ## Install
 
@@ -29,7 +29,7 @@ To update, `git pull` in the clone; Codex also needs `./setup --host codex` agai
 python3 bridge/serve.py
 ```
 
-Start it yourself, in your own terminal: it prints a link that works once, and opening it lets that browser answer. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code session a ship in orbit around it; a red ship waits on you, and "Waiting on you" lists what for. You answer pickers and allow or deny commands from the page, or in the session as before. `docs/bridge.md` says what each color, hail and report means, where it comes from and what clears it.
+Start it yourself, in your own terminal: it prints a link that works once, and opening it lets that browser answer. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Then open `http://127.0.0.1:1701`. Each Claude Code session is a ship, listed under what it needs: hailing you, asking to dock, report in, under way or standing by. Click one to read its conversation, answer its picker, or allow or deny its command. `docs/bridge.md` says what each group, hail and report means, where it comes from and what clears it.
 
 ## Prime directives
 
@@ -56,7 +56,7 @@ Examples in them are neutral. Your own repo names, teammates and real examples g
 | `skills/runbook/` | Plans or runs a multi-PR project from a Linear runbook |
 | `skills/prune-tests/` | Deletes unit tests that wouldn't catch a bug the flow tests miss |
 | `hooks/` | Claude Code hooks: the fleet log the bridge reads, a naming and comment check after each commit, a list of merged worktrees when you say "merged", and a reminder of the writing rules after compaction |
-| `bridge/` | The bridge server, its page and the fleet log they share |
+| `bridge/` | The bridge server, its page, the transcript reader and the fleet log |
 | `docs/architecture.md` | How setup, the hooks, the fleet log and the bridge fit together |
 | `docs/bridge.md` | What the bridge shows, where each hail and report comes from, and what clears it |
 

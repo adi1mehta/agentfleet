@@ -1,0 +1,130 @@
+"""Read what was said in a Claude Code session from its transcript, a JSONL file the session appends to."""
+import glob
+import json
+import os
+import re
+
+FIRST_READ_BYTES = 4_000_000
+PAGE_MESSAGES = 40
+COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
+EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
+
+
+def find_transcript(session_id):
+    if not re.fullmatch(r"[\w-]+", session_id):
+        return None
+    home = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~/.claude")
+    found = glob.glob(os.path.join(glob.escape(home), "projects", "*", f"{session_id}.jsonl"))
+    return max(found, key=os.path.getmtime, default=None)
+
+
+def read_records(path, start, end):
+    with open(path, "rb") as transcript:
+        transcript.seek(start)
+        block = transcript.read(end - start)
+    offset = start
+    for line in block.split(b"\n"):
+        try:
+            record = json.loads(line)
+        except ValueError:  # A line cut by the start of the block, or still being written.
+            record = None
+        if isinstance(record, dict):
+            yield offset, record
+        offset += len(line) + 1
+
+
+def join_text(content):
+    if isinstance(content, str):
+        return content.strip()
+    return "\n".join(block["text"] for block in content or [] if block.get("type") == "text").strip()
+
+
+def read_prompt(record):
+    if record.get("type") == "attachment":
+        queued = record.get("attachment") or {}
+        typed = queued.get("type") == "queued_command" and (queued.get("origin") or {}).get("kind") == "human"
+        return join_text(queued.get("prompt")) if typed else ""
+    text, origin = join_text(record["message"].get("content")), (record.get("origin") or {}).get("kind")
+    if record.get("isMeta") or origin not in (None, "human"):
+        return ""
+    # Without an origin, a leading tag or bracket marks command output and interruptions.
+    if origin is None and text.startswith(("<", "[Request interrupted")):
+        return ""
+    command = text.startswith("<command-") and COMMAND.search(text)
+    return " ".join(filter(None, command.groups())) if command else text
+
+
+def read_answers(record):
+    result = record.get("toolUseResult")
+    if not (isinstance(result, dict) and isinstance(result.get("answers"), dict) and "questions" in result):
+        return []
+    return [
+        {"kind": "answer", "question": question, "text": ", ".join(answer) if isinstance(answer, list) else str(answer)}
+        for question, answer in result["answers"].items()
+    ]
+
+
+def read_reply_blocks(message):
+    said = "note" if message.get("stop_reason") == "tool_use" else "reply"
+    for block in message.get("content") or []:
+        if block.get("type") == "text" and block["text"].strip():
+            yield {"kind": said, "text": block["text"].strip(), "message_id": message.get("id")}
+        elif block.get("type") == "tool_use" and block.get("name") == "AskUserQuestion":
+            yield {"kind": "picker", "message_id": message.get("id")}
+        elif block.get("type") == "tool_use":
+            yield {"kind": "steps", "count": 1}
+
+
+def read_record(record):
+    if record.get("isSidechain") or record.get("isCompactSummary"):
+        return []
+    if record.get("type") == "assistant":
+        return read_reply_blocks(record["message"])
+    if record.get("type") not in ("user", "attachment"):
+        return []
+    event, prompt = EVENT_LABELS.get((record.get("origin") or {}).get("kind")), read_prompt(record)
+    if event or prompt:
+        return [{"kind": "event", "text": event} if event else {"kind": "prompt", "text": prompt}]
+    return read_answers(record)
+
+
+def list_messages(records):
+    """Prompts, replies, notes, answers and events in order, with each run of tool calls as one count of steps."""
+    messages = []
+    for offset, record in records:
+        try:
+            found = list(read_record(record))
+        except (AttributeError, KeyError, TypeError):  # Claude Code can change a record's shape.
+            continue
+        for message in found:
+            latest = messages[-1] if messages else {}
+            if message["kind"] == "picker":
+                # The text before a picker explains its question, so it reads as a reply.
+                if latest.get("kind") == "note" and latest["message_id"] == message["message_id"]:
+                    latest["kind"] = "reply"
+            elif message["kind"] == latest.get("kind") == "steps":
+                latest["count"] += 1
+            else:
+                messages.append({**message, "offset": offset, "at": record.get("timestamp")})
+    return messages
+
+
+def build_page(messages, start):
+    # What follows the last message can change it, so reading on starts from it.
+    return {"messages": messages, "start": start, "resume": messages[-1]["offset"] if messages else start}
+
+
+def read_page(path, before=None, after=None):
+    """The latest messages, the ones before an offset, or the ones from an offset on."""
+    size = os.path.getsize(path)
+    if after is not None and after <= size:
+        return build_page(list_messages(read_records(path, after, size)), after)
+    end, span = size if before is None else min(before, size), FIRST_READ_BYTES
+    while True:
+        start = max(0, end - span)
+        messages = list_messages(read_records(path, start, end))
+        while start and messages and messages[0]["kind"] == "steps":
+            messages.pop(0)
+        if not start or len(messages) >= PAGE_MESSAGES:
+            return build_page(messages, messages[0]["offset"] if start else 0)
+        span *= 2

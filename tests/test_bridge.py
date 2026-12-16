@@ -46,6 +46,7 @@ def fleet(tmp_path):
     env = {
         **os.environ,
         "AGENTFLEET_HOME": str(tmp_path / "home"),
+        "CLAUDE_HOME": str(tmp_path / "claude"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_AGENTS_FILE": str(agents_file),
         "FAKE_PR_STATE_FILE": str(pr_file),
@@ -69,6 +70,12 @@ class Fleet:
             {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": "interactive", "pid": 1, "startedAt": 0}
             for sid, name, cwd, status in sessions
         ]))
+
+    def write_transcript(self, *records, session="s1"):
+        folder = Path(self.env["CLAUDE_HOME"]) / "projects" / "-work-projects-api"
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / f"{session}.jsonl", "a") as transcript:
+            transcript.write("".join(record if isinstance(record, str) else json.dumps(record) + "\n" for record in records))
 
     def break_session_list(self):
         self.agents_file.write_text("not json")
@@ -149,18 +156,19 @@ class Bridge:
             self.key = json.loads(self.last_body)["key"]
         return status
 
-    def mark_read(self, entry_id):
-        return self.send_request(f"/api/entries/{entry_id}/resolve", "POST")
+    def read_report(self, session, report_id):
+        return self.send_request(f"/api/ships/{session}/read?through={report_id}", "POST", {"Origin": self.base})
 
-    def mark_all_read(self, through_id):
-        return self.send_request(f"/api/reports/resolve?through={through_id}", "POST", {"Origin": self.base})
+    def read_channel(self, session="s1", query=""):
+        assert self.send_request(f"/api/ships/{session}/messages{query}") == 200
+        return json.loads(self.last_body)
 
     def answer(self, request_key, answer):
         return self.send_request(f"/api/answers/{request_key}", "POST", body=answer)
 
     def wait_for_answerable_hail(self):
         for _ in range(50):
-            hail = next((hail for hail in self.read_fleet()["hails"] if hail.get("request")), None)
+            hail = next((hail for hail in list_hails(self.read_fleet()) if hail.get("request")), None)
             if hail:
                 return hail
             time.sleep(0.1)
@@ -175,11 +183,49 @@ def find_ship(fleet_state, name):
     return next(ship for ship in fleet_state["ships"] if ship["name"] == name)
 
 
+def list_hails(fleet_state):
+    return [{**hail, "ship": ship["name"]} for ship in fleet_state["ships"] for hail in ship["hails"]]
+
+
+def list_pull_requests(fleet_state):
+    return [pull_request for ship in fleet_state["ships"] for pull_request in ship["pull_requests"]]
+
+
+def list_unread_reports(fleet_state):
+    return [{**ship["report"], "ship": ship["name"]} for ship in fleet_state["ships"] if ship["report"] and ship["report"]["unread"]]
+
+
 def build_event(event, session="s1", cwd="/work/projects/api", **fields):
     return {"hook_event_name": event, "session_id": session, "cwd": cwd, "transcript_path": "/dev/null", **fields}
 
 
-def test_running_sessions_appear_as_ships_around_their_repo(fleet):
+def write_prompt(text, **fields):
+    return {"type": "user", "message": {"role": "user", "content": text}, "origin": {"kind": "human"}, "isSidechain": False,
+            "timestamp": "2026-12-15T09:00:00.000Z", **fields}
+
+
+def write_reply(*blocks, message="m1", stop_reason="end_turn", **fields):
+    return [
+        {"type": "assistant", "message": {"id": message, "role": "assistant", "content": [block], "stop_reason": stop_reason},
+         "isSidechain": False, "timestamp": "2026-12-15T09:01:00.000Z", **fields}
+        for block in blocks
+    ]
+
+
+def write_text(text):
+    return {"type": "text", "text": text}
+
+
+def write_tool_call(name="Bash", **tool_input):
+    return {"type": "tool_use", "id": "t1", "name": name, "input": tool_input}
+
+
+def write_tool_result(content, **fields):
+    return {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": content}]},
+            "isSidechain": False, "timestamp": "2026-12-15T09:02:00.000Z", **fields}
+
+
+def test_running_sessions_appear_as_ships_at_their_repo(fleet):
     fleet.set_running_sessions(
         ("s1", "checkout", "/work/projects/api/.claude/worktrees/feat-checkout", "busy"),
         ("s2", "search", "/work/projects/web/main", "idle"),
@@ -187,13 +233,15 @@ def test_running_sessions_appear_as_ships_around_their_repo(fleet):
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
         assert "agentfleet" in bridge.read_page()
-    assert {planet["repo"] for planet in state["planets"]} == {"api", "web"}
-    assert find_ship(state, "checkout")["state"] == "working"
-    assert find_ship(state, "search")["state"] == "idle"
-    assert state["counts"]["idle"] == 1
+    assert find_ship(state, "checkout")["state"] == "underway"
+    assert find_ship(state, "search")["state"] == "standing_by"
+    assert {ship["name"]: ship["repo"] for ship in state["ships"]} == {"checkout": "api", "search": "web"}
+    with fleet.start_bridge() as bridge:
+        since = {ship["name"]: ship["since"] for ship in bridge.read_fleet()["ships"]}
+    assert all(since.values()) and since == {ship["name"]: ship["since"] for ship in state["ships"]}
 
 
-def test_prompt_sets_the_mission_and_a_final_answer_waits_as_a_report(fleet):
+def test_a_turn_ending_without_a_question_waits_as_a_report(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event("SessionStart", source="startup"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds to checkout\nwith partial amounts"))
@@ -201,14 +249,19 @@ def test_prompt_sets_the_mission_and_a_final_answer_waits_as_a_report(fleet):
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
         ship = find_ship(state, "checkout")
-        assert ship["mission"] == "Add refunds to checkout"
-        assert ship["state"] == "report"
-        [report] = state["reports"]
+        assert ship["state"] == "reporting"
+        [report] = list_unread_reports(state)
         assert report["text"] == "Refunds are in, and the tests pass."
-        assert bridge.mark_read(report["id"]) == 200
-        state = bridge.read_fleet()
-    assert state["reports"] == []
-    assert find_ship(state, "checkout")["state"] == "idle"
+        assert ship["line"] == "Refunds are in, and the tests pass."
+
+
+def test_a_turn_ended_by_an_api_error_waits_as_a_report(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds to checkout"))
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+    assert (ship["state"], ship["line"]) == ("reporting", "API Error: Rate limit reached")
 
 
 def test_a_turn_ending_in_a_question_is_a_hail_until_you_reply(fleet):
@@ -216,15 +269,15 @@ def test_a_turn_ending_in_a_question_is_a_hail_until_you_reply(fleet):
     fleet.send_hook(build_event("Stop", last_assistant_message="The migration is ready.\n\nShould I run it on staging now?"))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert find_ship(state, "checkout")["state"] == "asks"
-    [hail] = state["hails"]
+    assert find_ship(state, "checkout")["state"] == "hailing"
+    [hail] = list_hails(state)
     assert hail["kind"] == "question"
     assert "Should I run it on staging now?" in hail["text"]
 
     fleet.send_hook(build_event("UserPromptSubmit", prompt="yes"))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert state["hails"] == []
+    assert list_hails(state) == []
 
 
 def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
@@ -234,14 +287,14 @@ def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": questions}))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert find_ship(state, "checkout")["state"] == "asks"
-    [hail] = state["hails"]
+    assert find_ship(state, "checkout")["state"] == "hailing"
+    [hail] = list_hails(state)
     assert hail["kind"] == "picker"
     assert hail["options"] == [{"question": "Which payment provider?", "options": ["Stripe", "Adyen"]}]
 
     fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input={"questions": questions}, tool_response={}))
     with fleet.start_bridge() as bridge:
-        assert bridge.read_fleet()["hails"] == []
+        assert list_hails(bridge.read_fleet()) == []
 
 
 def test_an_open_picker_is_one_hail_when_claude_code_also_asks_for_permission(fleet):
@@ -252,7 +305,7 @@ def test_an_open_picker_is_one_hail_when_claude_code_also_asks_for_permission(fl
     fleet.send_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input={"questions": questions}))
     fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission"))
     with fleet.start_bridge() as bridge:
-        assert [hail["kind"] for hail in bridge.read_fleet()["hails"]] == ["picker"]
+        assert [hail["kind"] for hail in list_hails(bridge.read_fleet())] == ["picker"]
 
 
 def test_a_permission_hail_names_the_command_until_it_runs_or_fails(fleet):
@@ -260,29 +313,36 @@ def test_a_permission_hail_names_the_command_until_it_runs_or_fails(fleet):
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input={"command": "make deploy\n  --env staging", "description": "Deploy"}))
     fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission to use Bash"))
     with fleet.start_bridge() as bridge:
-        assert [(hail["kind"], hail["text"]) for hail in bridge.read_fleet()["hails"]] == [("permission", "Bash: make deploy")]
+        assert [(hail["kind"], hail["text"]) for hail in list_hails(bridge.read_fleet())] == [("permission", "Bash: make deploy")]
 
     fleet.send_hook(build_event(
         "PostToolUseFailure", tool_name="Bash", tool_input={"command": "make deploy\n  --env staging", "description": "Deploy"},
         error="exit status 2",
     ))
     with fleet.start_bridge() as bridge:
-        assert bridge.read_fleet()["hails"] == []
+        assert list_hails(bridge.read_fleet()) == []
 
 
 def test_a_permission_prompt_is_a_hail_until_the_next_tool_runs(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission to use Bash"))
     with fleet.start_bridge() as bridge:
-        [hail] = bridge.read_fleet()["hails"]
+        [hail] = list_hails(bridge.read_fleet())
     assert hail["kind"] == "permission"
 
     fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_response={"stdout": ""}))
     with fleet.start_bridge() as bridge:
-        assert bridge.read_fleet()["hails"] == []
+        assert list_hails(bridge.read_fleet()) == []
 
 
-def test_a_pull_request_waits_on_you_until_github_says_merged(fleet):
+def open_pull_request(fleet, number, session="s1", cwd="/work/projects/api"):
+    fleet.send_hook(build_event(
+        "PostToolUse", session=session, cwd=cwd, tool_name="Bash", tool_input={"command": f"gh pr create --draft --title 'Change {number}'"},
+        tool_response={"stdout": f"https://github.com/acme/{cwd.rsplit('/', 1)[1]}/pull/{number}\n", "stderr": ""},
+    ))
+
+
+def test_only_a_command_that_creates_a_pull_request_asks_to_dock(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event(
         "PostToolUse", tool_name="Bash",
@@ -294,45 +354,58 @@ def test_a_pull_request_waits_on_you_until_github_says_merged(fleet):
         tool_response={"stdout": '{"command": "gh pr create", "url": "https://github.com/acme/api/pull/8"}\n', "stderr": ""},
     ))
     with fleet.start_bridge() as bridge:
-        assert bridge.read_fleet()["hails"] == []
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "standing_by"
     fleet.send_hook(build_event(
         "PostToolUse", tool_name="Bash",
         tool_input={"command": "cat > body.md <<'EOF'\nRefunds.\nEOF\ngh pr create --draft --body-file body.md 2>&1 | tail -1"},
         tool_response={"stdout": "gh event listen --resource https://github.com/acme/api/pull/42 --event merged\n", "stderr": ""},
     ))
     with fleet.start_bridge() as bridge:
-        state = bridge.read_fleet()
-    [hail] = state["hails"]
-    assert hail["kind"] == "pr"
-    assert hail["url"] == "https://github.com/acme/api/pull/42"
-    assert find_ship(state, "checkout")["state"] == "asks"
+        ship = find_ship(bridge.read_fleet(), "checkout")
+    assert ship["state"] == "docking"
+    assert [pull_request["url"] for pull_request in ship["pull_requests"]] == ["https://github.com/acme/api/pull/42"]
 
+
+def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.pr_file.write_text('{"state": "OPEN", "title": "Refund part of an order"}')
+    open_pull_request(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "underway"
+    fleet.send_hook(build_event("Stop", last_assistant_message="I opened the pull request."))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+    assert (ship["state"], ship["line"]) == ("docking", "PR 42: Refund part of an order")
+
+    with fleet.start_bridge() as bridge:
+        fleet.pr_file.write_text('{"state": "OPEN", "title": "Email the refund"}')
+        open_pull_request(fleet, 43)
+        for _ in range(80):
+            [ship] = bridge.read_fleet()["ships"]
+            if ship["pull_requests"][1]["text"]:
+                break
+            time.sleep(0.1)
+        fleet.send_hook(build_event("Stop", last_assistant_message="I opened the second one."))
+        [ship] = bridge.read_fleet()["ships"]
+    assert [pull_request["text"] for pull_request in ship["pull_requests"]] == ["Refund part of an order", "Email the refund"]
+    assert ship["line"] == "2 pull requests: 42, 43"
+
+
+def test_merging_also_reads_the_report_that_names_the_pull_request(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    open_pull_request(fleet, 42)
+    open_pull_request(fleet, 42, session="s2", cwd="/work/projects/web")
+    fleet.send_hook(build_event("Stop", last_assistant_message="Draft PR #42 is up. Still to do: the refund email."))
+    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="The index is slow because of api#42."))
     fleet.pr_file.write_text('{"state": "MERGED"}')
     with fleet.start_bridge() as bridge:
-        assert bridge.read_fleet()["hails"] == []
-
-
-def test_the_message_naming_a_pull_request_goes_on_its_hail(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-    for number in (4, 42):
-        fleet.send_hook(build_event(
-            "PostToolUse", tool_name="Bash",
-            tool_input={"command": f"gh pr create --draft --title 'Change {number}'"},
-            tool_response={"stdout": f"https://github.com/acme/api/pull/{number}\n", "stderr": ""},
-        ))
-    linked = "I've opened draft PR #42: https://github.com/acme/api/pull/42\n\nStill to do: the refund email."
-    short = "I fixed the review findings on api#4. Still to do: one more test."
-    fleet.send_hook(build_event("Stop", last_assistant_message=linked))
-    fleet.send_hook(build_event("Stop", last_assistant_message=short))
-    fleet.send_hook(build_event("Stop", last_assistant_message="#42 is live on staging."))
-    fleet.send_hook(build_event("Stop", last_assistant_message="The search fix in web#42 is unrelated."))
-    with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert [(hail["url"][-2:], hail["text"]) for hail in state["hails"]] == [("/4", short), ("42", "#42 is live on staging.")]
-    assert [report["text"] for report in state["reports"]] == ["The search fix in web#42 is unrelated."]
+    assert list_pull_requests(state) == []
+    assert find_ship(state, "checkout")["state"] == "standing_by"
+    assert find_ship(state, "search")["state"] == "reporting"
 
 
-def test_a_session_that_exits_leaves_orbit_with_its_report(fleet):
+def test_a_session_that_exits_leaves_the_list(fleet):
     fleet.break_session_list()
     fleet.send_hook(build_event("SessionStart", source="startup"))
     fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
@@ -340,10 +413,9 @@ def test_a_session_that_exits_leaves_orbit_with_its_report(fleet):
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
     assert state["ships"] == []
-    assert state["reports"] == []
 
 
-def test_a_session_that_dies_without_ending_leaves_only_its_pull_request(fleet):
+def test_a_session_that_dies_leaves_the_list_and_asks_to_dock_when_resumed(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event(
         "PostToolUse", tool_name="Bash", tool_input={"command": "gh pr create --draft"},
@@ -354,7 +426,11 @@ def test_a_session_that_dies_without_ending_leaves_only_its_pull_request(fleet):
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
     assert state["ships"] == []
-    assert [hail["kind"] for hail in state["hails"]] == ["pr"]
+
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+    assert (ship["state"], ship["hails"]) == ("docking", [])
 
 
 def test_a_permission_prompt_clears_when_the_turn_ends(fleet):
@@ -363,8 +439,8 @@ def test_a_permission_prompt_clears_when_the_turn_ends(fleet):
     fleet.send_hook(build_event("Stop", last_assistant_message="The deploy failed, so I left staging as it was."))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert state["hails"] == []
-    assert [report["text"] for report in state["reports"]] == ["The deploy failed, so I left staging as it was."]
+    assert list_hails(state) == []
+    assert [report["text"] for report in list_unread_reports(state)] == ["The deploy failed, so I left staging as it was."]
 
 
 def test_a_numbered_question_with_options_is_a_hail(fleet):
@@ -379,11 +455,11 @@ def test_a_numbered_question_with_options_is_a_hail(fleet):
     )))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    [hail] = state["hails"]
+    [hail] = list_hails(state)
     assert hail["ship"] == "checkout"
     assert hail["text"].startswith("1. **Should I remove the leftover search worktree?**")
     assert hail["text"].endswith("remove it now.")
-    assert [report["ship"] for report in state["reports"]] == ["search"]
+    assert [report["ship"] for report in list_unread_reports(state)] == ["search"]
 
 
 def test_questions_under_a_heading_are_one_hail(fleet):
@@ -397,28 +473,108 @@ def test_questions_under_a_heading_are_one_hail(fleet):
     )))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    [hail] = state["hails"]
+    [hail] = list_hails(state)
     assert hail["ship"] == "checkout"
     assert "Pick the window" in hail["text"]
     assert "Keep the old index" not in hail["text"]
-    assert [report["ship"] for report in state["reports"]] == ["search"]
+    assert [report["ship"] for report in list_unread_reports(state)] == ["search"]
 
 
-def test_each_report_stays_until_you_mark_it_read(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+def test_a_newer_report_replaces_the_one_you_have_not_read(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event("Stop", last_assistant_message="First pass done."))
-    fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the docs"))
-    fleet.send_hook(build_event("Stop", last_assistant_message="Docs done too."))
+    fleet.send_hook(build_event("Stop", last_assistant_message="## Docs for [api#42](https://github.com/acme/api/pull/42)\n\n**Done** too."))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+        assert (ship["state"], ship["line"]) == ("reporting", "Docs for api#42")
+        assert bridge.read_report("s1", ship["report"]["id"]) == 200
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "standing_by"
+
+
+def test_reading_a_ship_leaves_other_ships_and_later_reports_unread(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
     fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
+    with fleet.start_bridge() as bridge:
+        shown = find_ship(bridge.read_fleet(), "checkout")["report"]
+        fleet.send_hook(build_event("Stop", last_assistant_message="Arrived after you looked."))
+        assert bridge.read_report("s1", shown["id"]) == 200
+        state = bridge.read_fleet()
+    assert {report["ship"]: report["text"] for report in list_unread_reports(state)} == {
+        "checkout": "Arrived after you looked.", "search": "Search is fixed.",
+    }
+
+
+def test_your_next_prompt_reads_the_report_and_a_background_task_does_not(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds to checkout\nwith partial amounts"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
+    for woken in ("<task-notification>\n<task-id>b1</task-id>", "Another Claude session sent a message:\n<cross-session-message from=\"x\">"):
+        fleet.send_hook(build_event("UserPromptSubmit", prompt=woken))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+    assert (ship["state"], ship["line"], ship["report"]["unread"]) == ("underway", "Add refunds to checkout", True)
+
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the docs"))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+    assert (ship["state"], ship["line"], ship["report"]["unread"]) == ("underway", "Now the docs", False)
+
+
+def test_a_report_shows_while_a_background_task_keeps_the_session_busy(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Review the refunds"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Two reviewers are reading it."))
+    command = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {}}
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("PostToolUse", agent_id="a1", **command))
+        ship = find_ship(bridge.read_fleet(), "checkout")
+        assert (ship["state"], ship["line"]) == ("reporting", "Two reviewers are reading it.")
+        fleet.send_hook(build_event("PostToolUse", **command))
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "underway"
+        fleet.send_hook(build_event("Stop", last_assistant_message="They found nothing."))
+        bridge.read_report("s1", find_ship(bridge.read_fleet(), "checkout")["report"]["id"])
+    with fleet.start_bridge() as bridge:
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "underway"
+
+
+@pytest.mark.parametrize("answer", [
+    [build_event("UserPromptSubmit", prompt="yes")],
+    [build_event("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": []}),
+     build_event("PostToolUse", tool_name="AskUserQuestion", tool_input={"questions": []}, tool_response={})],
+], ids=["your prompt", "a picker you answered"])
+def test_a_question_outlasts_a_turn_you_did_not_start(fleet, answer):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="It is ready.\n\nShould I run it on staging now?"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The build passed.", stop_hook_active=False))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The build passed, and I noted it.", stop_hook_active=True))
+    with fleet.start_bridge() as bridge:
+        ship = find_ship(bridge.read_fleet(), "checkout")
+        assert (ship["state"], ship["line"]) == ("hailing", "Should I run it on staging now?")
+        for event in answer:
+            fleet.send_hook(event)
+        assert list_hails(bridge.read_fleet()) == []
+
+
+def test_ships_are_listed_by_what_they_need_and_then_by_the_longest_wait(fleet):
+    ships = [
+        ("s1", "standing", "idle"), ("s2", "underway", "busy"), ("s3", "answered-search", "idle"), ("s4", "zoom-fix", "idle"),
+        ("s5", "docking", "idle"), ("s6", "approve-plan", "idle"), ("s7", "yaml-deploy", "busy"),
+    ]
+    fleet.set_running_sessions(*((sid, name, "/work/projects/api", status) for sid, name, status in ships))
+    fleet.send_hook(build_event("PermissionRequest", session="s7", tool_name="Bash", tool_input={"command": "rm -rf **/build `cat list`"}))
+    fleet.send_hook(build_event("Stop", session="s4", last_assistant_message="Search is fixed."))
+    open_pull_request(fleet, 42, session="s5")
+    fleet.send_hook(build_event("Stop", session="s6", last_assistant_message="It is ready.\n\nShould I run it on staging now?"))
+    fleet.send_hook(build_event("Stop", session="s3", last_assistant_message="Refunds are in."))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-        assert [report["text"] for report in state["reports"]] == ["Search is fixed.", "Docs done too.", "First pass done."]
-        assert find_ship(state, "checkout")["state"] == "report"
-        fleet.send_hook(build_event("Stop", last_assistant_message="Arrived after you looked."))
-        assert bridge.mark_all_read(state["reports"][0]["id"]) == 200
-        state = bridge.read_fleet()
-    assert [report["text"] for report in state["reports"]] == ["Arrived after you looked."]
-    assert find_ship(state, "search")["state"] == "idle"
+    assert [(ship["name"], ship["state"]) for ship in state["ships"]] == [
+        ("yaml-deploy", "hailing"), ("approve-plan", "hailing"), ("docking", "docking"), ("zoom-fix", "reporting"),
+        ("answered-search", "reporting"), ("underway", "underway"), ("standing", "standing_by"),
+    ]
+    assert [ship["line"] for ship in state["ships"][:2]] == ["Bash: rm -rf **/build `cat list`", "Should I run it on staging now?"]
 
 
 def test_a_session_can_report_while_the_bridge_waits_on_github(fleet):
@@ -432,7 +588,7 @@ def test_a_session_can_report_while_the_bridge_waits_on_github(fleet):
     ))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-    assert [report["text"] for report in state["reports"]] == ["Search is fixed."]
+    assert [report["text"] for report in list_unread_reports(state)] == ["Search is fixed."]
 
 
 def test_another_site_cannot_read_or_clear_the_bridge(fleet):
@@ -441,14 +597,15 @@ def test_another_site_cannot_read_or_clear_the_bridge(fleet):
     fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/infra", last_assistant_message="Should I promote it to production?"))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
-        [report] = state["reports"]
+        [report] = list_unread_reports(state)
         assert bridge.send_request("/api/fleet", headers={"Host": "attacker.example:1701"}) == 403
-        resolve_report = f"/api/entries/{report['id']}/resolve"
-        assert bridge.send_request(resolve_report, "POST", {"Origin": "https://attacker.example"}) == 403
-        assert bridge.send_request(resolve_report, "POST", {"Origin": bridge.base}) == 200
+        assert bridge.send_request("/api/ships/s1/messages", headers={"Origin": "https://attacker.example"}) == 403
+        read_report = f"/api/ships/s1/read?through={report['id']}"
+        assert bridge.send_request(read_report, "POST", {"Origin": "https://attacker.example"}) == 403
+        assert bridge.read_report("s1", report["id"]) == 200
         state = bridge.read_fleet()
-    assert state["reports"] == []
-    assert [hail["kind"] for hail in state["hails"]] == ["question"]
+    assert list_unread_reports(state) == []
+    assert [hail["kind"] for hail in list_hails(state)] == ["question"]
 
 
 def test_the_fleet_log_is_private(fleet):
@@ -477,7 +634,8 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
     }
     assert {event: matchers for event, matchers in fleet_log_matchers.items() if matchers} == {
         "SessionStart": [None], "UserPromptSubmit": [None], "PreToolUse": ["AskUserQuestion"], "PermissionRequest": [None],
-        "PostToolUse": [None], "PostToolUseFailure": [None], "Notification": [None], "Stop": [None], "SessionEnd": [None],
+        "PostToolUse": [None], "PostToolUseFailure": [None], "Notification": [None], "Stop": [None], "StopFailure": [None],
+        "SessionEnd": [None],
     }
     [answer_hook] = [
         hook for event, groups in hooks.items() for group in groups for hook in group["hooks"]
@@ -495,7 +653,7 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
     subprocess.run(["sh", "-c", stop_command], input=stop, env=env, check=True, capture_output=True, text=True)
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     with fleet.start_bridge() as bridge:
-        assert [report["text"] for report in bridge.read_fleet()["reports"]] == ["Refunds are in."]
+        assert [report["text"] for report in list_unread_reports(bridge.read_fleet())] == ["Refunds are in."]
 
     (claude_home / "hooks" / "fleet-log.py").unlink()
     after_undo = subprocess.run(["sh", "-c", stop_command], input=stop, env=env, capture_output=True, text=True)
@@ -524,7 +682,7 @@ DEPLOY = {"command": "make deploy \\\n  --env production", "description": "Deplo
 
 
 def test_you_answer_a_picker_from_the_bridge(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
     with fleet.start_bridge() as bridge:
         waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
@@ -534,7 +692,8 @@ def test_you_answer_a_picker_from_the_bridge(fleet):
         assert bridge.answer(hail["request"]["key"], {"answers": {"Which files should I create?": "a.txt"}}) == 400
         assert bridge.answer(hail["request"]["key"], {"answers": answers}) == 200
         assert fleet.read_decision(waiting) == {"behavior": "allow", "updatedInput": {**PICKER, "answers": answers}}
-        assert bridge.read_fleet()["hails"] == []
+        ship = find_ship(bridge.read_fleet(), "checkout")
+        assert (ship["hails"], ship["state"]) == ([], "underway")
 
 
 def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
@@ -548,7 +707,7 @@ def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
         assert bridge.answer(hail["request"]["key"], {"behavior": "deny"}) == 200
         denied = fleet.read_decision(waiting)
         assert denied["behavior"] == "deny" and "bridge" in denied["message"]
-        assert bridge.read_fleet()["hails"] == []
+        assert list_hails(bridge.read_fleet()) == []
 
         fleet.send_hook(request)
         first = fleet.start_answer_hook(request)
@@ -557,7 +716,7 @@ def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
         again = fleet.start_answer_hook(request)
         assert fleet.read_decision(first) is None
         hail = bridge.wait_for_answerable_hail()
-        assert len(bridge.read_fleet()["hails"]) == 1
+        assert len(list_hails(bridge.read_fleet())) == 1
         assert again.poll() is None
         assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
         assert fleet.read_decision(again) == {"behavior": "allow"}
@@ -571,7 +730,6 @@ def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
     with fleet.start_bridge(paired=False) as bridge:
         waiting = fleet.start_answer_hook(request)
         stranger = Bridge(bridge.base, None)
-        [report] = stranger.read_fleet()["reports"]
         assert stranger.read_fleet()["paired"] is False
         assert stranger.pair("not-the-code") == 403
 
@@ -581,14 +739,14 @@ def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
         hail = bridge.wait_for_answerable_hail()
         assert stranger.answer(hail["request"]["key"], {"behavior": "allow"}) == 403
         assert stranger.send_request(f"/api/entries/{hail['id']}/resolve", "POST") == 403
-        assert stranger.mark_read(report["id"]) == 403
+        assert stranger.read_report("s2", 99) == 403
         assert waiting.poll() is None
         assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
         assert fleet.read_decision(waiting) == {"behavior": "allow"}
     with fleet.start_bridge(paired=False) as restarted:
         restarted.key = bridge.key
         assert restarted.read_fleet()["paired"] is False
-        assert restarted.mark_read(report["id"]) == 403
+        assert restarted.read_report("s2", 99) == 403
 
 
 def test_answering_in_the_terminal_stops_the_waiting_hook(fleet):
@@ -602,32 +760,29 @@ def test_answering_in_the_terminal_stops_the_waiting_hook(fleet):
         late = {"Which files should I create?": "a.txt", "What should the extra file be called?": "two.txt"}
         assert bridge.answer(hail["request"]["key"], {"answers": late}) == 409
         assert fleet.read_decision(waiting) is None
-        assert bridge.read_fleet()["hails"] == []
+        assert list_hails(bridge.read_fleet()) == []
 
 
 def test_dismissing_a_hail_leaves_it_to_the_terminal(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
     fleet.send_hook(request)
-    fleet.send_hook(build_event(
-        "PostToolUse", session="s2", cwd="/work/projects/web", tool_name="Bash", tool_input={"command": "gh pr create --draft"},
-        tool_response={"stdout": "https://github.com/acme/web/pull/42\n"},
-    ))
+    open_pull_request(fleet, 42)
     with fleet.start_bridge() as bridge:
         waiting = fleet.start_answer_hook(request)
         hail = bridge.wait_for_answerable_hail()
-        [pull_request] = [hail for hail in bridge.read_fleet()["hails"] if hail["kind"] == "pr"]
+        [pull_request] = list_pull_requests(bridge.read_fleet())
         assert bridge.send_request(f"/api/entries/{hail['id']}/resolve", "POST") == 200
         assert fleet.read_decision(waiting) is None
         assert bridge.send_request(f"/api/entries/{pull_request['id']}/resolve", "POST") == 200
-        assert bridge.read_fleet()["hails"] == []
+        assert (list_hails(bridge.read_fleet()), list_pull_requests(bridge.read_fleet())) == ([], [])
 
 
 def test_a_hail_no_hook_waits_on_is_answered_in_the_terminal(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     with fleet.start_bridge() as bridge:
-        [hail] = bridge.read_fleet()["hails"]
+        [hail] = list_hails(bridge.read_fleet())
         assert hail.get("request") is None
         assert bridge.answer(hail["request_key"], {"behavior": "allow"}) == 409
 
@@ -699,16 +854,17 @@ def test_with_no_bridge_running_the_prompt_stays_in_the_terminal(fleet):
     assert fleet.read_decision(fleet.start_answer_hook(request)) is None
 
 
-def test_an_unpaired_page_sees_no_command_in_full(fleet):
+def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
-    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
-    fleet.send_hook(request)
+    fleet.write_transcript(write_prompt("Deploy with the staging token"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Deploy with the staging token"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The token is set."))
+    fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     with fleet.start_bridge(paired=False) as bridge:
-        fleet.start_answer_hook(request)
-        time.sleep(1.5)
-        [hail] = bridge.read_fleet()["hails"]
-        assert hail.get("request") is None
-        assert hail["text"] == "Bash: make deploy \\"
+        [ship] = bridge.read_fleet()["ships"]
+        assert (ship["name"], ship["repo"], ship["state"]) == ("checkout", "api", "hailing")
+        assert b"deploy" not in bridge.last_body.lower() and b"token" not in bridge.last_body.lower()
+        assert bridge.send_request("/api/ships/s1/messages") == 403
 
 
 def test_a_second_process_asking_for_the_same_hail_leaves_it_to_the_terminal(fleet):
@@ -720,7 +876,7 @@ def test_a_second_process_asking_for_the_same_hail_leaves_it_to_the_terminal(fle
         hail = bridge.wait_for_answerable_hail()
         copy = {"session_id": "s1", "tool_name": "Bash", "tool_input": DEPLOY, "entry_id": hail["id"], "nonce": "copied"}
         assert bridge.send_request("/api/waits", "POST", body=copy) == 200
-        [shown] = bridge.read_fleet()["hails"]
+        [shown] = list_hails(bridge.read_fleet())
         assert shown.get("request") is None
         assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 409
         time.sleep(1)
@@ -735,3 +891,110 @@ def test_a_malformed_body_length_is_refused(fleet, length):
         connection.putheader("Content-Length", length)
         connection.endheaders()
         assert connection.getresponse().status == 400
+
+
+def list_channel(page):
+    return [(message["kind"], message.get("count") or message["text"]) for message in page["messages"]]
+
+
+def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.write_transcript(
+        {"type": "user", "isMeta": True, "message": {"role": "user", "content": "Base directory for this skill: /skills/review"}},
+        write_prompt("The session so far: refunds.", origin=None, isCompactSummary=True),
+        write_prompt([{"type": "text", "text": "Add refunds [Image #1]"}, {"type": "image", "source": {"data": "aGk="}}]),
+        *write_reply({"type": "thinking", "thinking": "Secret plan"}, write_text("Reading the checkout code."), write_tool_call(command="cat .env"), stop_reason="tool_use"),
+        write_tool_result("STRIPE_KEY=sk_live_1"),
+        *write_reply(write_tool_call("Read", file_path="/work/projects/api/refunds.py"), message="m2", stop_reason="tool_use"),
+        write_tool_result("def refund(): ..."),
+        write_prompt("A subagent prompt", isSidechain=True),
+        {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": "Partial ones too", "commandMode": "prompt", "origin": {"kind": "human"}}},
+        {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": "<task-notification>", "commandMode": "task-notification", "origin": {"kind": "task-notification"}}},
+        *write_reply(write_text("**Refunds** are in."), message="m3"),
+        write_prompt("<task-notification>\n<task-id>b1</task-id>", origin={"kind": "task-notification"}),
+        *write_reply(write_text("The build passed."), message="m4"),
+        write_prompt("Another Claude session sent a message:\n<cross-session-message>", origin={"kind": "peer"}, isMeta=True),
+        write_prompt("<command-name>/mcp</command-name>", origin=None),
+        {"type": "assistant", "message": {"id": "m5", "content": [{"type": "text"}]}},
+        {"type": "user", "message": "a shape the bridge doesn't know"},
+        write_prompt("<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>--security</command-args>"),
+        write_prompt("merged", origin=None),
+        '{"type": "assistant", "message": {"id": "m5", "content": [{"type": "te',
+    )
+    with fleet.start_bridge() as bridge:
+        page = bridge.read_channel()
+        assert b"sk_live" not in bridge.last_body and b"Secret" not in bridge.last_body and b".env" not in bridge.last_body
+    assert list_channel(page) == [
+        ("prompt", "Add refunds [Image #1]"), ("note", "Reading the checkout code."), ("steps", 2), ("prompt", "Partial ones too"),
+        ("reply", "**Refunds** are in."), ("event", "A background task finished"), ("reply", "The build passed."),
+        ("event", "Another session sent a message"), ("prompt", "/review --security"), ("prompt", "merged"),
+    ]
+
+
+def test_scrolling_up_loads_the_earlier_messages_once(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Answer 119"))
+    fleet.write_transcript({"type": "file-history-snapshot", "snapshot": "x" * 12_000_000})
+    for number in range(120):
+        step = [*write_reply(write_tool_call(command="make logs"), message=f"a{number}", stop_reason="tool_use"),
+                write_tool_result("x" * (5_000_000 if number == 60 else 50_000))]
+        fleet.write_transcript(
+            write_prompt(f"Question {number}"), *step * 3, *write_reply(write_text(f"Answer {number}"), message=f"b{number}"),
+        )
+    with fleet.start_bridge() as bridge:
+        page = bridge.read_channel()
+        shown = page["messages"]
+        assert shown[-1]["text"] == "Answer 119" and len(shown) < 240
+        while page["start"]:
+            page = bridge.read_channel(query=f"?before={page['start']}")
+            shown = page["messages"] + shown
+    said = [message["text"] for message in shown if message["kind"] in ("prompt", "reply")]
+    assert said == [f"{word} {number}" for number in range(120) for word in ("Question", "Answer")]
+    assert [message["count"] for message in shown if message["kind"] == "steps"] == [3] * 120
+
+
+def follow_channel(bridge, page):
+    newer = bridge.read_channel(query=f"?after={page['resume']}")
+    assert newer["start"] == page["resume"]
+    kept = [message for message in page["messages"] if message["offset"] < newer["start"]]
+    return {**newer, "messages": kept + newer["messages"]}
+
+
+def test_a_working_ship_adds_to_the_open_channel(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.write_transcript(write_prompt("Add refunds"), *write_reply(write_tool_call(command="ls"), message="m1", stop_reason="tool_use"))
+    explanation, ask = write_reply(write_text("Stripe is cheaper."), write_tool_call("AskUserQuestion", questions=[]), message="m2", stop_reason="tool_use")
+    with fleet.start_bridge() as bridge:
+        page = bridge.read_channel()
+        assert list_channel(page) == [("prompt", "Add refunds"), ("steps", 1)]
+        half = json.dumps(explanation)
+        fleet.write_transcript(*write_reply(write_tool_call(command="pwd"), message="m1", stop_reason="tool_use"), half[:40])
+        page = follow_channel(bridge, page)
+        assert list_channel(page) == [("prompt", "Add refunds"), ("steps", 2)]
+        fleet.write_transcript(half[40:] + "\n")
+        page = follow_channel(bridge, page)
+        fleet.write_transcript(ask)
+        page = follow_channel(bridge, page)
+        assert list_channel(page) == [("prompt", "Add refunds"), ("steps", 2), ("reply", "Stripe is cheaper.")]
+
+
+def test_an_answer_given_in_the_terminal_shows_in_the_channel(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    answers = {"Which files should I create?": "a.txt, c.txt", "What should the extra file be called?": "why not skip it?"}
+    fleet.write_transcript(
+        write_prompt("Create the files"), *write_reply(write_tool_call("AskUserQuestion", **PICKER), stop_reason="tool_use"),
+        write_tool_result("Your questions have been answered", toolUseResult={**PICKER, "answers": answers}),
+    )
+    with fleet.start_bridge() as bridge:
+        page = bridge.read_channel()
+    assert [message["kind"] for message in page["messages"]] == ["prompt", "answer", "answer"]
+    assert {message["question"]: message["text"] for message in page["messages"][1:]} == answers
+
+
+def test_the_channel_falls_back_to_the_last_message_without_a_transcript(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
+    with fleet.start_bridge() as bridge:
+        assert list_channel(bridge.read_channel()) == [("reply", "Refunds are in.")]
+        assert bridge.send_request("/api/ships/..%2Fs1/messages") == 404
+        assert bridge.send_request("/api/ships/unknown/messages") == 404

@@ -7,6 +7,8 @@ import sqlite3
 import time
 
 BLOCKING_KINDS = ("question", "picker", "permission")
+SHIP_STATES = ("hailing", "docking", "reporting", "underway", "standing_by")
+ADDED_COLUMNS = (("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
     session_id TEXT PRIMARY KEY,
@@ -15,6 +17,8 @@ CREATE TABLE IF NOT EXISTS ships (
     cwd TEXT,
     repo TEXT,
     status TEXT NOT NULL DEFAULT 'idle',
+    status_since REAL,
+    in_turn INTEGER,
     mission TEXT,
     updated_at REAL NOT NULL,
     left_at REAL
@@ -45,9 +49,11 @@ def open_log():
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
-    if "request_key" not in {row["name"] for row in db.execute("PRAGMA table_info(entries)")}:
+    for table, column, column_type in ADDED_COLUMNS:
+        if column in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+            continue
         try:
-            db.execute("ALTER TABLE entries ADD COLUMN request_key TEXT")
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_type}")
         except sqlite3.OperationalError as error:
             if "duplicate column" not in str(error):
                 raise
@@ -74,8 +80,11 @@ def save_ship(db, session_id, cwd=None, **fields):
     if cwd:
         fields.update(cwd=cwd, repo=name_repo(cwd))
     fields["updated_at"] = now
-    assignments = ", ".join(f"{column} = ?" for column in fields)
-    db.execute(f"UPDATE ships SET {assignments} WHERE session_id = ?", (*fields.values(), session_id))
+    assignments, values = ", ".join(f"{column} = ?" for column in fields), [*fields.values()]
+    if "status" in fields:
+        assignments += ", status_since = CASE WHEN status = ? AND status_since IS NOT NULL THEN status_since ELSE ? END"
+        values += [fields["status"], now]
+    db.execute(f"UPDATE ships SET {assignments} WHERE session_id = ?", (*values, session_id))
 
 
 def add_entry(db, session_id, kind, text, options=None, url=None, request_key=None):
@@ -90,18 +99,6 @@ def find_pull_request_mention(url, text):
     return re.search(
         rf"{re.escape(url)}(?!\d)|(?<![\w/-]){re.escape(repo)}#{number}\b|(?<![\w#/-])#{number}\b", text
     )
-
-
-def save_report(db, session_id, text):
-    open_pull_requests = db.execute(
-        "SELECT id, url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL ORDER BY id",
-        (session_id,),
-    ).fetchall()
-    named = next((row["id"] for row in open_pull_requests if find_pull_request_mention(row["url"], text)), None)
-    if named:
-        db.execute("UPDATE entries SET text = ? WHERE id = ?", (text, named))
-    else:
-        add_entry(db, session_id, "report", text)
 
 
 def resolve_entries(db, session_id, kinds):
@@ -143,11 +140,24 @@ def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
 
-def resolve_reports(db, through_id):
+def mark_report_read(db, session_id, through_id):
     db.execute(
-        "UPDATE entries SET resolved_at = ? WHERE kind = 'report' AND id <= ? AND resolved_at IS NULL",
-        (time.time(), through_id),
+        "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind = 'report' AND id <= ? AND resolved_at IS NULL",
+        (time.time(), session_id, through_id),
     )
+
+
+def save_title(db, entry_id, title):
+    db.execute("UPDATE entries SET text = ? WHERE id = ?", (title, entry_id))
+
+
+def close_pull_request(db, pull_request):
+    resolve_entry(db, pull_request["id"])
+    for report in db.execute(
+        "SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (pull_request["session_id"],)
+    ).fetchall():
+        if find_pull_request_mention(pull_request["url"], report["text"]):
+            resolve_entry(db, report["id"])
 
 
 def mark_ship_left(db, session_id):
@@ -155,48 +165,61 @@ def mark_ship_left(db, session_id):
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 
-def choose_state(ship, kinds):
-    if kinds & set(BLOCKING_KINDS):
-        return "asks"
-    if ship["status"] == "working":
-        return "working"
-    if "pr" in kinds:
-        return "asks"
-    if "report" in kinds:
-        return "report"
-    return "idle"
+def choose_state(ship, hails, pull_requests, report):
+    if hails:
+        return "hailing"
+    working = ship["status"] == "working"
+    # Claude Code also calls a session busy while a background task outlasts its turn.
+    if working and ship["in_turn"] != 0:
+        return "underway"
+    if pull_requests:
+        return "docking"
+    if report and report["unread"]:
+        return "reporting"
+    return "underway" if working else "standing_by"
+
+
+def read_first_line(text):
+    return next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+
+
+def strip_markdown(line):
+    line = re.sub(r"\[([^\]]+)\]\([^)\s]+\)", r"\1", line)
+    return re.sub(r"^(?:#{1,6}|[>*-])\s+|\*\*|`", "", line)
+
+
+def describe_ship(ship, hails, pull_requests, report):
+    state = choose_state(ship, hails, pull_requests, report)
+    since, line = ship["status_since"], strip_markdown(read_first_line(ship["mission"]))
+    if state == "hailing":
+        since, line = hails[0]["created_at"], read_first_line(hails[0]["text"])
+        if hails[0]["kind"] != "permission":
+            line = strip_markdown(line)
+    elif state == "docking":
+        since, numbers = pull_requests[0]["created_at"], [entry["url"].rsplit("/", 1)[1] for entry in pull_requests]
+        title = pull_requests[0]["text"]
+        line = f"{len(numbers)} pull requests: {', '.join(numbers)}" if len(numbers) > 1 else f"PR {numbers[0]}" + (f": {title}" if title else "")
+    elif report and state in ("reporting", "standing_by"):
+        since, line = report["created_at"] if state == "reporting" else since, strip_markdown(read_first_line(report["text"]))
+    return {
+        "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
+        "state": state, "since": since, "line": line[:200], "hails": hails, "pull_requests": pull_requests, "report": report,
+    }
 
 
 def read_fleet(db):
-    names = {row["session_id"]: row for row in db.execute("SELECT session_id, name, repo FROM ships")}
-    entries = [dict(row) for row in db.execute("SELECT * FROM entries WHERE resolved_at IS NULL ORDER BY created_at")]
-    for entry in entries:
-        ship = names.get(entry["session_id"])
-        entry["ship"] = (ship["name"] if ship else None) or entry["session_id"][:8]
-        entry["repo"] = ship["repo"] if ship else None
-        entry["options"] = json.loads(entry["options"]) if entry["options"] else None
-
-    ships = []
-    for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY repo, name"):
-        ship = dict(row)
-        ship["name"] = ship["name"] or ship["session_id"][:8]
-        ship["state"] = choose_state(ship, {e["kind"] for e in entries if e["session_id"] == ship["session_id"]})
-        ships.append(ship)
-
-    planets = {}
-    for ship in ships:
-        planets.setdefault(ship["repo"] or "unknown", []).append(ship["session_id"])
-    hails = [entry for entry in entries if entry["kind"] != "report"]
-    reports = sorted((entry for entry in entries if entry["kind"] == "report"), key=lambda e: -e["created_at"])
-    return {
-        "planets": [{"repo": repo, "ships": members} for repo, members in planets.items()],
-        "ships": ships,
-        "hails": hails,
-        "reports": reports,
-        "counts": {
-            "ships": len(ships),
-            "hails": len(hails),
-            "reports": len(reports),
-            "idle": sum(1 for ship in ships if ship["state"] == "idle"),
-        },
+    """Every running ship with what it waits on you for: the most pressing state first, then the longest wait."""
+    hails, pull_requests = {}, {}
+    for row in db.execute("SELECT * FROM entries WHERE resolved_at IS NULL AND kind != 'report' ORDER BY created_at"):
+        entry = {**row, "options": json.loads(row["options"]) if row["options"] else None}
+        (pull_requests if entry["kind"] == "pr" else hails).setdefault(entry["session_id"], []).append(entry)
+    reports = {
+        row["session_id"]: {"id": row["id"], "text": row["text"], "created_at": row["created_at"], "unread": row["resolved_at"] is None}
+        for row in db.execute("SELECT * FROM entries WHERE id IN (SELECT MAX(id) FROM entries WHERE kind = 'report' GROUP BY session_id)")
     }
+    ships = [
+        describe_ship(row, hails.get(row["session_id"], []), pull_requests.get(row["session_id"], []), reports.get(row["session_id"]))
+        for row in db.execute("SELECT * FROM ships WHERE status != 'left'")
+    ]
+    ships.sort(key=lambda ship: (SHIP_STATES.index(ship["state"]), ship["since"] or time.time(), ship["name"]))
+    return {"ships": ships}
