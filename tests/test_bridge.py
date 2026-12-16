@@ -1205,6 +1205,9 @@ def test_the_next_hail_opens_once_the_ship_takes_your_answer(fleet, open_page):
         typed.fill("zed")
         fleet.send_hook(build_event("Stop", session="s3", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
         page.locator(".row-title", has_text="Search is fixed.").wait_for()
+        page.locator(".row", has_text="deploy").click()
+        card.get_by_role("heading", name="Allow Bash?").wait_for()
+        page.locator(".row", has_text="Files: Which files").click()
         typed.press_sequentially(".txt")
         card.get_by_role("button", name="Send").click()
         assert fleet.read_decision(picker_hook)["updatedInput"]["answers"] == {
@@ -1251,8 +1254,9 @@ def test_zooming_to_a_planet_or_ship_filters_the_list_and_the_search(fleet, open
         wait_for_titles(page, "PR 42", "Partial refunds work.", "Cards are checked.")
         page.get_by_role("searchbox", name="Search api").fill("refunds work")
         wait_for_titles(page, "Partial refunds work.")
-        page.get_by_role("searchbox").fill("index")
-        wait_for_titles(page)
+        for words in ("index", "cards partial"):
+            page.get_by_role("searchbox").fill(words)
+            wait_for_titles(page)
         page.locator("#scene").get_by_role("button", name="Show only checkout: 1 to dock, 1 report").click()
         wait_for_titles(page, "PR 42", "Cards are checked.")
         page.locator("#scene").get_by_role("button", name="1 report").click()
@@ -1260,6 +1264,7 @@ def test_zooming_to_a_planet_or_ship_filters_the_list_and_the_search(fleet, open
         page.locator("#trail").get_by_role("button", name="All planets").click()
         wait_for_titles(page, "PR 42", "The index is smaller.", "Partial refunds work.", "Cards are checked.")
 
+        page.locator("#scene").get_by_role("button", name="Show only api").click()
         fleet.set_running_sessions(("s3", "search", "/work/projects/web", "idle"))
         wait_for_titles(page, "The index is smaller.")
 
