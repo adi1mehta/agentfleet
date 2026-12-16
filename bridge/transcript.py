@@ -64,8 +64,9 @@ def read_prompt(record):
 
 
 def read_order(record):
-    content = (record.get("attachment") or {}).get("prompt") if record.get("type") == "attachment" else record["message"].get("content")
-    order = ORDER.fullmatch(join_text(content))
+    queued = record.get("attachment")
+    source, content = (queued, queued.get("prompt")) if queued else (record, record["message"].get("content"))
+    order = (source.get("origin") or {}).get("kind") == "task-notification" and ORDER.fullmatch(join_text(content))
     return order.group(1) if order else ""
 
 

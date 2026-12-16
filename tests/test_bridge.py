@@ -5,6 +5,7 @@ import queue
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -28,6 +29,7 @@ SERVER = REPO / "bridge" / "serve.py"
 
 FAKE_CLAUDE = """#!/bin/sh
 cat "$FAKE_AGENTS_FILE"
+sleep "$FAKE_CLAUDE_SECONDS"
 """
 FAKE_GH = """#!/bin/sh
 cat "$FAKE_PR_STATE_FILE"
@@ -55,6 +57,7 @@ def fleet(tmp_path):
         "CLAUDE_HOME": str(tmp_path / "claude"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_AGENTS_FILE": str(agents_file),
+        "FAKE_CLAUDE_SECONDS": "0",
         "FAKE_PR_STATE_FILE": str(pr_file),
         "AGENTFLEET_BRIDGE_PORT": str(port),
         "CLAUDE_CODE_ENTRYPOINT": "cli",
@@ -123,7 +126,7 @@ class Fleet:
         return self.start_hook(ANSWER_HOOK, event)
 
     def start_orders_hook(self, session="s1"):
-        return self.start_hook(ORDERS_HOOK, build_event("Stop", session=session))
+        return self.start_hook(ORDERS_HOOK, build_event("UserPromptSubmit", session=session, prompt="Add refunds"))
 
     def read_order(self, process):
         """The text that wakes the session, or None when the hook ended without an order."""
@@ -844,8 +847,14 @@ def test_setup_registers_the_fleet_log_once_and_no_hook_can_block_a_session(flee
         f"{old_command} || true"
     ]
 
-    [orders_hook] = [hook for group in hooks["Stop"] for hook in group["hooks"] if "wait-for-bridge-orders.py" in hook["command"]]
-    assert (orders_hook["asyncRewake"], orders_hook["timeout"] >= 7 * 24 * 3600) == (True, True)
+    orders_hooks = {
+        event: hook for event, groups in hooks.items() for group in groups for hook in group["hooks"]
+        if "wait-for-bridge-orders.py" in hook["command"]
+    }
+    assert set(orders_hooks) == {"SessionStart", "UserPromptSubmit"}
+    orders_hook = orders_hooks["UserPromptSubmit"]
+    assert orders_hook == orders_hooks["SessionStart"]
+    assert orders_hook["asyncRewake"] is True
 
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
     stop = json.dumps(build_event("Stop", last_assistant_message="Refunds are in."))
@@ -1058,12 +1067,29 @@ def test_another_tool_finishing_leaves_the_prompt_answerable(fleet):
         assert fleet.read_decision(waiting) == {"behavior": "allow"}
 
 
+def send_cut_off_replies(port, seconds):
+    sent, until = 0, time.time() + seconds
+    with socket.create_server(("127.0.0.1", port)) as server:
+        server.settimeout(0.5)
+        while time.time() < until:
+            with suppress(TimeoutError):
+                connection, _ = server.accept()
+                with connection:
+                    connection.recv(4096)
+                    connection.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{"order":' if sent % 2 else b"not http\r\n\r\n")
+                sent += 1
+    return sent
+
+
 def test_a_prompt_and_a_ship_stay_in_reach_when_the_bridge_restarts(fleet):
+    fleet.env.update({"http_proxy": "http://127.0.0.1:9", "no_proxy": ""})
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "search", "/work/projects/web", "idle"))
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
     answer_hook = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
     orders_hook = fleet.start_orders_hook("s2")
     time.sleep(1.5)
+    assert send_cut_off_replies(int(fleet.env["AGENTFLEET_BRIDGE_PORT"]), seconds=3) > 5
+    assert (answer_hook.poll(), orders_hook.poll()) == (None, None)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_answerable_hail()
         bridge.wait_for_listening_ship("search")
@@ -1182,6 +1208,7 @@ def test_orders_to_a_working_ship_wait_for_its_turns_to_end(fleet):
         assert bridge.cancel_order(queued[1]) == 200
         assert bridge.cancel_order(queued[1]) == 409
         assert bridge.cancel_order({"id": "unknown"}) == 409
+        fleet.send_hook(build_event("SessionStart", source="compact"))
         time.sleep(1.5)
         assert waiting.poll() is None
 
@@ -1201,29 +1228,98 @@ def test_orders_to_a_working_ship_wait_for_its_turns_to_end(fleet):
         assert "Open a pull request" in fleet.read_order(second)
 
 
-def test_a_ship_takes_more_orders_while_it_works_on_one(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "busy"))
+def test_each_order_gets_a_turn_of_its_own(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    with fleet.start_bridge() as bridge:
+        first = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        assert bridge.order("Now the docs") == bridge.order("And the changelog") == 200
+        assert bridge.order("And the docs", "s2") == 409
+        assert [len(ship["queued_orders"]) for ship in bridge.read_fleet()["ships"]] == [2, 0]
+        fleet.end_turn("Refunds are in.")
+        assert "Now the docs" in fleet.read_order(first)
+
+        second = fleet.start_orders_hook()
+        time.sleep(1.5)
+        assert second.poll() is None
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<summary>Stop hook feedback</summary>"))
+        fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+        assert "And the changelog" in fleet.read_order(second)
+
+
+def test_an_order_you_take_back_clears_nothing(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.end_turn("Refunds are in.")
-    fleet.send_hook(build_event("UserPromptSubmit", session="s2", prompt="Rebuild the index"))
     with fleet.start_bridge() as bridge:
         waiting = fleet.start_orders_hook()
         bridge.wait_for_listening_ship()
+        log = sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", isolation_level=None)
+        log.execute("BEGIN IMMEDIATE")
         assert bridge.order("Now the docs") == 200
-        assert "Now the docs" in fleet.read_order(waiting)
-        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<summary>Stop hook feedback</summary>"))
-        time.sleep(6)
-        state = bridge.read_fleet()
-        assert [(ship["listening"], ship["in_turn"]) for ship in state["ships"]] == [(True, True), (False, True)]
-        assert (bridge.order("And the changelog"), bridge.order("And the docs", "s2")) == (200, 409)
-        assert [len(ship["queued_orders"]) for ship in bridge.read_fleet()["ships"]] == [1, 0]
-        fleet.end_turn("The docs are up.")
-        assert "And the changelog" in fleet.read_order(fleet.start_orders_hook())
+        time.sleep(2)
+        [order] = find_ship(bridge.read_fleet(), "checkout")["queued_orders"]
+        assert bridge.cancel_order(order) == 200
+        log.execute("COMMIT")
+        log.close()
+        time.sleep(1.5)
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["Refunds are in."]
+        assert waiting.poll() is None
 
-        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<summary>Stop hook feedback</summary>"))
+
+def test_an_order_ends_with_the_session_it_was_for(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    with fleet.start_bridge() as bridge:
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        assert bridge.order("Delete the branch") == 200
+        fleet.set_running_sessions()
+        fleet.send_hook(build_event("SessionEnd"))
+        assert fleet.read_order(waiting) is None
+        time.sleep(6)
+
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+        fleet.send_hook(build_event("SessionStart", source="resume"))
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        time.sleep(1.5)
+        assert waiting.poll() is None
+
+
+def test_a_session_list_read_before_a_hook_ran_undoes_nothing(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.end_turn("Refunds are in.")
+    fleet.env["FAKE_CLAUDE_SECONDS"] = "3"
+
+    def work_meanwhile():
+        time.sleep(1.5)
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the docs"))
+        fleet.send_hook(build_event("SessionStart", session="s2", cwd="/work/projects/web", source="startup"))
+
+    with ThreadPoolExecutor() as pool:
+        working = pool.submit(work_meanwhile)
+        with fleet.start_bridge() as bridge:
+            working.result()
+            assert [(ship["repo"], ship["in_turn"]) for ship in bridge.read_fleet()["ships"]] == [("api", True), ("web", False)]
+
+
+def test_a_ship_stays_in_reach_when_one_session_list_misses_it(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    with fleet.start_bridge() as bridge:
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        fleet.set_running_sessions()
+        for _ in range(80):
+            if not bridge.read_fleet()["ships"]:
+                break
+            time.sleep(0.1)
+        assert bridge.order("Now the docs") == 409
         fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
         time.sleep(6)
-        bridge.wait_for_listening_ship(listening=False)
-        assert bridge.order("Skip the changelog") == 409
+        bridge.wait_for_listening_ship()
+        assert bridge.order("Now the docs") == 200
+        assert "Now the docs" in fleet.read_order(waiting)
 
 
 def test_an_order_waits_for_the_question_that_went_back(fleet):
@@ -1339,6 +1435,7 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
         *write_reply(write_text("The build passed."), message="m4"),
         write_prompt(write_order("Now the docs\n\nand the changelog"), origin={"kind": "task-notification"}),
         {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": write_order("Skip the changelog"), "commandMode": "task-notification", "origin": {"kind": "task-notification"}}},
+        write_prompt(write_order("Delete the branch"), origin=None),
         write_prompt("Another Claude session sent a message:\n<cross-session-message>", origin={"kind": "peer"}, isMeta=True),
         write_prompt("<command-name>/mcp</command-name>", origin=None),
         {"type": "assistant", "message": {"id": "m5", "content": [{"type": "text"}]}},
@@ -1436,18 +1533,18 @@ def open_page(fleet):
 
         @contextmanager
         def open_page(bridge, paired=True):
-            page = browser.new_page(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
+            page = browser.new_context(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce").new_page()
             page.set_default_timeout(8000)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
             page.goto(bridge.base + (f"/#pair={bridge.pairing_code}" if paired else ""))
             page.locator("#rows > *").first.wait_for()
             yield page
-            page.close()
+            page.context.close()
 
         yield open_page
         browser.close()
-    assert [error for error in errors if "ERR_CONNECTION" not in error and "Failed to fetch" not in error] == []
+    assert [error for error in errors if not re.search("ERR_CONNECTION|ERR_FAILED|Failed to fetch", error)] == []
 
 
 def list_titles(page):
@@ -1460,6 +1557,14 @@ def wait_for_titles(page, *titles):
             return
         page.wait_for_timeout(100)
     assert list_titles(page) == list(titles)
+
+
+def expect_value(box, text):
+    for _ in range(60):
+        if box.input_value() == text:
+            return
+        box.page.wait_for_timeout(100)
+    assert box.input_value() == text
 
 
 def read_report_texts(bridge):
@@ -1933,3 +2038,85 @@ def test_the_order_box_stays_clear_of_a_hails_buttons(fleet, open_page):
 
         page.locator(".row-title", has_text="Should I switch search over tonight?").click()
         card.get_by_text("Answer it in the box below").wait_for()
+
+
+def open_tab(page, address):
+    tab = page.context.new_page()
+    tab.set_default_timeout(8000)
+    tab.goto(address)
+    return tab
+
+
+def test_two_tabs_share_what_you_typed(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    fleet.start_orders_hook()
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        tab = open_tab(page, bridge.base)
+        boxes = [each.get_by_role("textbox", name="Orders for checkout") for each in (page, tab)]
+        for each in (page, tab):
+            zoom_to_ship(each)
+        boxes[0].press_sequentially("Now the docs")
+        expect_value(boxes[1], "Now the docs")
+        boxes[0].press("Enter")
+        expect_value(boxes[1], "")
+        boxes[1].press("Enter")
+        take_back = [each.get_by_role("button", name="Take back: Now the docs") for each in (page, tab)]
+        for button in take_back:
+            button.wait_for()
+        page.wait_for_timeout(1500)
+        assert [order["text"] for order in find_ship(bridge.read_fleet(), "checkout")["queued_orders"]] == ["Now the docs"]
+        take_back[0].dblclick()
+        take_back[1].wait_for(state="detached")
+        for box in boxes:
+            expect_value(box, "Now the docs")
+        assert page.locator("#order-box .hint").count() == 0
+
+
+def test_a_tab_that_slept_through_a_restart_puts_its_orders_back(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    fleet.start_orders_hook()
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        zoom_to_ship(page)
+        box = page.get_by_role("textbox", name="Orders for checkout")
+        for text in ("Now the docs", "And the changelog"):
+            box.fill(text)
+            box.press("Enter")
+            page.locator("#queued-orders").get_by_text(text).wait_for()
+        page.route("**/api/fleet", lambda route: route.abort())
+        bridge.stop()
+        with fleet.start_bridge(paired=False) as restarted:
+            tab = open_tab(page, f"{restarted.base}/#pair={restarted.pairing_code}")
+            zoom_to_ship(tab)
+            tab_box = tab.get_by_role("textbox", name="Orders for checkout")
+            expect_value(tab_box, "")
+            page.unroute("**/api/fleet")
+            page.get_by_text("checkout may have taken one").wait_for()
+            for each in (box, tab_box):
+                expect_value(each, "Now the docs\n\nAnd the changelog")
+
+
+def test_an_order_returns_when_its_ship_leaves(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    fleet.start_orders_hook()
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        zoom_to_ship(page)
+        box = page.get_by_role("textbox", name="Orders for checkout")
+        box.fill("Now the docs")
+        box.press("Enter")
+        page.locator("#queued-orders").get_by_text("Now the docs").wait_for()
+        fleet.set_running_sessions(("s2", "search", "/work/projects/web", "idle"))
+        fleet.send_hook(build_event("SessionEnd"))
+        page.get_by_text("checkout left before it took your order: Now the docs").wait_for()
+        assert page.get_by_role("button", name="Undo").count() == 0
+
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+        fleet.send_hook(build_event("SessionStart", source="resume"))
+        waiting = fleet.start_orders_hook()
+        zoom_to_ship(page)
+        expect_value(box, "Now the docs")
+        page.wait_for_timeout(1500)
+        assert waiting.poll() is None

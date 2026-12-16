@@ -50,19 +50,23 @@ def read_running_sessions():
 
 
 def refresh_ships(db):
+    asked_at = time.time()
     sessions = read_running_sessions()
     if sessions is None:
         return
-    running = set()
+    # What a hook wrote since is newer than this list.
+    seen = fleet_log.list_updated_ships(db, since=asked_at)
     for session in sessions:
-        running.add(session["sessionId"])
+        if session["sessionId"] in seen:
+            continue
+        seen.add(session["sessionId"])
         fleet_log.save_ship(
             db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude",
             # A session waiting on a prompt is still in its turn.
             status="working" if session.get("status") in ("busy", "waiting") else "idle", left_at=None,
         )
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
-        if row["session_id"] not in running:
+        if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
 
 
@@ -95,16 +99,18 @@ def refresh_fleet(new_pull_requests_only):
     with db:
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
+    running = fleet_log.list_running_ships(db)
     db.close()
+    return running
 
 
-def poll_forever():
+def poll_forever(orders):
     last_pr_check = time.time()
     while True:
         time.sleep(SHIP_POLL_SECONDS)
         due = time.time() - last_pr_check >= PR_POLL_SECONDS
         try:
-            refresh_fleet(new_pull_requests_only=not due)
+            orders.drop_orders(refresh_fleet(new_pull_requests_only=not due))
         except Exception:
             traceback.print_exc()
         if due:
@@ -219,6 +225,15 @@ class OrderDesk:
         with self.lock:
             return [order for order in self.orders if order["session_id"] == session_id]
 
+    def drop_orders(self, running):
+        """Keep only the orders of these ships, so none runs when you resume a session that ended."""
+        with self.lock:
+            self.orders = [order for order in self.orders if order["session_id"] in running]
+
+    def take_order(self, session_id):
+        order = next(iter(self.list_orders(session_id)), None)
+        return order if order and self.remove_order(session_id, order["id"]) else None
+
     def remove_order(self, session_id, order_id):
         with self.lock:
             kept = [order for order in self.orders if (order["session_id"], order["id"]) != (session_id, order_id)]
@@ -262,7 +277,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db = fleet_log.open_log()
         state = fleet_log.read_fleet(db)
         db.close()
-        state["paired"] = self.check_key()
+        state.update(paired=self.check_key(), start_id=self.server.start_id)
+        self.server.orders.drop_orders({ship["session_id"] for ship in state["ships"]})
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
             state["messages"] = []
@@ -274,7 +290,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if wait and wait["request_key"] == message["request_key"] and wait["session_id"] == message["session_id"]:
                 message["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
         for ship in state["ships"]:
-            ship["listening"] = ship["listening"] or self.server.orders.check_listening(ship["session_id"])
+            ship["listening"] = self.server.orders.check_listening(ship["session_id"])
             ship["queued_orders"] = [{key: order[key] for key in ("id", "text")} for order in self.server.orders.list_orders(ship["session_id"])]
         self.send_json(200, state)
 
@@ -347,24 +363,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return
         desk = self.server.orders
         desk.note_listener(session_id)
-        order = next(iter(desk.list_orders(session_id)), None)
-        if order:
+        order = None
+        if desk.list_orders(session_id):
             db = fleet_log.open_log()
             with db:
-                ready = fleet_log.check_between_turns(db, session_id)
-                if ready:
+                # Wait for the log before taking the order, so you can take it back until it goes.
+                db.execute("BEGIN IMMEDIATE")
+                order = fleet_log.check_between_turns(db, session_id) and desk.take_order(session_id)
+                if order:
                     fleet_log.record_order(db, session_id, order)
             db.close()
-        sent = order and ready and desk.remove_order(session_id, order["id"])
-        self.send_json(200, {"order": order["text"]} if sent else {})
+        self.send_json(200, {"order": order["text"]} if order else {})
 
     def queue_order(self, session_id, text):
         if not (isinstance(text, str) and text.strip()):
             return 400
         db = fleet_log.open_log()
-        ship = fleet_log.read_ship(db, session_id)
+        running = fleet_log.check_ship_running(db, session_id)
         db.close()
-        if not (ship and (fleet_log.check_orders_due(ship) or self.server.orders.check_listening(session_id))):
+        if not (running and self.server.orders.check_listening(session_id)):
             return 409
         self.server.orders.add_order(session_id, text.strip())
         return 200
@@ -420,9 +437,9 @@ def main():
     parser.add_argument("--port", type=int, default=1701)
     port = parser.parse_args().port
     refresh_fleet(new_pull_requests_only=False)
-    threading.Thread(target=poll_forever, daemon=True).start()
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
-    server.desk, server.orders = AnswerDesk(), OrderDesk()
+    server.desk, server.orders, server.start_id = AnswerDesk(), OrderDesk(), secrets.token_hex(8)
+    threading.Thread(target=poll_forever, args=(server.orders,), daemon=True).start()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
     server.serve_forever()

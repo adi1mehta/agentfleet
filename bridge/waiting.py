@@ -1,9 +1,14 @@
 """What the hooks that wait for you on the bridge share."""
+import http.client
 import json
 import os
 import subprocess
 import urllib.error
 import urllib.request
+
+
+# Past any proxy in the environment: it would get the orders' place and could answer for you.
+BRIDGE = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def check_terminal_session():
@@ -43,11 +48,11 @@ def call_bridge(path, body):
     )
     try:
         # Longer than the bridge waits for the fleet log, so what it hands over still finds this hook.
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with BRIDGE.open(request, timeout=10) as response:
             return json.load(response)
     except urllib.error.URLError as error:
         if isinstance(error.reason, ConnectionRefusedError):
             raise error.reason
         return {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return {}

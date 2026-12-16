@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Wait for an order you send a ship from the bridge, and wake its session with it.
 
-Claude Code runs this in the background after each turn and, when it exits with code 2, starts a turn with what
-it printed to stderr. It stops when the hook of a later turn takes over or the session ends, and never waits in
-a scripted run.
+Claude Code runs this in the background from the start of a session and from each prompt. When it exits with
+code 2, Claude Code starts a turn with what it printed to stderr. It stops when a later one takes over or the
+session ends, and never waits in a scripted run.
 """
 import json
 import os
@@ -20,12 +20,12 @@ import waiting  # noqa: E402
 POLL_SECONDS = 1
 
 
-def wait_for_order(session_id):
+def wait_for_order(session_id, cwd):
     hook_id, check_session = secrets.token_hex(8), waiting.watch_session()
     db = fleet_log.open_log()
     try:
         with db:
-            fleet_log.save_ship(db, session_id, orders_hook=hook_id)
+            fleet_log.save_ship(db, session_id, cwd, orders_hook=hook_id)
         while check_session() and fleet_log.check_orders_hook(db, session_id, hook_id):
             try:
                 order = waiting.call_bridge("/api/orders/next", {"session_id": session_id}).get("order")
@@ -43,7 +43,8 @@ def main():
     if not waiting.check_terminal_session():
         return
     try:
-        order = wait_for_order(json.load(sys.stdin)["session_id"])
+        event = json.load(sys.stdin)
+        order = wait_for_order(event["session_id"], event.get("cwd"))
     except (ValueError, KeyError, TypeError):
         return
     except Exception:

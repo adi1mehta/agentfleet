@@ -246,7 +246,7 @@ function drawInbox() {
     if (!lastClear) return;
     const { ids, text, open } = lastClear;
     makeElement("span", { text }, bar);
-    makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
+    if (ids) makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
   });
   const rows = listRows();
   const shown = rows.map(row => [row, checkRowOpen(row), findShip(row.message.session_id)]);
@@ -358,7 +358,7 @@ async function refreshBridge() {
   const nextFleet = await state.json(), nextCleared = cleared?.ok && await cleared.json();
   if (count !== refreshCount) return;
   const rows = listRows();
-  if (fleet.paired && !nextFleet.paired) returnQueuedOrders();
+  returnLostOrders(nextFleet);
   fleet = nextFleet;
   if (nextCleared) clearedMessages = nextCleared.entries;
   followFleet(rows);

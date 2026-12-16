@@ -154,8 +154,8 @@ def clear_prompts(db, session_id, running_agents=None):
 
 
 def record_order(db, session_id, order):
-    """Show the order as the ship's last, and clear the question and reports that were open when you sent it."""
-    save_ship(db, session_id, mission=read_first_line(order["text"])[:200])
+    """Start the ship's turn with the order as its last, and clear the question and reports that were open when you sent it."""
+    save_ship(db, session_id, mission=read_first_line(order["text"])[:200], status="working", in_turn=True)
     db.execute(
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'report') AND created_at < ? AND resolved_at IS NULL",
         (time.time(), session_id, order["sent_at"]),
@@ -223,11 +223,6 @@ def choose_state(ship, kinds):
 def check_in_turn(ship):
     # Claude Code also calls a session busy while a background task outlasts its turn.
     return ship["status"] == "working" and ship["in_turn"] != 0
-
-
-def check_orders_due(ship):
-    """Whether the end of the ship's turn will start a hook that takes orders."""
-    return check_in_turn(ship) and ship["orders_hook"] is not None
 
 
 def read_first_line(text):
@@ -299,7 +294,7 @@ def describe_ship(ship, messages):
     return {
         "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["mission"] or ""),
-        "in_turn": check_in_turn(ship), "listening": check_orders_due(ship),
+        "in_turn": check_in_turn(ship),
     }
 
 
@@ -342,13 +337,21 @@ def read_sent_back(db, session_id):
 
 
 def check_orders_hook(db, session_id, hook_id):
-    ship = read_ship(db, session_id)
-    return bool(ship and ship["orders_hook"] == hook_id)
+    # A ship marked as left still counts: one list of sessions can miss it.
+    return bool(db.execute("SELECT 1 FROM ships WHERE session_id = ? AND orders_hook = ?", (session_id, hook_id)).fetchone())
 
 
 def check_between_turns(db, session_id):
     ship = read_ship(db, session_id)
     return bool(ship and not check_in_turn(ship))
+
+
+def list_running_ships(db):
+    return {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE status != 'left'")}
+
+
+def list_updated_ships(db, since):
+    return {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE updated_at > ?", (since,))}
 
 
 def check_ship_running(db, session_id):
