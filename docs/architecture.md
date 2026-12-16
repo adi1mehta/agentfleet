@@ -11,6 +11,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Captain's log | `~/.agentfleet/captains-log.md`: the user's own repos, people and real examples, kept off the repo |
 | Ship | A running session; its planet is the repo it is at, with the worktrees in `.claude/worktrees/` |
 | Hail | Something that stops a ship until the user answers: a question its turn ended on, an open picker or a permission prompt |
+| Step | Something only the user can do, filed by a session with the `agentfleet` command; it stays until it is done, dismissed or closed |
 | Asking to dock | A pull request a ship opened, from the end of that turn until it merges or closes |
 | Order | What the user types to a ship on the bridge; the ship takes it as work, never as approval |
 | Report | A turn's final message that isn't a question; a ship can have several unread |
@@ -23,7 +24,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 
 | `setup` | Writes |
 |---|---|
-| `--host claude` | Links `~/.claude/CLAUDE.md` to `prime-directives/AGENTS.md`, and links `linear.md`, `rules/`, `hooks/` and the skills; registers the hooks in `~/.claude/settings.json` |
+| `--host claude` | Links `~/.claude/CLAUDE.md` to `prime-directives/AGENTS.md`, and links `linear.md`, `rules/`, `hooks/` and the skills; registers the hooks in `~/.claude/settings.json`; links the `agentfleet` command into `~/.local/bin` and adds the permission rules that let sessions run it without asking |
 | `--host codex` | Writes `~/.codex/AGENTS.md` as a copy of the prime directives plus the captain's log, and links the skills; Codex gets no rules, `linear.md` or hooks |
 
 Each hook is registered as `python3 <hook> || true`. A missing script makes Python exit 2, and exit 2 tells Claude Code to block the prompt, tool call or turn end, so the `|| true` keeps a broken link from stopping every session. `wait-for-bridge-orders.py` wakes its session by exiting 2, so it is registered as `if [ -e <hook> ]; then python3 <hook>; fi`.
@@ -36,7 +37,7 @@ The repo is public, so the prime directives, skills and docs use neutral example
 
 | Hook | Runs on | Does |
 |---|---|---|
-| `fleet-log.py` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` on `AskUserQuestion`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `StopFailure`, `SessionEnd` | Records ships, hails, pull requests and reports in the fleet log; prints nothing, except to send a ship back once when its reply ends on a question; its errors go to `~/.agentfleet/fleet-log-errors.log` |
+| `fleet-log.py` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` on `AskUserQuestion`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `StopFailure`, `SessionEnd` | Records ships, hails, pull requests and reports in the fleet log; prints nothing, except to send a ship back once when its reply ends on a question or leaves the user a step; its errors go to `~/.agentfleet/fleet-log-errors.log` |
 | `wait-for-bridge-answer.py` | `PermissionRequest`, with a one-day timeout | Waits while the picker or permission prompt stays open, asking the bridge every half second for your answer to that exact request; prints the answer as Claude Code's decision, or nothing once the prompt is answered in the terminal or dismissed, or its session ends |
 | `wait-for-bridge-orders.py` | `SessionStart` and `UserPromptSubmit`, in the background (`asyncRewake`), with a 23-day timeout | Waits for an order, asking the bridge every second, and starts a turn with it by exiting 2 |
 | `check-code-style.py` | `PostToolUse` on `Bash` | After a `git commit`, reports the branch's comment ratio and new names against `rules/code.md` |
@@ -45,12 +46,12 @@ The repo is public, so the prime directives, skills and docs use neutral example
 
 ## The bridge reads the fleet log and keeps your answers in memory
 
-1. Each session's `fleet-log.py` writes a `ships` row per session and an `entries` row per hail, pull request or report into `~/.agentfleet/fleet.db`.
+1. Each session's `fleet-log.py` writes a `ships` row per session and an `entries` row per hail, pull request or report, and the `agentfleet` command a row per step, into `~/.agentfleet/fleet.db`.
 2. `bridge/serve.py` reads `claude agents --json` every few seconds, to learn which sessions run and whether each is busy, and marks a ship gone when its session no longer appears. What a hook recorded after the list was asked for stands, and the log is locked while the list goes in. Claude Code also calls a session busy while a background task outlasts its turn, so the hooks record when a turn starts and ends (`ships.in_turn`): a finished ship's report or pull request shows while its background task runs. It asks `gh pr view` for a new pull request's title, then about once a minute whether each open one merged or closed, and clears those with the report that names them.
 3. `GET /api/fleet` returns the planets, the ships with their states and whether they take orders, every open message in list order with its title, the orders no ship has taken yet, and an id of this start of the bridge, by which an open page notices a restart; `fleet_log.read_fleet` decides all of that. A planet's number, which picks its look, is its repo's place in the order the log first saw them. `GET /api/done` returns the last cleared messages.
 4. The page is plain JavaScript in six files that share one set of globals: `bridge.js` holds what is open, zoomed and searched, and draws the list; `map.js`, `messages.js`, `conversation.js` and `orders.js` draw the rest; `page.js` has the shared helpers. Each part redraws only when its content changed, so your typing, focus and scroll position stay; ages such as "5 min" are updated in place.
 5. `GET /api/ships/<session>/messages` returns a ship's conversation, which `bridge/transcript.py` reads from `~/.claude/projects/*/<session>.jsonl`. Transcripts reach hundreds of megabytes, so it reads back from the end until it has 40 messages. Its cursors are byte offsets: `before=` for the messages above, and `after=` for what is new, starting from the last message again: more tool calls raise its step count, and a picker that follows a note makes it a reply.
-6. The page asks for the fleet every two seconds, along with the cleared messages or the conversation while either is open. Its writes clear messages (`POST /api/entries/resolve` with their ids, for a dismissal or reports read), put them back (`POST /api/entries/restore`), answer a request (`POST /api/answers/<key>`), and queue an order or take it back (`POST /api/ships/<session>/orders` and `/orders/cancel`).
+6. The page asks for the fleet every two seconds, along with the cleared messages or the conversation while either is open. Its writes clear messages (`POST /api/entries/resolve` with their ids, for a dismissal or reports read), put them back (`POST /api/entries/restore`), finish a step (`POST /api/steps/<id>/done`), answer a request (`POST /api/answers/<key>`), and queue an order or take it back (`POST /api/ships/<session>/orders` and `/orders/cancel`).
 
 Answers never pass through the fleet log, since any session can write it:
 
@@ -66,9 +67,15 @@ Answers never pass through the fleet log, since any session can write it:
 3. The server hands over the oldest order once the fleet log says the ship is between turns. In the same write it puts the ship in its turn, makes the order the ship's last and clears the question and reports that were open when it was sent, since `fleet-log.py` sees the woken turn as one the user didn't start.
 4. The hook prints `transcript.ORDER_INTRODUCTION` and the order to stderr and exits 2. Claude Code wraps that in a notice that it isn't user input, and the introduction says the same in plain words: consent comes only through a picker. `transcript.py` finds the order by that introduction and shows it as a prompt.
 
-A turn that would end on a question goes on instead: `fleet-log.py` prints a `block` decision that tells the ship to ask with `AskUserQuestion`, and keeps the reply in `ships.sent_back` until a picker opens or the turn ends. It does so once per question, and leaves the ship in its turn, so a queued order waits for the answer.
+A turn that would end on a question goes on instead: `fleet-log.py` prints a `block` decision that tells the ship to ask with `AskUserQuestion`, and keeps the reply in `ships.sent_back` until a picker opens or the turn ends. It does so once per question, and leaves the ship in its turn, so a queued order waits for the answer. A reply that leaves the user a step goes back the same way, for both reasons at once if it has both, unless the ship ran the command in that turn (`ships.used_steps`) or the command isn't installed.
 
-`bridge/fleet_log.py` is the one module that reads and writes the fleet log; the hooks and the server import it. `bridge/waiting.py` has what the two waiting hooks share. What each hail and report means, and what clears it, is in `docs/bridge.md`.
+## Steps stay in the fleet log until somebody settles them
+
+`bin/agentfleet` writes to the fleet log directly, so it needs no bridge. It takes the session's id from `CLAUDE_CODE_SESSION_ID` and the planet from that ship, and the step keeps that planet when the ship moves or leaves. `entries.outcome` says how a step was settled: `done`, `dismissed` or `closed: <reason>`.
+
+Done queues an order in the server's memory with the step's number, which tells the server to leave the ship's question, reports and last order alone, and to drop the order when the step is put back. Until the ship takes it the outcome is `unchecked`, and the next start of the bridge puts such steps back in the list. The order quotes text a session wrote, sent to the ship that last filed the step.
+
+`bridge/fleet_log.py` is the one module that reads and writes the fleet log; the hooks, the server and the `agentfleet` command import it. `bridge/waiting.py` has what the two waiting hooks share. What each hail and report means, and what clears it, is in `docs/bridge.md`.
 
 ## The bridge answers only its own pages on 127.0.0.1, and shows conversations only to the paired browser
 
