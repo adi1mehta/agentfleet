@@ -7,7 +7,8 @@ import sqlite3
 import time
 
 BLOCKING_KINDS = ("question", "picker", "permission")
-SHIP_STATES = ("hailing", "docking", "reporting", "underway", "standing_by")
+WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
+DONE_LIMIT = 200
 ADDED_COLUMNS = (("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -140,11 +141,13 @@ def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
 
-def mark_report_read(db, session_id, through_id):
-    db.execute(
-        "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind = 'report' AND id <= ? AND resolved_at IS NULL",
-        (time.time(), session_id, through_id),
-    )
+def clear_messages(db, ids):
+    now = time.time()
+    db.executemany("UPDATE entries SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", [(now, entry_id) for entry_id in ids])
+
+
+def restore_messages(db, ids):
+    db.executemany("UPDATE entries SET resolved_at = NULL WHERE id = ?", [(entry_id,) for entry_id in ids])
 
 
 def save_title(db, entry_id, title):
@@ -165,18 +168,21 @@ def mark_ship_left(db, session_id):
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 
-def choose_state(ship, hails, pull_requests, report):
-    if hails:
+def choose_state(ship, kinds):
+    if kinds & set(BLOCKING_KINDS):
         return "hailing"
-    working = ship["status"] == "working"
-    # Claude Code also calls a session busy while a background task outlasts its turn.
-    if working and ship["in_turn"] != 0:
+    if check_in_turn(ship):
         return "underway"
-    if pull_requests:
+    if "pr" in kinds:
         return "docking"
-    if report and report["unread"]:
+    if "report" in kinds:
         return "reporting"
-    return "underway" if working else "standing_by"
+    return "underway" if ship["status"] == "working" else "standing_by"
+
+
+def check_in_turn(ship):
+    # Claude Code also calls a session busy while a background task outlasts its turn.
+    return ship["status"] == "working" and ship["in_turn"] != 0
 
 
 def read_first_line(text):
@@ -188,38 +194,101 @@ def strip_markdown(line):
     return re.sub(r"^(?:#{1,6}|[>*-])\s+|\*\*|`", "", line)
 
 
-def describe_ship(ship, hails, pull_requests, report):
-    state = choose_state(ship, hails, pull_requests, report)
-    since, line = ship["status_since"], strip_markdown(read_first_line(ship["mission"]))
-    if state == "hailing":
-        since, line = hails[0]["created_at"], read_first_line(hails[0]["text"])
-        if hails[0]["kind"] != "permission":
-            line = strip_markdown(line)
-    elif state == "docking":
-        since, numbers = pull_requests[0]["created_at"], [entry["url"].rsplit("/", 1)[1] for entry in pull_requests]
-        title = pull_requests[0]["text"]
-        line = f"{len(numbers)} pull requests: {', '.join(numbers)}" if len(numbers) > 1 else f"PR {numbers[0]}" + (f": {title}" if title else "")
-    elif report and state in ("reporting", "standing_by"):
-        since, line = report["created_at"] if state == "reporting" else since, strip_markdown(read_first_line(report["text"]))
+def split_first_sentence(text):
+    lines = [strip_markdown(line.strip()) for line in text.splitlines() if not re.fullmatch(r"\s*(?:```.*|[|:\s-]*)", line)]
+    first, rest = (lines[0], lines[1:]) if lines else ("", [])
+    end = re.search(r"(?<=[!?:])\s+|(?<=\.)\s+(?![a-z])", first)
+    if end:
+        first, rest = first[:end.start()], [first[end.end():], *rest]
+    return first, " ".join(rest)
+
+
+def find_question_sentence(text):
+    sentences = re.split(r"(?<=[.!?])\s+", " ".join(strip_markdown(line.strip()) for line in text.splitlines()).strip())
+    return next((sentence for sentence in sentences if sentence.endswith("?")), split_first_sentence(text)[0])
+
+
+def write_title(entry):
+    if entry["kind"] == "pr":
+        number = entry["url"].rsplit("/", 1)[1]
+        return f"PR {number}: {entry['text']}" if entry["text"] else f"PR {number}"
+    if entry["kind"] == "permission":
+        return entry["text"]
+    if entry["kind"] == "question" or not entry["options"]:
+        return find_question_sentence(entry["text"])
+    first, *others = entry["options"]
+    label = f"{first['header']}: " if first.get("header") else ""
+    return label + find_question_sentence(first["question"]) + (f" (and {len(others)} more)" if others else "")
+
+
+def describe_message(row):
+    entry = {**row, "options": json.loads(row["options"]) if row["options"] else None}
+    title, preview = split_first_sentence(row["text"]) if row["kind"] == "report" else (write_title(entry), "")
+    return {**entry, "title": title[:200], "preview": preview[:240]}
+
+
+def list_messages(db, ships):
+    """What waits on you: hails and then docking requests with the longest wait first, then reports, newest first."""
+    rows = db.execute(
+        "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
+        " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
+        " FROM entries WHERE resolved_at IS NULL ORDER BY created_at, id"
+    ).fetchall()
+    hails, pull_requests, reports = [], [], []
+    for row in rows:
+        ship = ships.get(row["session_id"])
+        if not ship:
+            continue
+        if row["kind"] == "report":
+            reports.insert(0, describe_message(row))
+        elif row["kind"] != "pr":
+            hails.append(describe_message(row))
+        elif row["turn_ended"] or not check_in_turn(ship):
+            pull_requests.append(describe_message(row))
+    return hails + pull_requests + reports
+
+
+def describe_ship(ship, messages):
+    state = choose_state(ship, {message["kind"] for message in messages})
+    waits = [message["created_at"] for message in messages if message["kind"] in WAITING_KINDS.get(state, ())]
     return {
         "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
-        "state": state, "since": since, "line": line[:200], "hails": hails, "pull_requests": pull_requests, "report": report,
+        "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["mission"] or ""),
     }
+
+
+def list_planets(db, ships):
+    """The repos with a running ship, each with a number that stays its own: the order the log first saw them in."""
+    repos = [row["repo"] or "unknown" for row in db.execute("SELECT repo FROM ships GROUP BY repo ORDER BY MIN(rowid)")]
+    running = {ship["repo"] for ship in ships}
+    return [{"name": repo, "look": look} for look, repo in enumerate(repos) if repo in running]
 
 
 def read_fleet(db):
-    """Every running ship with what it waits on you for: the most pressing state first, then the longest wait."""
-    hails, pull_requests = {}, {}
-    for row in db.execute("SELECT * FROM entries WHERE resolved_at IS NULL AND kind != 'report' ORDER BY created_at"):
-        entry = {**row, "options": json.loads(row["options"]) if row["options"] else None}
-        (pull_requests if entry["kind"] == "pr" else hails).setdefault(entry["session_id"], []).append(entry)
-    reports = {
-        row["session_id"]: {"id": row["id"], "text": row["text"], "created_at": row["created_at"], "unread": row["resolved_at"] is None}
-        for row in db.execute("SELECT * FROM entries WHERE id IN (SELECT MAX(id) FROM entries WHERE kind = 'report' GROUP BY session_id)")
-    }
+    rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
+    messages = list_messages(db, rows)
     ships = [
-        describe_ship(row, hails.get(row["session_id"], []), pull_requests.get(row["session_id"], []), reports.get(row["session_id"]))
-        for row in db.execute("SELECT * FROM ships WHERE status != 'left'")
+        describe_ship(row, [message for message in messages if message["session_id"] == session_id])
+        for session_id, row in rows.items()
     ]
-    ships.sort(key=lambda ship: (SHIP_STATES.index(ship["state"]), ship["since"] or time.time(), ship["name"]))
-    return {"ships": ships}
+    return {"planets": list_planets(db, ships), "ships": ships, "messages": messages}
+
+
+def read_done(db):
+    rows = db.execute(
+        "SELECT entries.*, ships.name, ships.repo, ships.status FROM entries JOIN ships USING (session_id)"
+        " WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, entries.id DESC LIMIT ?", (DONE_LIMIT,),
+    )
+    return [
+        {**describe_message(row), "ship": row["name"] or row["session_id"][:8], "repo": row["repo"] or "unknown", "running": row["status"] != "left"}
+        for row in rows
+    ]
+
+
+def check_ship_running(db, session_id):
+    return bool(db.execute("SELECT 1 FROM ships WHERE session_id = ? AND status != 'left'", (session_id,)).fetchone())
+
+
+def read_last_report(db, session_id):
+    row = db.execute("SELECT text FROM entries WHERE session_id = ? AND kind = 'report' ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+    return row["text"] if row else None

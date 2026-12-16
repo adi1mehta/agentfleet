@@ -67,7 +67,7 @@ def record_event(db, event):
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [
-            {"question": q.get("question", ""), "options": [o.get("label", "") for o in q.get("options", [])]}
+            {"header": q.get("header", ""), "question": q.get("question", ""), "options": [o.get("label", "") for o in q.get("options", [])]}
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))

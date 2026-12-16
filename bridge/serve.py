@@ -32,8 +32,6 @@ UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
 SHIP_POLL_SECONDS = 5
 PR_POLL_SECONDS = 60
 WAIT_SECONDS = 5
-RESOLVE_PATH = re.compile(r"^/api/entries/(\d+)/resolve$")
-READ_PATH = re.compile(r"^/api/ships/([\w-]+)/read\?through=(\d{1,15})$")
 MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\d{1,15}))?$")
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 
@@ -212,6 +210,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self.send_body(200, content_type, page.read())
         elif self.path == "/api/fleet":
             self.send_fleet()
+        elif self.path == "/api/done":
+            self.send_done()
         elif MESSAGES_PATH.match(self.path):
             self.send_messages(*MESSAGES_PATH.match(self.path).groups())
         else:
@@ -224,28 +224,38 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state["paired"] = self.check_key()
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
+            state["messages"] = []
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
-        for hail in [hail for ship in state["ships"] for hail in ship["hails"]]:
-            wait = waits.get(hail["id"])
-            if wait and wait["request_key"] == hail["request_key"] and wait["session_id"] == hail["session_id"]:
-                hail["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
+        for message in state["messages"]:
+            wait = waits.get(message["id"])
+            if wait and wait["request_key"] == message["request_key"] and wait["session_id"] == message["session_id"]:
+                message["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
         self.send_json(200, state)
+
+    def send_done(self):
+        if not self.check_key():
+            self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
+            return
+        db = fleet_log.open_log()
+        entries = fleet_log.read_done(db)
+        db.close()
+        self.send_json(200, {"entries": entries})
 
     def send_messages(self, session_id, direction, offset):
         if not self.check_key():
             self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
             return
         db = fleet_log.open_log()
-        ship = next((ship for ship in fleet_log.read_fleet(db)["ships"] if ship["session_id"] == session_id), None)
+        running, last_report = fleet_log.check_ship_running(db, session_id), fleet_log.read_last_report(db, session_id)
         db.close()
-        if not ship:
+        if not running:
             self.send_body(404, "text/plain", b"not found")
             return
         page = read_messages(session_id, **({direction: int(offset)} if direction else {}))
-        if direction != "before" and not page["messages"] and not page["start"] and ship["report"]:
-            page = transcript.build_page([{"kind": "reply", "text": ship["report"]["text"], "offset": 0, "at": None}], 0)
+        if direction != "before" and not page["messages"] and not page["start"] and last_report:
+            page = transcript.build_page([{"kind": "reply", "text": last_report, "offset": 0, "at": None}], 0)
         self.send_json(200, page)
 
     def do_POST(self):
@@ -264,8 +274,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         elif ANSWER_PATH.match(self.path):
             status = self.server.desk.save_answer(ANSWER_PATH.match(self.path).group(1), body)
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
-        elif RESOLVE_PATH.match(self.path) or READ_PATH.match(self.path):
-            self.clear_entries()
+        elif self.path in ("/api/entries/resolve", "/api/entries/restore"):
+            self.change_entries(body.get("ids"), fleet_log.clear_messages if self.path.endswith("resolve") else fleet_log.restore_messages)
         else:
             self.send_body(404, "text/plain", b"not found")
 
@@ -284,17 +294,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def check_key(self):
         return self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
 
-    def clear_entries(self):
-        dismissed, read = RESOLVE_PATH.match(self.path), READ_PATH.match(self.path)
+    def change_entries(self, ids, change):
+        if not (isinstance(ids, list) and all(type(entry_id) is int and 0 < entry_id < 2 ** 63 for entry_id in ids)):
+            self.send_body(400, "text/plain", b"bad request")
+            return
         db = fleet_log.open_log()
         with db:
-            if read:
-                fleet_log.mark_report_read(db, read.group(1), int(read.group(2)))
-                found = True
-            else:
-                found = fleet_log.resolve_entry(db, int(dismissed.group(1)))
+            change(db, ids)
         db.close()
-        self.send_body(200 if found else 404, "text/plain", b"ok" if found else b"not found")
+        self.send_body(200, "text/plain", b"ok")
 
     def read_json(self):
         try:
