@@ -117,6 +117,7 @@ function openFirstMessage(rows = listRows()) {
 function openNextMessage(rows) {
   const index = rows.findIndex(({ message }) => message.id === view.open.id);
   view.open = null;
+  findElement("reader").scrollTop = 0;
   openFirstMessage([...rows.slice(index + 1), ...rows.slice(0, Math.max(index, 0))]);
 }
 
@@ -300,9 +301,12 @@ function drawReader() {
   const waiting = open && checkWaiting(open), messages = listShipMessages(session);
   redrawElement("reader-heading", [talking, view.session, open, findShip(session), messages.map(({ id }) => id), ages[0]], drawReaderHeading);
   if (talking) {
+    // Both show the same unsent answers, so the card is drawn again when the conversation closes.
+    delete drawn.card;
     drawWaitingHails();
     return;
   }
+  pauseClicks("card", [open?.id, open?.request?.key]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports], ages];
   const content = open ? [open, waiting, view.session, findShip(session)?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
   redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
@@ -323,7 +327,10 @@ function drawBridge() {
 
 function followFleet(rows) {
   if (view.talking && !(fleet.paired && findShip(view.talking))) view.talking = null;
-  if (view.session && !findShip(view.session)) view.session = null;
+  if (view.session) {
+    const ship = findShip(view.session);
+    Object.assign(view, ship ? { planet: ship.repo } : { session: null });
+  }
   if (view.planet && !fleet.planets.some(({ name }) => name === view.planet)) view.planet = null;
   if (!fleet.paired) view.open = null;
   for (const message of fleet.messages) {

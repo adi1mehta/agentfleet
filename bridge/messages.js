@@ -134,6 +134,11 @@ function drawUnanswerableHail(card, hail, waiting) {
   }, card);
 }
 
+/** Spells out characters that are invisible or reorder the text around them, which can make a command read as another one. */
+function revealHiddenCharacters(text) {
+  return text.replace(/(?![\n\t])[\p{C}\p{Zl}\p{Zp}]/gu, character => `\\u{${character.codePointAt(0).toString(16)}}`);
+}
+
 function drawPermission(card, actions, hail) {
   const { tool_name: tool, tool_input: input } = hail.request;
   makeElement("h2", { text: `Allow ${tool}?` }, card);
@@ -142,7 +147,7 @@ function drawPermission(card, actions, hail) {
   const detail = tool === "Bash" && typeof command === "string"
     ? command + (Object.keys(settings).length ? `\n${JSON.stringify(settings, null, 2)}` : "")
     : JSON.stringify(input, null, 2);
-  makeElement("pre", { class: "request", text: detail }, card);
+  makeElement("pre", { class: "request", text: revealHiddenCharacters(detail) }, card);
   makeButton("Allow", () => sendAnswer(hail, { behavior: "allow" }), { class: "primary", "data-field": `allow ${hail.id}` }, actions);
   makeButton("Deny", () => sendAnswer(hail, { behavior: "deny" }), { "data-field": `deny ${hail.id}` }, actions);
 }

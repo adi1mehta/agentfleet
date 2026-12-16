@@ -2,7 +2,9 @@ const TEXT_TAGS = [
   "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "strong", "em", "del", "code", "pre", "blockquote", "a",
   "table", "thead", "tbody", "tr", "th", "td",
 ];
+const CLICK_PAUSE_MS = 700;
 const drawn = {};
+const clickPauses = {};
 
 const findElement = id => document.getElementById(id);
 
@@ -35,6 +37,15 @@ function redrawElement(id, content, draw) {
   const target = field ? container.querySelector(`[data-field="${CSS.escape(field)}"]`) : null;
   target?.focus({ preventScroll: true });
   if (typeof caret === "number") target?.setSelectionRange?.(caret, caret);
+}
+
+/** Lets no click through for a moment after other buttons take a place, so a click meant for the last ones can't allow a command. */
+function pauseClicks(id, buttons) {
+  const shown = JSON.stringify(buttons), container = findElement(id);
+  if (clickPauses[id]?.shown === shown) return;
+  clearTimeout(clickPauses[id]?.timer);
+  container.toggleAttribute("data-paused", true);
+  clickPauses[id] = { shown, timer: setTimeout(() => container.removeAttribute("data-paused"), CLICK_PAUSE_MS) };
 }
 
 function describeAge(seconds) {

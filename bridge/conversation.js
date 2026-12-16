@@ -44,6 +44,7 @@ function scrollToLatest(scroll) {
 
 function drawWaitingHails() {
   const hails = listShipMessages(view.talking).filter(message => findKind(message) === "hail");
+  pauseClicks("waiting", hails.map(({ id, request }) => [id, request?.key]));
   redrawElement("waiting", [hails, notices, [...sentAnswers]], box => hails.forEach(hail => drawMessage(hail, box)));
 }
 

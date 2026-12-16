@@ -542,6 +542,17 @@ def test_a_report_row_shows_its_first_sentence_and_how_it_goes_on(fleet, message
     assert (report["title"], report["preview"], report["text"]) == (title, preview, message)
 
 
+@pytest.mark.parametrize("message", ["[" * 40_000, "Done.\n" + " " * 40_000 + "x", "Done.\n" + "[" * 40_000])
+def test_a_report_with_a_very_long_line_does_not_hold_up_the_bridge(fleet, message):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message=message))
+    with fleet.start_bridge() as bridge:
+        started = time.monotonic()
+        assert len(list_reports(bridge.read_fleet())) == 1
+        # A waiting hook gives up on the bridge after 2 seconds.
+        assert time.monotonic() - started < 1
+
+
 @pytest.mark.parametrize(("questions", "title"), [
     ([{"question": "PR 42 is up. The index is slow. Should I add one now?", "header": "Index"}], "Index: Should I add one now?"),
     ([{"question": "Pick a region", "header": "Region"}, {"question": "How many?", "header": "Count"}], "Region: Pick a region (and 1 more)"),
@@ -1220,6 +1231,62 @@ def test_the_next_hail_opens_once_the_ship_takes_your_answer(fleet, open_page):
         card.get_by_role("heading", name="1 report").wait_for()
 
 
+def click_at_once(page, button):
+    button.wait_for()
+    box = button.bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+
+
+def test_a_click_meant_for_the_last_card_never_allows_the_next_command(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "waiting"))
+    deploy = build_event("PermissionRequest", session="s2", cwd="/work/projects/infra", tool_name="Bash", tool_input=DEPLOY)
+    migrate = build_event("PermissionRequest", session="s2", cwd="/work/projects/infra", tool_name="Bash", tool_input={"command": "make migrate"})
+    fleet.send_hook(build_event("Stop", last_assistant_message="Both totals match.\n\nShould I drop the old one?"))
+    fleet.send_hook(deploy)
+    fleet.send_hook(migrate)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        deploy_hook = fleet.start_answer_hook(deploy)
+        card, hails = page.locator("#card"), page.locator("#waiting")
+        page.wait_for_timeout(2500)
+        card.get_by_role("button", name="Dismiss").click()
+        click_at_once(page, card.get_by_role("button", name="Allow"))
+        page.wait_for_timeout(1500)
+        assert deploy_hook.poll() is None
+
+        card.get_by_role("button", name="Open the conversation").click()
+        hails.get_by_role("button", name="Deny").click()
+        assert fleet.read_decision(deploy_hook)["behavior"] == "deny"
+        hails.get_by_role("button", name="Deny").wait_for(state="detached")
+        migrate_hook = fleet.start_answer_hook(migrate)
+        click_at_once(page, hails.get_by_role("button", name="Allow"))
+        page.wait_for_timeout(1500)
+        assert migrate_hook.poll() is None
+        hails.get_by_role("button", name="Allow").click()
+        assert fleet.read_decision(migrate_hook) == {"behavior": "allow"}
+
+
+def test_a_command_shows_its_hidden_characters_and_opens_at_its_first_line(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "deploy", "/work/projects/infra", "waiting"))
+    long = build_event("PermissionRequest", tool_name="Bash", tool_input={"command": "\n".join(f"echo {n}" for n in range(80))})
+    disguised = build_event(
+        "PermissionRequest", session="s2", cwd="/work/projects/infra", tool_name="Bash",
+        tool_input={"command": "echo ok \u202e\u2066; touch ran.txt\u2069\u2066 # \u2069\u202c\n" + "\n".join(f"echo {n}" for n in range(80))},
+    )
+    fleet.send_hook(long)
+    fleet.send_hook(disguised)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        fleet.start_answer_hook(long)
+        fleet.start_answer_hook(disguised)
+        card = page.locator("#card")
+        card.get_by_role("button", name="Allow").wait_for()
+        card.get_by_role("button", name="Dismiss").click()
+        command = card.locator("pre", has_text="echo ok")
+        command.wait_for()
+        first_line = command.inner_text().splitlines()[0]
+        assert first_line == r"echo ok \u{202e}\u{2066}; touch ran.txt\u{2069}\u{2066} # \u{2069}\u{202c}"
+        assert page.locator("#reader").evaluate("reader => reader.scrollTop") == 0
+
+
 def test_undo_puts_back_what_you_just_cleared(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
     open_pull_request(fleet, 42)
@@ -1268,6 +1335,12 @@ def test_zooming_to_a_planet_or_ship_filters_the_list_and_the_search(fleet, open
         fleet.set_running_sessions(("s3", "search", "/work/projects/web", "idle"))
         wait_for_titles(page, "The index is smaller.")
 
+        page.locator("#scene").get_by_role("button", name="Show only web").click()
+        page.locator("#scene").get_by_role("button", name="Show only search").click()
+        fleet.set_running_sessions(("s3", "search", "/work/projects/docs", "idle"))
+        page.locator("#trail").get_by_role("button", name="docs").wait_for()
+        wait_for_titles(page, "The index is smaller.")
+
 
 def test_a_read_report_goes_back_to_the_list_from_done(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
@@ -1301,6 +1374,24 @@ def test_a_message_settled_elsewhere_stays_readable_without_its_buttons(fleet, o
         assert card.get_by_role("button").all_inner_texts() == ["Open the conversation"]
         assert "make deploy" in card.inner_text()
         assert list_titles(page) == []
+
+
+def test_an_answer_picked_in_the_conversation_shows_on_the_card(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    question = {"question": "Where should I deploy?", "header": "Deploy", "options": [{"label": "Staging"}, {"label": "Production"}]}
+    event = build_event("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": [question]})
+    fleet.send_hook(event)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        hook = fleet.start_answer_hook({**event, "hook_event_name": "PermissionRequest"})
+        card, hails = page.locator("#card"), page.locator("#waiting")
+        card.get_by_role("button", name="Staging").click()
+        card.get_by_role("button", name="Open the conversation").click()
+        hails.get_by_role("button", name="Production").click()
+        page.get_by_role("button", name="Close the conversation").click()
+        card.get_by_role("button", name="Production", pressed=True).wait_for()
+        assert card.get_by_role("button", pressed=True).count() == 1
+        card.get_by_role("button", name="Send").click()
+        assert fleet.read_decision(hook)["updatedInput"]["answers"] == {"Where should I deploy?": "Production"}
 
 
 def test_a_ships_conversation_opens_beside_the_list_with_its_hails(fleet, open_page):
