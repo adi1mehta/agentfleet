@@ -1,6 +1,6 @@
 # The bridge
 
-The bridge is a local page with a pixel map of your Claude Code sessions and an inbox for what they need from you. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701), open the link it prints, and keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
+The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701), open the link it prints, and keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
 
 ## Pair your browser once per start
 
@@ -25,7 +25,7 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 ## A message opens as its own block
 
 - **What opens by itself:** the first hail or docking request, when nothing else is open. A report never does, since opening it is what marks it read.
-- **What you are reading stays open** when something new arrives. If it is answered or closed somewhere else meanwhile, it stays readable without its buttons and says so.
+- **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
 - **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next.
 - **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
 - **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. Once the ship has left, its messages stay in Done.
@@ -38,12 +38,12 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 |---|---|---|
 | A ship on the map | `claude agents --json`, read every few seconds, and the `SessionStart` hook | The session exits (`SessionEnd`) or drops out of `claude agents`; its log stays, so a resumed session that still has a pull request open asks to dock again |
 | A ship under way, with your prompt's first line when you zoom to it | `UserPromptSubmit`; a prompt that a background task or another session sent starts a turn without replacing your line or reading the reports | The turn ends (`Stop`) and no background task runs |
-| A question hail | `Stop` reads the turn's final message: the text under a Questions heading, a numbered line ending in "?" in its last section, or a last paragraph ending in "?" | You send the session your next prompt, answer a picker it opens, or dismiss it; it ends another turn on a question; or it exits. A turn that a background task or another session started leaves it open |
+| A question hail | `Stop` reads the turn's final message: the text under a Questions heading, a numbered line ending in "?" in its last section, or a last paragraph ending in "?". The first time, the ship goes back to ask with a picker instead, so the hail shows only when it left the question in its text again | You send the session an order or your next prompt, answer a picker it opens, or dismiss it; it ends another turn on a question; or it exits. A turn that a background task or another session started leaves it open |
 | A picker hail, with each question, its short label and its options | `PreToolUse` on `AskUserQuestion` | You send an answer or dismiss it on the bridge, it's answered or fails in the terminal (`PostToolUse`, `PostToolUseFailure`), the next prompt, or the turn ends |
-| A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it |
-| Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` or one asked while the bridge was down |
+| A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it. A background agent's prompt stays through its ship's prompts and turns, and clears at the end of a turn by which the agent has stopped |
+| Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
 | A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link; its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
-| A report | `Stop`: a final message with no question; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
+| A report | `Stop`: a final message with no question; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
 
 ## The conversation shows what was said
 
@@ -51,7 +51,7 @@ It opens at the latest message, or at the first line of a finished reply that is
 
 | You see | It is |
 |---|---|
-| A filled block | A prompt or slash command you typed, including one sent while the ship worked |
+| A filled block | A prompt or slash command you typed, including one sent while the ship worked, or an order from the bridge |
 | Formatted text | A reply: the message that ended a turn, or the text that led to a picker |
 | Small gray text | A note the ship wrote between tool calls |
 | "14 steps" | That many tool calls; their input and output are not shown |
@@ -68,25 +68,44 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 - **The terminal still works.** The prompt is on screen there the whole time; answering it there clears the hail and stops the waiting hook.
 - **"This was already answered, or the ship stopped waiting for it"** shows when you answer a prompt that was answered in the terminal a moment before, or whose hook stopped. A prompt that a second process also asks about loses its buttons the same way.
 
+## Sending orders
+
+The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or that you zoomed to. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, through a reload too.
+
+| You see | It means |
+|---|---|
+| "Orders for checkout" | The ship is between turns. It takes the order within about a second, goes under way and shows the order as its last |
+| "Orders for checkout, once its turn ends" | The ship is working, or waits on your answer. Orders wait above the box, marked "Queued", and go one per turn in the order you sent them |
+| × on a queued order | It goes back in the box, unless the ship has just taken it |
+| "Reply in the terminal" | No hook of this ship waits for orders: it hasn't finished a turn since `setup` registered `wait-for-bridge-orders.py`, or you interrupted the turn an order started. The box comes back when a turn ends |
+
+- **An order is work, never your approval.** The session reads it as an order typed on the bridge that approves nothing, and Claude Code labels it the same way. So before something that needs your yes, such as deleting a folder, the ship hails you with a picker, also when your order was only "yes".
+- **An order clears what it answers:** the ship's question and the reports that were there when you sent it. A report that arrives while the order waits stays unread.
+- **A question left in a reply comes back as a picker.** When a turn would end on one, the ship is told to ask it again with `AskUserQuestion`, and stays under way until it does. A ship that finds no question in its reply says so, and the list shows that reply with what it added.
+
+## Restarting the bridge keeps ships in reach
+
+The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Queued orders go back in the box of a page that is open at the restart; without one they are gone.
+
 ## Known limits
 
-- **A question left in the turn's text** is answered by your next prompt in the terminal; its card says so.
+- **An order to a ship can't be taken back once it has it.** Stop it in the terminal.
+- **Only sessions in a terminal take orders and get their questions sent back.** In an editor or the desktop app the box says "Reply in the terminal", and a question stays in the text.
+- **A text question in another form is a report,** for example one in the middle of the message or one whose last paragraph has no "?" at its end, and it isn't sent back.
 - **Codex sessions don't show.** Ships come from `claude agents`, and only Claude Code runs the hooks.
 - **A session started before `setup` registered `fleet-log.py`** shows as a ship that is only under way or standing by; its conversation works.
-- **A text question in another form is a report,** for example a question in the middle of the message.
 - **A prefixed command isn't recognized as creating a PR,** for example `timeout 30 gh pr create`.
 - **A bare `#N` in a report counts as the ship's pull request with that number,** whichever repo was meant, so the report is read when that one merges.
 - **A pull request leaves the list with its ship.** It comes back if you resume the session.
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.
-- **A background agent's permission prompt loses its hail when the main turn ends.** It stays open in the terminal.
+- **Denying a background agent's prompt in the terminal leaves its hail** until the agent stops and its ship's next turn ends.
 - **Pressing Esc while a background task runs** leaves the ship under way until the task or its next turn ends.
 - **Denying in the terminal, or pressing Esc,** leaves the hail until your next prompt or the turn ends.
 - **Closing the tab leaves the reports you opened unread,** since only going to another ship or zooming away marks them.
 - **Undo can bring back a hail you have since answered in the terminal.** It clears with your next prompt, or you dismiss it again.
-- **Restarting the bridge sends every waiting prompt back to the terminal,** since each hook stops when it finds no bridge.
-- **A `claude -p` run that hits a permission prompt can wait while the bridge runs,** until you answer it on the bridge or the bridge marks its ship gone.
+- **A `claude -p` run that hits a permission prompt can wait while the bridge runs,** until you answer it on the bridge or the bridge marks its ship gone. With no bridge it is denied at once.
 - **The pairing link doesn't stop everything:** see `docs/architecture.md` for what it leaves open.
 
 ## Checking a change
 
-`uvx --with playwright pytest tests -q` runs `tests/test_bridge.py`, which pipes hook events into `hooks/fleet-log.py`, writes transcripts, runs `hooks/wait-for-bridge-answer.py` and calls the bridge's HTTP API for each row above. With `playwright` and Chrome installed it also opens the page and clicks through it; without `playwright` those tests are skipped. To look at a change yourself, run `AGENTFLEET_HOME=<scratch dir> python3 bridge/serve.py --port 1702` and open the link it prints. It lists your running sessions and reads their transcripts; add `CLAUDE_HOME=<scratch dir>` to leave those out. A waiting hook asks port 1701 unless the session runs with `AGENTFLEET_BRIDGE_PORT=1702`.
+`uvx --with playwright pytest tests -q` runs `tests/test_bridge.py`, which pipes hook events into `hooks/fleet-log.py`, writes transcripts, runs the two hooks that wait for you and calls the bridge's HTTP API for each row above. With `playwright` and Chrome installed it also opens the page and clicks through it; without `playwright` those tests are skipped. To look at a change yourself, run `AGENTFLEET_HOME=<scratch dir> python3 bridge/serve.py --port 1702` and open the link it prints. It lists your running sessions and reads their transcripts; add `CLAUDE_HOME=<scratch dir>` to leave those out. A waiting hook asks port 1701 unless the session runs with `AGENTFLEET_BRIDGE_PORT=1702`.
