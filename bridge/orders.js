@@ -1,12 +1,12 @@
-const DRAFT = "orderDraft ";
+const DRAFT_KEY = "orderDraft ";
 const orderNotices = {};
 
 // Kept in the browser under each ship, so what you typed outlives a reload and is the same in every tab.
-const readDraft = session => localStorage.getItem(DRAFT + session) || "";
+const readDraft = session => localStorage.getItem(DRAFT_KEY + session) || "";
 
 function saveDraft(session, text) {
-  if (text.trim()) localStorage.setItem(DRAFT + session, text);
-  else localStorage.removeItem(DRAFT + session);
+  if (text.trim()) localStorage.setItem(DRAFT_KEY + session, text);
+  else localStorage.removeItem(DRAFT_KEY + session);
 }
 
 function returnOrder(session, text) {
@@ -101,7 +101,7 @@ function drawOrders(ship) {
 }
 
 window.addEventListener("storage", ({ key }) => {
-  if (!key?.startsWith(DRAFT)) return;
+  if (!key?.startsWith(DRAFT_KEY)) return;
   delete drawn["order-box"];
   drawBridge();
 });

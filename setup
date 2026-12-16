@@ -51,7 +51,7 @@ wanted = [
     ("PostToolUse", "Bash", "check-code-style.py", 30),
     ("UserPromptSubmit", None, "list-merged-worktrees.py", 30),
     ("PermissionRequest", None, "wait-for-bridge-answer.py", 86400),
-    # Close to the longest timeout there is: a hook waits until the next prompt.
+    # A hook waits until the next prompt, so this is about as long as a timer can be.
     *((event, None, "wait-for-bridge-orders.py", 2000000) for event in ("SessionStart", "UserPromptSubmit")),
     *((event, matcher, "fleet-log.py", 10) for event, matcher in (
         ("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "AskUserQuestion"), ("PermissionRequest", None),

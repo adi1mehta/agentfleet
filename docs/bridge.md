@@ -40,7 +40,7 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 | A ship under way, with your prompt's first line when you zoom to it | `UserPromptSubmit`; a prompt that a background task or another session sent starts a turn without replacing your line or reading the reports | The turn ends (`Stop`) and no background task runs |
 | A question hail | `Stop` reads the turn's final message: the text under a Questions heading, a numbered line ending in "?" in its last section, or a last paragraph ending in "?". The first time, the ship goes back to ask with a picker instead, so the hail shows only when it left the question in its text again | You send the session an order or your next prompt, answer a picker it opens, or dismiss it; it ends another turn on a question; or it exits. A turn that a background task or another session started leaves it open |
 | A picker hail, with each question, its short label and its options | `PreToolUse` on `AskUserQuestion` | You send an answer or dismiss it on the bridge, it's answered or fails in the terminal (`PostToolUse`, `PostToolUseFailure`), the next prompt, or the turn ends |
-| A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it. A background agent's prompt stays through its ship's prompts and turns, and clears at the end of a turn by which the agent has stopped |
+| A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it. An agent's prompt stays through its ship's prompts and turns, and clears at the end of a turn by which the agent has stopped |
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
 | A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link; its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
 | A report | `Stop`: a final message with no question; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
@@ -70,22 +70,24 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 
 ## Sending orders
 
-The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or that you zoomed to. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, through a reload too.
+The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or that you zoomed to. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, the same in every tab and after a reload.
 
 | You see | It means |
 |---|---|
 | "Orders for checkout" | The ship is between turns. It takes the order within about a second, goes under way and shows the order as its last |
 | "Orders for checkout, once its turn ends" | The ship is working, or waits on your answer. Orders wait above the box, marked "Queued", and go one per turn in the order you sent them |
 | × on a queued order | It goes back in the box, unless the ship has just taken it |
-| "Reply in the terminal" | No hook of this ship waits for orders: it hasn't finished a turn since `setup` registered `wait-for-bridge-orders.py`, or you interrupted the turn an order started. The box comes back when a turn ends |
+| "Reply in the terminal" | No hook of this ship waits for orders: it doesn't run in a terminal, or it was open when `setup` registered `wait-for-bridge-orders.py` and has had no prompt since. The box comes back after your next prompt there |
 
 - **An order is work, never your approval.** The session reads it as an order typed on the bridge that approves nothing, and Claude Code labels it the same way. So before something that needs your yes, such as deleting a folder, the ship hails you with a picker, also when your order was only "yes".
 - **An order clears what it answers:** the ship's question and the reports that were there when you sent it. A report that arrives while the order waits stays unread.
+- **Esc ends a turn too.** When you interrupt a ship in the terminal, its next queued order starts within about five seconds. Take it back first if you don't want that.
+- **An order ends with its session.** When the session exits or you clear it, its queued orders go back in the box and a line under the list says so. Resume the session and the text is there to send; nothing runs by itself.
 - **A question left in a reply comes back as a picker.** When a turn would end on one, the ship is told to ask it again with `AskUserQuestion`, and stays under way until it does. A ship that finds no question in its reply says so, and the list shows that reply with what it added.
 
 ## Restarting the bridge keeps ships in reach
 
-The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Queued orders go back in the box of a page that is open at the restart; without one they are gone.
+The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Queued orders go back in the box of a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone.
 
 ## Known limits
 
