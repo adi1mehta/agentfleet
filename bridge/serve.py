@@ -273,8 +273,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self.send_body(200, CONTENT_TYPES[os.path.splitext(name)[1]], page.read())
         elif self.path == "/api/fleet":
             self.send_fleet()
-        elif self.path == "/api/done":
-            self.send_cleared_messages()
         elif MESSAGES_PATH.match(self.path):
             self.send_messages(*MESSAGES_PATH.match(self.path).groups())
         else:
@@ -299,15 +297,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
         for ship in state["ships"]:
             ship["listening"] = self.server.orders.check_listening(ship["session_id"])
         self.send_json(200, state)
-
-    def send_cleared_messages(self):
-        if not self.check_key():
-            self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
-            return
-        db = fleet_log.open_log()
-        entries = fleet_log.read_cleared_messages(db)
-        db.close()
-        self.send_json(200, {"entries": entries})
 
     def send_messages(self, session_id, direction, offset):
         if not self.check_key():

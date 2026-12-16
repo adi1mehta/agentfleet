@@ -9,7 +9,6 @@ import traceback
 
 BLOCKING_KINDS = ("question", "picker", "permission")
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
-CLEARED_LIMIT = 200
 # The patterns that clean up a line slow down with the square of its length.
 SUMMARY_SOURCE_LIMIT = 2000
 PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
@@ -341,17 +340,6 @@ def read_fleet(db):
         for session_id, row in rows.items()
     ]
     return {"planets": list_planets(db, ships, messages), "ships": ships, "messages": messages}
-
-
-def read_cleared_messages(db):
-    rows = db.execute(
-        "SELECT entries.*, ships.name, COALESCE(entries.repo, ships.repo) AS planet, ships.status FROM entries JOIN ships USING (session_id)"
-        " WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC, entries.id DESC LIMIT ?", (CLEARED_LIMIT,),
-    )
-    return [
-        {**describe_message(row), "ship": row["name"] or row["session_id"][:8], "repo": row["planet"] or "unknown", "running": row["status"] != "left"}
-        for row in rows
-    ]
 
 
 def read_ship(db, session_id):

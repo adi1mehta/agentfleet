@@ -29,8 +29,7 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 - **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
 - **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next.
 - **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
-- **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. Once the ship has left, its messages stay in Done.
-- **Done** lists the last 200 cleared messages, newest first. A report from a running ship has "Put it back" there.
+- **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. A report you have read is still in its ship's conversation.
 - **"Open the conversation"** puts the ship's conversation in the map's place, with its hails at the end.
 
 ## Where each thing comes from and what clears it

@@ -10,7 +10,6 @@ const view = { planet: null, session: null, tab: "all", words: "", open: null, t
 const openedReports = new Map();
 const shownReports = new Set();
 let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [] };
-let clearedMessages = [];
 let lastClear = null;
 let shownMessage;
 let refreshCount = 0;
@@ -21,7 +20,7 @@ const findKind = message => ({ pr: "dock", report: "report", step: "step" })[mes
 const findShip = session => fleet.ships.find(ship => ship.session_id === session);
 const findRepo = message => message.repo || findShip(message.session_id)?.repo;
 const listShipMessages = session => fleet.messages.filter(message => message.session_id === session);
-const checkWaiting = message => !message.resolved_at && fleet.messages.some(({ id }) => id === message.id);
+const checkWaiting = message => fleet.messages.some(({ id }) => id === message.id);
 
 function countKinds(messages) {
   return Object.keys(KINDS).map(kind => [kind, messages.filter(message => findKind(message) === kind).length]).filter(([, count]) => count);
@@ -42,8 +41,7 @@ function matchWords(message) {
 
 /** The rows of the list, where a ship's reports share one row until you zoom to it. */
 function listRows() {
-  const messages = (view.tab === "done" ? clearedMessages : fleet.messages).filter(message => matchZoom(message) && matchWords(message));
-  if (view.tab === "done") return messages.map(message => ({ message, earlier: 0 }));
+  const messages = fleet.messages.filter(message => matchZoom(message) && matchWords(message));
   const rows = [];
   for (const message of messages.filter(message => view.tab === "all" || findKind(message) === view.tab)) {
     const shared = !view.session && message.kind === "report" && rows.find(row => row.message.kind === "report" && row.message.session_id === message.session_id);
@@ -85,7 +83,7 @@ function openMessage(message) {
   leaveShip(message.session_id);
   lastClear = null;
   Object.assign(view, { open: message, talking: null });
-  if (message.kind === "report" && !message.resolved_at) showReport(message, true);
+  if (message.kind === "report") showReport(message, true);
   drawBridge();
   const reader = findElement("reader"), report = reader.querySelector(`[data-report="${message.id}"]`);
   if (matchMedia("(max-width: 900px)").matches) reader.scrollIntoView();
@@ -96,27 +94,26 @@ function zoomTo(planet = null, session = null) {
   const { open } = view, staysInView = !view.session && open && findRepo(open) === planet;
   leaveShip(session || (staysInView ? open.session_id : null));
   startZoom(planet, session);
-  Object.assign(view, { planet, session, words: "", talking: null, tab: view.tab === "done" ? "done" : "all" });
+  Object.assign(view, { planet, session, words: "", talking: null, tab: "all" });
   findElement("search").value = "";
   findElement("rows").scrollTop = 0;
-  if (view.open && !(matchZoom(view.open) && (view.tab === "done" || checkWaiting(view.open)))) view.open = null;
+  if (view.open && !(matchZoom(view.open) && checkWaiting(view.open))) view.open = null;
   openFirstMessage();
   drawBridge();
 }
 
-async function pickTab(tab) {
+function pickTab(tab) {
   Object.assign(view, { tab, talking: null });
   lastClear = null;
   findElement("rows").scrollTop = 0;
-  if (tab === "done" || view.open?.resolved_at || (tab !== "all" && view.open && findKind(view.open) !== tab)) view.open = null;
+  if (tab !== "all" && view.open && findKind(view.open) !== tab) view.open = null;
   openFirstMessage();
   drawBridge();
-  if (tab === "done") await refreshBridge();
 }
 
 /** Opens what waits first when nothing is open. A report never opens by itself, since opening it is what marks it read. */
 function openFirstMessage(rows = listRows()) {
-  if (view.tab !== "done") view.open ||= rows.find(({ message }) => message.kind !== "report" && checkWaiting(message))?.message || null;
+  view.open ||= rows.find(({ message }) => message.kind !== "report" && checkWaiting(message))?.message || null;
 }
 
 function openNextMessage(rows) {
@@ -164,14 +161,14 @@ function markReportsRead(reports) {
 }
 
 /** Puts messages back and opens `open` again, unless you opened something else meanwhile. */
-async function restoreMessages(ids, open = null) {
+async function restoreMessages(ids, open) {
   const before = view.open?.id, { tab } = view;
   forgetReports(ids);
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
   if (view.open?.id === before && view.tab === tab && (open ? matchZoom(open) : ids.includes(before))) {
     view.open = open;
-    if (open?.kind === "report" && !open.resolved_at) showReport(open, true);
+    if (open?.kind === "report") showReport(open, true);
   }
   await refreshBridge();
 }
@@ -180,7 +177,7 @@ async function restoreMessages(ids, open = null) {
 
 function drawTabs(container) {
   const inZoom = fleet.messages.filter(matchZoom), counts = Object.fromEntries(countKinds(inZoom));
-  const tabs = [["all", `All ${inZoom.length}`], ...Object.entries(KINDS).map(([kind, { tab }]) => [kind, `${tab} ${counts[kind] || 0}`]), ["done", "Done"]];
+  const tabs = [["all", `All ${inZoom.length}`], ...Object.entries(KINDS).map(([kind, { tab }]) => [kind, `${tab} ${counts[kind] || 0}`])];
   for (const [tab, label] of tabs) makeButton(label, () => pickTab(tab), { "aria-pressed": String(view.tab === tab), "data-field": `tab ${tab}` }, container);
 }
 
@@ -191,7 +188,7 @@ function drawGroup(name, kind, reports, container) {
 }
 
 function checkRowOpen({ message }) {
-  if (message.kind !== "report" || message.resolved_at) return message.id === view.open?.id;
+  if (message.kind !== "report") return message.id === view.open?.id;
   return view.session ? shownReports.has(message.id) : view.open?.kind === "report" && view.open.session_id === message.session_id;
 }
 
@@ -203,7 +200,7 @@ function drawRow({ message, earlier }, container) {
   const text = makeElement("span", { class: "row-text" }, title);
   makeElement("b", { text: message.title }, text);
   if (message.preview) text.append(` ${message.preview}`);
-  makeAge(message.resolved_at || message.created_at, title);
+  makeAge(message.created_at, title);
   if (view.session) return;
   const source = makeElement("div", { class: "row-source" }, row);
   if (ship) {
@@ -217,18 +214,12 @@ function drawRow({ message, earlier }, container) {
   if (earlier) makeElement("span", { class: "more", text: `+${earlier} earlier` }, source);
 }
 
-function describeEmptyList() {
-  if (view.words) return `No message has "${view.words}".`;
-  return view.tab === "done" ? "Messages you answer, read or dismiss are kept here." : "Nothing here needs you.";
-}
-
 function drawRows(container, rows) {
-  if (!rows.length) makeElement("p", { class: "empty", text: describeEmptyList() }, container);
+  if (!rows.length) makeElement("p", { class: "empty", text: view.words ? `No message has "${view.words}".` : "Nothing here needs you." }, container);
   let last = null;
   for (const row of rows) {
-    const kind = view.tab === "done" ? "done" : findKind(row.message);
-    if (kind === "done" && !last) drawGroup("Cleared, newest first", "muted", [], container);
-    else if (kind !== last && kind !== "done") {
+    const kind = findKind(row.message);
+    if (kind !== last) {
       const reports = kind === "report" ? fleet.messages.filter(message => message.kind === "report" && matchZoom(message) && matchWords(message)) : [];
       drawGroup(KINDS[kind].group, kind, reports, container);
     }
@@ -301,7 +292,6 @@ function describeEmptyReader() {
   const orders = ship?.orders ? `Your last orders: ${ship.orders}` : "";
   if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
   if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];
-  if (view.tab === "done") return ["Pick a message to read it again", "The list holds the last ones you answered, read or dismissed."];
   if (!listRows().length && fleet.messages.some(matchZoom)) return ["Nothing to open here", "The tab or the search hides the messages waiting on you.", orders];
   if (reports) return [KINDS.report.describe(reports) + (ship ? ` from ${ship.name}` : view.planet ? ` from ${view.planet}` : ""), "Pick one in the list to read it.", orders];
   if (ship) return [`${ship.name} needs nothing from you`, orders];
@@ -364,22 +354,20 @@ function followFleet(rows) {
   }
   if (view.planet && !fleet.planets.some(({ name }) => name === view.planet)) view.planet = null;
   if (!fleet.paired) view.open = null;
-  view.open = (view.open?.resolved_at ? clearedMessages : fleet.messages).find(({ id }) => id === view.open?.id) || view.open;
+  view.open = fleet.messages.find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
-  if (view.open && !view.open.resolved_at && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextMessage(rows);
+  if (view.open && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextMessage(rows);
   // A hail that opened by itself would hide the order box in the middle of a word.
   if (!document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value) openFirstMessage();
 }
 
 async function refreshBridge() {
-  const count = ++refreshCount, done = view.tab === "done";
-  const [state, cleared] = await Promise.all([callBridge("/api/fleet"), done && callBridge("/api/done")]);
-  const nextFleet = await state.json(), nextCleared = cleared?.ok && await cleared.json();
+  const count = ++refreshCount;
+  const nextFleet = await (await callBridge("/api/fleet")).json();
   if (count !== refreshCount) return;
   const rows = listRows();
   returnLostOrders(nextFleet);
   fleet = nextFleet;
-  if (nextCleared) clearedMessages = nextCleared.entries;
   followFleet(rows);
   drawBridge();
   await refreshConversation();

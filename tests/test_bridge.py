@@ -216,10 +216,6 @@ class Bridge:
     def finish_step(self, step):
         return self.send_request(f"/api/steps/{step['id']}/done", "POST", body={})
 
-    def read_cleared_messages(self):
-        assert self.send_request("/api/done") == 200
-        return json.loads(self.last_body)["entries"]
-
     def read_channel(self, session="s1", query=""):
         assert self.send_request(f"/api/ships/{session}/messages{query}") == 200
         return json.loads(self.last_body)
@@ -651,36 +647,6 @@ def test_a_picker_row_leads_with_its_label_and_question(fleet, questions, title)
     assert hail["title"] == title
 
 
-def test_a_cleared_message_is_listed_as_done_and_can_be_put_back(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
-    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
-    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
-    fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
-    with fleet.start_bridge() as bridge:
-        state = bridge.read_fleet()
-        assert bridge.read_cleared_messages() == []
-        reports, [hail] = list_reports(state), list_hails(state)
-        assert bridge.resolve(hail) == 200
-        assert bridge.resolve(*reports) == 200
-        done = bridge.read_cleared_messages()
-        assert {(entry["title"], entry["ship"], entry["repo"], entry["running"]) for entry in done} == {
-            ("Refunds are in.", "checkout", "api", True), ("Search is fixed.", "search", "web", True), ("Bash: make deploy \\", "checkout", "api", True),
-        }
-        assert done[-1]["kind"] == "permission"
-
-        assert bridge.restore(hail, reports[0]) == 200
-        state = bridge.read_fleet()
-        assert ([hail["title"] for hail in list_hails(state)], [report["id"] for report in list_reports(state)]) == (["Bash: make deploy \\"], [reports[0]["id"]])
-        assert [entry["id"] for entry in bridge.read_cleared_messages()] == [reports[1]["id"]]
-
-        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
-        fleet.send_hook(build_event("SessionEnd", session="s2", reason="prompt_input_exit"))
-        assert {entry["ship"]: entry["running"] for entry in bridge.read_cleared_messages()} == {"search": False, "checkout": True}
-        [search_report] = [entry for entry in bridge.read_cleared_messages() if entry["ship"] == "search"]
-        assert bridge.restore(search_report) == 200
-        assert "search" in {entry["ship"] for entry in bridge.read_cleared_messages()}
-
-
 @pytest.mark.parametrize("ids", [None, "1", ["1"], [True], [10 ** 30]])
 def test_clearing_takes_a_list_of_message_numbers(fleet, ids):
     with fleet.start_bridge() as bridge:
@@ -992,7 +958,6 @@ def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
         assert stranger.answer(hail["request"]["key"], {"behavior": "allow"}) == 403
         assert stranger.resolve(hail) == 403
         assert stranger.restore(hail) == 403
-        assert stranger.send_request("/api/done") == 403
         assert stranger.order("Delete the branch") == 403
         fleet.start_orders_hook()
         bridge.wait_for_listening_ship()
@@ -1888,47 +1853,6 @@ def test_zooming_to_a_planet_or_ship_filters_the_list_and_the_search(fleet, open
         fleet.set_running_sessions(("s3", "search", "/work/projects/docs", "idle"))
         page.locator("#trail").get_by_role("button", name="docs").wait_for()
         wait_for_titles(page, "The index is smaller.")
-
-
-def test_a_read_report_goes_back_to_the_list_from_done(fleet, open_page):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
-    open_pull_request(fleet, 42)
-    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
-    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
-    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        page.locator("#card").get_by_role("button", name="Dismiss").click()
-        page.get_by_role("button", name="Mark all 2 read").click()
-        page.get_by_role("button", name="Done").click()
-        wait_for_titles(page, "Search is fixed.", "Refunds are in.", "PR 42")
-        page.locator(".row-title", has_text="PR 42").click()
-        assert page.get_by_role("button", name="Put it back").count() == 0
-        page.locator(".row-title", has_text="Refunds are in.").click()
-        page.get_by_role("button", name="Put it back").click()
-        wait_for_titles(page, "Search is fixed.", "PR 42")
-        page.locator(".row-title", has_text="Search is fixed.").click()
-        page.get_by_role("button", name="Put it back").wait_for()
-        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-        page.get_by_role("button", name="Put it back").wait_for(state="detached")
-        page.get_by_role("button", name="All 1").click()
-        wait_for_titles(page, "Refunds are in.")
-
-
-def test_a_report_you_put_back_stays_unread_until_you_open_it_again(fleet, open_page):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
-    fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
-    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        pair_api(bridge, page)
-        page.locator(".row-title", has_text="Refunds are in.").click()
-        fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the docs"))
-        wait_for_titles(page)
-        fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
-        page.get_by_role("button", name="Done").click()
-        page.locator(".row-title", has_text="Refunds are in.").click()
-        page.get_by_role("button", name="Put it back").click()
-        page.get_by_role("button", name="All 2").click()
-        page.locator(".row-title", has_text="Search is fixed.").click()
-        page.wait_for_timeout(500)
-        assert read_report_texts(bridge) == ["Search is fixed.", "Refunds are in."]
 
 
 def test_time_passing_changes_the_ages_and_leaves_the_open_report_alone(fleet, open_page):

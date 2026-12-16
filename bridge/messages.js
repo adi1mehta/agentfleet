@@ -34,21 +34,17 @@ function drawMessage(message, parent) {
   if (waiting && message.kind !== "report") {
     makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title: DISMISS_TITLES[findKind(message)], "data-field": `dismiss ${message.id}` }, actions);
   }
-  if (!waiting) drawOutcome(card, actions, message);
+  if (!waiting) makeElement("p", { class: "hint", text: describeOutcome(message) }, card);
   if (!view.talking && findShip(message.session_id)) {
     makeButton("Open the conversation", () => openConversation(message.session_id), { "data-field": "talk" }, actions);
   }
   if (actions.childElementCount) card.appendChild(actions);
 }
 
-function drawOutcome(card, actions, message) {
-  if (!message.resolved_at) {
-    const left = !findShip(message.session_id);
-    makeElement("p", { class: "hint", text: message.kind === "step" ? "Done, dismissed or closed by a session, so it left the list." : left ? "This ship left, so its messages left the list." : message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list." }, card);
-    return;
-  }
-  makeAge(message.resolved_at, makeElement("p", { class: "hint", text: "Cleared " }, card), { "data-past": "" });
-  if (message.kind === "report" && message.running) makeButton("Put it back", () => restoreMessages([message.id]), { class: "primary" }, actions);
+function describeOutcome(message) {
+  if (message.kind === "step") return "Done, dismissed or closed by a session, so it left the list.";
+  if (!findShip(message.session_id)) return "This ship left, so its messages left the list.";
+  return message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list.";
 }
 
 function drawPullRequest(card, actions, pullRequest) {
@@ -97,10 +93,6 @@ function drawStep(card, actions, step, waiting) {
 // Reports
 
 function drawReports(card, actions, report, waiting) {
-  if (report.resolved_at) {
-    makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
-    return;
-  }
   const open = listShipMessages(report.session_id).filter(message => message.kind === "report");
   const settled = [...openedReports.values()].filter(({ id, session_id }) => session_id === report.session_id && !open.some(message => message.id === id));
   const reports = [...open, ...settled].sort((a, b) => b.id - a.id);
