@@ -65,9 +65,11 @@ def record_event(db, event):
     if name in TOOL_EVENTS and not event.get("agent_id"):
         fleet_log.save_ship(db, session, status="working", in_turn=True)
     if name == "SessionStart":
+        fleet_log.save_ship(db, session, cwd)
         # Compaction starts no session, and it can come in the middle of a turn.
-        started = {} if event.get("source") == "compact" else {"status": "idle"}
-        fleet_log.save_ship(db, session, cwd, left_at=None, **started)
+        if event.get("source") != "compact":
+            fleet_log.save_ship(db, session, status="idle")
+            fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
         fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None)
         fleet_log.clear_prompts(db, session)
@@ -120,6 +122,8 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=message)
             return SEND_BACK_REASON
         fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None)
+        if name == "StopFailure":
+            fleet_log.return_orders(db, session)
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.
         if question:
             fleet_log.resolve_entries(db, session, ("question",))

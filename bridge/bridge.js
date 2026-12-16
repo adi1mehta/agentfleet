@@ -8,7 +8,7 @@ const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "
 const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, planets: [], ships: [], messages: [] };
+let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [] };
 let clearedMessages = [];
 let lastClear = null;
 let shownMessage;
@@ -241,12 +241,13 @@ function drawInbox() {
   search.placeholder = `Search ${place}`;
   search.setAttribute("aria-label", `Search ${place}`);
   redrawElement("tabs", [view.tab, countKinds(fleet.messages.filter(matchZoom))], drawTabs);
+  drawReturnedOrders();
   findElement("undo-bar").hidden = !lastClear;
   redrawElement("undo-bar", lastClear, bar => {
     if (!lastClear) return;
     const { ids, text, open } = lastClear;
     makeElement("span", { text }, bar);
-    if (ids) makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
+    makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
   });
   const rows = listRows();
   const shown = rows.map(row => [row, checkRowOpen(row), findShip(row.message.session_id)]);
@@ -349,7 +350,8 @@ function followFleet(rows) {
   view.open = (view.open?.resolved_at ? clearedMessages : fleet.messages).find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
   if (view.open && !view.open.resolved_at && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextMessage(rows);
-  openFirstMessage();
+  // A hail that opened by itself would hide the order box in the middle of a word.
+  if (!document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value) openFirstMessage();
 }
 
 async function refreshBridge() {

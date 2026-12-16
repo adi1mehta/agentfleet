@@ -30,7 +30,7 @@ function redrawElement(id, content, draw) {
   drawn[id] = shown;
   const container = findElement(id), { scrollTop, scrollLeft } = container;
   const focused = container.contains(document.activeElement) ? document.activeElement : null;
-  const field = focused?.dataset.field, caret = focused?.selectionStart;
+  const field = focused?.dataset.field, caret = focused?.value ? focused.selectionStart : null;
   container.replaceChildren();
   draw(container);
   Object.assign(container, { scrollTop, scrollLeft });

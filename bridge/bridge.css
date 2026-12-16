@@ -35,6 +35,11 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 #search { width: 100%; min-height: 42px; padding: 0 12px; border: 3px solid var(--line); border-radius: 0; background: var(--bg); }
 #undo-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 5px 5px 5px 12px; background: #24406e; }
 #undo-bar button { min-height: 34px; padding: 0 14px; border: 0; background: var(--text); color: var(--bg); font-weight: 700; }
+#returned-orders { flex: none; max-height: 240px; overflow-y: auto; background: var(--open); }
+.returned-order { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; padding: 8px 5px 8px 12px; border-bottom: 2px solid #1d2a4c; }
+.returned-order b, .returned-order span { grid-column: 1; }
+.returned-order span { max-height: 4.35em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.returned-order button { grid-area: 1 / 2 / span 2; min-height: 34px; padding: 0 14px; border: 0; background: var(--text); color: var(--bg); font-weight: 700; }
 #rows { flex: 1; overflow-y: auto; }
 .group { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; padding: 4px 12px; background: var(--raised); }
 .group h2 { font: 400 24px/1 var(--pixel); color: var(--kind); }

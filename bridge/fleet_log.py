@@ -16,6 +16,7 @@ PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
 ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
+    ("ships", "orders_returned_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -29,9 +30,9 @@ CREATE TABLE IF NOT EXISTS ships (
     in_turn INTEGER,
     sent_back TEXT,
     orders_hook TEXT,
+    orders_returned_at REAL,
     mission TEXT,
-    updated_at REAL NOT NULL,
-    left_at REAL
+    updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
     id INTEGER PRIMARY KEY,
@@ -162,6 +163,19 @@ def record_order(db, session_id, order):
     )
 
 
+def return_orders(db, session_id):
+    """Keep every order sent until now from running, so none starts in a session you resume or uses itself up on an API error."""
+    save_ship(db, session_id, orders_returned_at=time.time())
+
+
+def describe_order(db, order):
+    ship = db.execute("SELECT name, status, orders_returned_at FROM ships WHERE session_id = ?", (order["session_id"],)).fetchone()
+    return {
+        "id": order["id"], "session_id": order["session_id"], "text": order["text"], "ship": ship["name"] or order["session_id"][:8],
+        "returned": ship["status"] == "left" or order["sent_at"] < (ship["orders_returned_at"] or 0),
+    }
+
+
 def count_open_entries(db, session_id, kinds):
     marks = ", ".join("?" for _ in kinds)
     return db.execute(
@@ -204,7 +218,7 @@ def close_pull_request(db, pull_request):
 
 
 def mark_ship_left(db, session_id):
-    save_ship(db, session_id, status="left", left_at=time.time())
+    save_ship(db, session_id, status="left")
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 
@@ -344,10 +358,6 @@ def check_orders_hook(db, session_id, hook_id):
 def check_between_turns(db, session_id):
     ship = read_ship(db, session_id)
     return bool(ship and not check_in_turn(ship))
-
-
-def list_running_ships(db):
-    return {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE status != 'left'")}
 
 
 def list_updated_ships(db, since):
