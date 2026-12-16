@@ -24,7 +24,7 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 
 ## A message opens as its own block
 
-- **What opens by itself:** the first hail or docking request, when nothing else is open. A report never does, since opening it is what marks it read.
+- **What opens by itself:** the first hail or docking request, when nothing else is open and you aren't typing an order. A report never does, since opening it is what marks it read.
 - **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
 - **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next.
 - **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
@@ -82,16 +82,17 @@ The box at the bottom of the reader sends orders to the ship you are looking at:
 - **An order is work, never your approval.** The session reads it as an order typed on the bridge that approves nothing, and Claude Code labels it the same way. So before something that needs your yes, such as deleting a folder, the ship hails you with a picker, also when your order was only "yes".
 - **An order clears what it answers:** the ship's question and the reports that were there when you sent it. A report that arrives while the order waits stays unread.
 - **Esc ends a turn too.** When you interrupt a ship in the terminal, its next queued order starts within about five seconds. Take it back first if you don't want that.
-- **An order ends with its session.** When the session exits or you clear it, its queued orders go back in the box and a line under the list says so. Resume the session and the text is there to send; nothing runs by itself.
+- **An order that can't run any more shows under the list** as "Not taken by checkout". That happens when its session exits or you clear it, and when an API error, such as a usage limit, ends the turn it waited for. It never runs by itself after that, also when you resume the session. "Take back" puts it in the ship's box; once the ship is gone the button is "Dismiss".
 - **A question left in a reply comes back as a picker.** When a turn would end on one, the ship is told to ask it again with `AskUserQuestion`, and stays under way until it does. A ship that finds no question in its reply says so, and the list shows that reply with what it added.
 
 ## Restarting the bridge keeps ships in reach
 
-The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Queued orders go back in the box of a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone.
+The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone.
 
 ## Known limits
 
 - **An order to a ship can't be taken back once it has it.** Stop it in the terminal.
+- **An order and a prompt you typed ahead in the terminal can land in the same turn,** when both wait for the same turn to end. The ship reads both.
 - **Only sessions in a terminal take orders and get their questions sent back.** In an editor or the desktop app the box says "Reply in the terminal", and a question stays in the text.
 - **A text question in another form is a report,** for example one in the middle of the message or one whose last paragraph has no "?" at its end, and it isn't sent back.
 - **Codex sessions don't show.** Ships come from `claude agents`, and only Claude Code runs the hooks.
