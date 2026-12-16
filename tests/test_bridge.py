@@ -2041,6 +2041,9 @@ def test_a_queued_order_goes_back_in_the_box(fleet, open_page):
             queue.get_by_text(text).last.wait_for()
             assert box.input_value() == ""
         queue.get_by_text("Continue").nth(1).wait_for()
+        page.set_viewport_size({"width": 1180, "height": 800})
+        place = box.bounding_box()
+        assert place["y"] + place["height"] <= 800
         box.fill("And the changelog")
         page.route("**/api/fleet", lambda route: route.abort())
         queue.get_by_role("button", name="Take back: Delete the branch").click()

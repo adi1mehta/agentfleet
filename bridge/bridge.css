@@ -190,7 +190,7 @@ main[data-talking] #reader { overflow: hidden; }
 
 @media (max-width: 1300px) {
   main { grid-template: "map map" auto "inbox reader" minmax(420px, 1fr) / minmax(0, 440px) minmax(0, 1fr); min-height: 800px; }
-  main[data-talking] { grid-template-columns: minmax(0, 440px) minmax(0, 1fr); }
+  main[data-talking] { grid-template-columns: minmax(0, 440px) minmax(0, 1fr); min-height: 640px; }
 }
 @media (max-width: 900px) {
   main, main[data-talking] { display: flex; flex-direction: column; height: auto; min-height: 0; }
