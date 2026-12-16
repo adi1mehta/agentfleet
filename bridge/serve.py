@@ -419,7 +419,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
         with db:
             # Two clicks at once, or a session closing the step, wait for each other here.
             db.execute("BEGIN IMMEDIATE")
-            desk.drop_outdated_checks(fleet_log.list_open_steps(db))
             step = fleet_log.find_open_step(db, step_id)
             asked = bool(step and step["running"] and desk.check_listening(step["session_id"]))
             open_still = step and not (asked and step_id in desk.list_step_ids())
