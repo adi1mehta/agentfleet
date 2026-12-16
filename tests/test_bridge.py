@@ -2357,6 +2357,69 @@ def test_a_step_outlasts_its_session_and_a_later_one_can_close_it(fleet):
         assert list_steps(bridge.read_fleet()) == []
 
 
+STEP_REPLY = "Refunds are in.\n\nYour steps:\n\n- Revoke the test key in the provider's dashboard"
+
+
+def test_a_step_left_in_a_reply_goes_back_to_the_ship_once(fleet):
+    start_two_ships(fleet)
+    assert "agentfleet step --help" in fleet.end_turn(STEP_REPLY)
+    fleet.file_step()
+    assert fleet.end_turn("I filed one step.", stop_hook_active=True) is None
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [step["title"] for step in list_steps(state)] == ["Revoke the test API key"]
+    assert [report["text"] for report in list_reports(state)] == [f"{STEP_REPLY}\n\nI filed one step."]
+
+
+def test_a_ship_with_nothing_to_file_ends_its_turn(fleet):
+    start_two_ships(fleet)
+    assert fleet.end_turn(STEP_REPLY)
+    assert fleet.end_turn(STEP_REPLY, stop_hook_active=True) is None
+    with fleet.start_bridge() as bridge:
+        assert find_ship(bridge.read_fleet(), "checkout")["state"] == "reporting"
+
+
+def test_a_ship_that_used_the_command_in_its_turn_is_not_sent_back(fleet):
+    start_two_ships(fleet)
+    fleet.run_command("steps")
+    assert fleet.end_turn(STEP_REPLY) is None
+    assert fleet.end_turn(STEP_REPLY), "an order starts a turn with no prompt, so each turn counts by itself"
+    fleet.end_turn("Nothing to file.", stop_hook_active=True)
+    fleet.run_command("steps")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    assert fleet.end_turn(STEP_REPLY)
+
+
+@pytest.mark.parametrize("message", [
+    "I can't reach the cluster. Run `! cloud login` and I'll carry on.", "## Left for you\n\n1. Add the secret to the CI settings",
+    "**Still yours:** create the sign-in client in the admin page.",
+])
+def test_a_step_is_noticed_however_the_reply_puts_it(fleet, message):
+    start_two_ships(fleet)
+    assert "agentfleet step --help" in fleet.end_turn(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Refunds are in, and the tests pass.", "I added the secret to the CI settings and deleted the old one.",
+    "PR 7 is ready for you to review.", "The export now has a column for each tax rate.",
+])
+def test_a_reply_without_a_step_ends_the_turn(fleet, message):
+    start_two_ships(fleet)
+    assert fleet.end_turn(message) is None
+
+
+def test_a_reply_with_a_question_and_a_step_goes_back_for_both(fleet):
+    start_two_ships(fleet)
+    reason = fleet.end_turn(f"{STEP_REPLY}\n\nShould I run the migration on staging now?")
+    assert "AskUserQuestion" in reason and "agentfleet step --help" in reason
+
+
+def test_no_reply_goes_back_for_a_command_that_is_not_installed(fleet):
+    start_two_ships(fleet)
+    fleet.env["PATH"] = "/usr/bin:/bin"
+    assert fleet.end_turn(STEP_REPLY) is None
+
+
 @pytest.mark.parametrize("args", [
     ("step",), ("step", "Revoke the test API key"), ("step", " ", "--how", "Open it", "--check", "It is gone"),
     ("step", "Revoke the key", "--how", " ", "--check", "It is gone"), ("step", "close", "x", "Not needed"), ("step", "close", "1"),

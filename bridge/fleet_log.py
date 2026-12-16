@@ -17,6 +17,7 @@ ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
+    ("ships", "used_steps", "INTEGER"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS ships (
     status_since REAL,
     in_turn INTEGER,
     sent_back TEXT,
+    used_steps INTEGER,
     orders_hook TEXT,
     orders_returned_at REAL,
     mission TEXT,
@@ -353,6 +355,12 @@ def read_sent_back(db, session_id):
     return ship["sent_back"] if ship else None
 
 
+def check_steps_used(db, session_id):
+    """Whether the ship ran the `agentfleet` command in its current turn."""
+    ship = read_ship(db, session_id)
+    return bool(ship and ship["used_steps"])
+
+
 def check_orders_hook(db, session_id, hook_id):
     # A ship marked as left still counts: one list of sessions can miss it.
     return bool(db.execute("SELECT 1 FROM ships WHERE session_id = ? AND orders_hook = ?", (session_id, hook_id)).fetchone())
@@ -404,7 +412,6 @@ def file_step(db, session_id, repo, title, options):
     if last and last["resolved_at"] is None:
         db.execute("UPDATE entries SET session_id = ?, text = ?, options = ? WHERE id = ?", (session_id, title, options, last["id"]))
         return "updated", last
-    save_ship(db, session_id)
     db.execute(
         "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'step', ?, ?, ?, ?)",
         (session_id, title, options, repo, time.time()),

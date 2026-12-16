@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Record each Claude Code hook event in the fleet log that the bridge reads, and never fail.
 
-Prints nothing, except to send a ship back when it left a question in its reply: only a picker can be answered
-on the bridge.
+Prints nothing, except to send a ship back when it left a question or a step for you in its reply: only a picker can be
+answered on the bridge, and a step goes when the reply is read.
 """
 import json
 import os
 import re
+import shutil
 import sys
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
@@ -23,9 +24,22 @@ NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
 MARKDOWN_HEADING = re.compile(r"^#{1,6}[ \t].*$", re.M)
 WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
 NUMBERED_QUESTION = re.compile(r"^[ \t]*\d+[.)][ \t]+(?:\*\*[^*\n]*\?\*\*|[^\n]*\?[ \t]*$)", re.M)
-SEND_BACK_REASON = (
+HANDOVER = re.compile(
+    r"your (?:next )?(?:steps?|turn|side)\b|\byours\b|for you\b|needs? you\b|need you to\b|waiting (?:on|for) you\b|next from you\b|what'?s left\b"
+    r"|still (?:pending|to do|open)\b|you(?:'ll)? (?:need|have) to\b|once you(?:'ve|'re)?\b|when you(?:'ve|'re)\b|after you\b", re.I,
+)
+STEP_ACTION = re.compile(
+    r"\b(?:revoke|rotate|delete|create|add|set|sign in|log in|approve it|type `/|open [A-Z]\w+ →|fill in|paste|save|move `|rerun)\b", re.I
+)
+TYPED_COMMAND = re.compile(r"\brun `! |^\s*! \w+ ", re.I | re.M)
+QUESTION_REASON = (
     "Your reply ends in a question written as text, and the bridge can only take answers to a picker. "
     "Ask the same question now with AskUserQuestion, then carry on from the answer."
+)
+STEP_REASON = (
+    "Your reply seems to leave the user a step that only they can do, and it would go when they read the reply. File each such step now, "
+    "so it waits on the bridge: `agentfleet step --help` shows how. Then end your turn in one line. The user still gets the reply, "
+    "so don't repeat it. If it leaves the user no such step, end your turn with one line that says so."
 )
 
 
@@ -39,6 +53,16 @@ def find_question(message):
         return last_section[numbered.start():].strip()
     paragraphs = [part.strip() for part in message.strip().split("\n\n") if part.strip()]
     return paragraphs[-1] if paragraphs and paragraphs[-1].endswith("?") else None
+
+
+def check_step_left(message):
+    """Whether the reply hands you something to do, in one paragraph or under a heading; tuned to flag too few rather than too many."""
+    paragraphs = [part.strip() for part in re.split(r"\n\s*\n", message)]
+    for paragraph, below in zip(paragraphs, [*paragraphs[1:], ""]):
+        heading = paragraph.startswith("#") or paragraph.endswith((":", "**"))
+        if HANDOVER.search(paragraph) and STEP_ACTION.search(f"{paragraph}\n{below}" if heading else paragraph):
+            return True
+    return bool(TYPED_COMMAND.search(message))
 
 
 def describe_tool_call(tool_name, tool_input):
@@ -71,7 +95,7 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, status="idle")
             fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
-        fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None)
+        fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None)
         fleet_log.clear_prompts(db, session)
         if not WAKING_PROMPT.match(event.get("prompt", "")):
             fleet_log.save_ship(db, session, mission=fleet_log.read_first_line(event.get("prompt", ""))[:200])
@@ -116,12 +140,15 @@ def record_event(db, event):
         message, tasks = event.get("last_assistant_message") or "", event.get("background_tasks")
         question = find_question(message)
         fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})
-        # stop_hook_active doesn't say whether this question went back: it is also set in a turn that an order started.
+        # stop_hook_active doesn't say whether this reply went back: it is also set in a turn that an order started.
         sent_back = fleet_log.read_sent_back(db, session)
-        if name == "Stop" and question and waiting.check_terminal_session() and not sent_back:
+        reasons = [QUESTION_REASON] if question else []
+        if check_step_left(message) and not fleet_log.check_steps_used(db, session) and shutil.which("agentfleet"):
+            reasons.append(STEP_REASON)
+        if name == "Stop" and reasons and waiting.check_terminal_session() and not sent_back:
             fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=message)
-            return SEND_BACK_REASON
-        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None)
+            return "\n\n".join(reasons)
+        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None)
         if name == "StopFailure":
             fleet_log.return_orders(db, session)
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.

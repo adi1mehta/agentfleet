@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""File, list and close the steps only the user can do. They show under "Your steps" on the bridge."""
+"""The command sessions use to file, list and close steps only the user can do."""
 import argparse
 import os
 import sys
@@ -12,6 +12,12 @@ import fleet_log  # noqa: E402
 USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --check '<what the user sees after>'
        agentfleet steps
        agentfleet step close <number> '<why it is settled>'"""
+HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
+
+- `agentfleet steps` lists the open ones. Filing a title that is already open updates that step.
+- File each step on its own, in single quotes. Inside them, put `backticks` around each command or address to copy.
+- A step that has to wait says so in its title: 'After the release: delete the old secret'.
+- Not for a question or an approval, reviewing or merging a pull request, or a step for somebody else."""
 
 
 def write_date(seconds):
@@ -54,11 +60,11 @@ def close_step(db, planet, step_id, reason):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="agentfleet", usage=USAGE, description=__doc__)
-    parser.add_argument("command", choices=("step", "steps"))
-    parser.add_argument("words", nargs="*")
-    parser.add_argument("--how", default="")
-    parser.add_argument("--check", default="")
+    parser = argparse.ArgumentParser(prog="agentfleet", usage=USAGE, description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("step", "steps"), help=argparse.SUPPRESS)
+    parser.add_argument("words", nargs="*", help=argparse.SUPPRESS)
+    parser.add_argument("--how", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--check", default="", help=argparse.SUPPRESS)
     arguments = parser.parse_intermixed_args()
     words, how, check = [word.strip() for word in arguments.words], arguments.how.strip(), arguments.check.strip()
     closing = arguments.command == "step" and words[:1] == ["close"]
@@ -71,6 +77,8 @@ def main():
     db = fleet_log.open_log()
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if session_id:
+            fleet_log.save_ship(db, session_id, used_steps=True)
         planet = fleet_log.find_planet(db, session_id, os.getcwd())
         if arguments.command == "steps":
             print_steps(planet, fleet_log.list_open_steps(db, planet))
