@@ -134,9 +134,9 @@ function drawUnanswerableHail(card, hail, waiting) {
   }, card);
 }
 
-/** Spells out characters that are invisible or reorder the text around them, which can make a command read as another one. */
+/** Spells out characters that are invisible, look like a space or reorder the text around them: a command could read as another one. */
 function revealHiddenCharacters(text) {
-  return text.replace(/(?![\n\t])[\p{C}\p{Zl}\p{Zp}]/gu, character => `\\u{${character.codePointAt(0).toString(16)}}`);
+  return text.replace(/(?![\n\t ])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}⠀]/gu, character => `\\u{${character.codePointAt(0).toString(16)}}`);
 }
 
 function drawPermission(card, actions, hail) {

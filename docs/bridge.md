@@ -20,7 +20,7 @@ A hail's row leads with the picker's short label and its question. A report's ro
 
 ## Clicking a planet or a ship zooms the map and filters the list
 
-Click one on the map, or its name in a message. The map zooms to it, and the list, the counts and the search cover only that planet or ship. The path in the map's corner, such as "All planets", "api", "checkout", zooms back out. A ship stays at its repo's planet in every folder of the repo, worktrees included. A planet keeps its look while other ships come and go, and a ship's engine burns while it is under way.
+Click one on the map, or its name in a message. The map zooms to it, and the list, the counts and the search cover only that planet or ship. The path in the map's corner, such as "All planets", "api", "checkout", zooms back out. A ship stays at its repo's planet in every folder of the repo and in the worktrees under its `.claude/worktrees/`. A planet keeps its look while other ships come and go, and a ship's engine burns while it is under way.
 
 ## A message opens as its own block
 
@@ -28,7 +28,7 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 - **What you are reading stays open** when something new arrives. If it is answered or closed somewhere else meanwhile, it stays readable without its buttons and says so.
 - **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next.
 - **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
-- **Undo** shows above the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. Once the ship has left, its messages stay in Done.
+- **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. Once the ship has left, its messages stay in Done.
 - **Done** lists the last 200 cleared messages, newest first. A report from a running ship has "Put it back" there.
 - **"Open the conversation"** puts the ship's conversation in the map's place, with its hails at the end.
 
@@ -63,7 +63,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 ## Answering from the bridge
 
 - **A picker** shows each question with its options and what each means; "(pick any)" marks a multi-select question. Type in the box under a question to give your own answer, or to ask something back: for a single-choice question it replaces the option you picked, for a multi-select one it joins them. Enter sends, and Shift+Enter starts a new line. Send stays greyed out until every question has an answer, and what you typed stays while you look at other messages. The card says "Sent" until the ship takes the answer, then the next hail or docking request opens. The session gets your answer as if you had picked it in the terminal.
-- **A permission prompt** shows the session's description and the tool's full input: a `Bash` command in full with any other settings under it (such as `run_in_background`), any other tool's input as JSON. Characters that are invisible or reorder the text around them show as their code, such as `\u{202e}`. Allow runs it once; Deny tells the session "The user denied this on the bridge." Neither changes the session's permission rules.
+- **A permission prompt** shows the session's description and the tool's full input: a `Bash` command in full with any other settings under it (such as `run_in_background`), any other tool's input as JSON. Characters that are invisible, look like a space or reorder the text around them show as their code, such as `\u{202e}`. Allow runs it once; Deny tells the session "The user denied this on the bridge." Neither changes the session's permission rules.
 - **Dismiss** takes a hail or a pull request off the bridge without answering it. A picker or permission prompt stays open in the terminal, and its waiting hook stops, so after Undo you answer it there; a pull request stays open on GitHub.
 - **The terminal still works.** The prompt is on screen there the whole time; answering it there clears the hail and stops the waiting hook.
 - **"This was already answered, or the ship stopped waiting for it"** shows when you answer a prompt that was answered in the terminal a moment before, or whose hook stopped. A prompt that a second process also asks about loses its buttons the same way.

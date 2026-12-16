@@ -9,7 +9,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Prime directives | `prime-directives/AGENTS.md`, the instructions every session reads from its start |
 | Rules | `prime-directives/rules/*.md`, read when a session touches a file matching the rule's `paths:` list |
 | Captain's log | `~/.agentfleet/captains-log.md`: the user's own repos, people and real examples, kept off the repo |
-| Ship | A running session; its planet is the repo it is at, worktrees included |
+| Ship | A running session; its planet is the repo it is at, with the worktrees in `.claude/worktrees/` |
 | Hail | Something that stops a ship until the user answers: a question its turn ended on, an open picker or a permission prompt |
 | Asking to dock | A pull request a ship opened, from the end of that turn until it merges or closes |
 | Report | A turn's final message that isn't a question; a ship can have several unread |
@@ -67,7 +67,7 @@ Every session runs as you and can reach 127.0.0.1, so answers need more than tha
 
 A reply can quote text from anywhere, and the page that shows it can allow commands. So `page.js` formats replies with `marked`, shows any HTML in them as text, and passes the result through `DOMPurify`, which keeps text tags and `http(s)` links and drops images. The content policy `serve.py` sends with the page is the second line: no inline scripts or styles, and no requests except to the bridge, which is why the fonts and pictures are served from `bridge/vendor/fonts/` (with their licenses) and `bridge/art/`. Both libraries are copies in `bridge/vendor/`, with their version and license in the first lines; to update one, replace the file with the release's `lib/marked.umd.js` or `dist/purify.min.js`, without its source map line.
 
-This doesn't stop a session that started the bridge itself and so saw the link, any process that listens on the bridge's port while the bridge is down, one that drives your own browser, or one that reads the key from your browser's files. `POST /api/waits` takes no key, since the hooks have none, so a session can also log a picker under another session's name and ask for its answer: you see an ordinary picker, and what you choose or type goes to that session. It can't get a command approved that the card doesn't show: the card spells out invisible and text-reordering characters, and ignores the mouse briefly when it takes another one's place. A session can also write the fleet log directly, and a row of the wrong shape there stops the page until the row is gone.
+This doesn't stop a session that started the bridge itself and so saw the link, any process that listens on the bridge's port while the bridge is down, one that drives your own browser, or one that reads the key from your browser's files. `POST /api/waits` takes no key, since the hooks have none, so a session can also log a picker under another session's name and ask for its answer: you see an ordinary picker, and what you choose or type goes to that session. It can't get a command approved that the card doesn't show: the card spells out characters that are invisible or reorder the text, and ignores the mouse briefly when it takes another one's place. A session can also write the fleet log directly, and a row of the wrong shape there stops the page until the row is gone.
 
 ## Specs are flow map artifacts; the docs describe what is built
 

@@ -85,9 +85,9 @@ function openMessage(message) {
   Object.assign(view, { open: message, talking: null });
   if (message.kind === "report" && !message.resolved_at) showReport(message, true);
   drawBridge();
-  const reader = findElement("reader");
+  const reader = findElement("reader"), report = reader.querySelector(`[data-report="${message.id}"]`);
   if (matchMedia("(max-width: 900px)").matches) reader.scrollIntoView();
-  else if (view.session) reader.querySelector(`[data-report="${message.id}"]`)?.scrollIntoView();
+  else if (view.session && report) reader.scrollTop += report.getBoundingClientRect().top - reader.getBoundingClientRect().top;
 }
 
 function zoomTo(planet = null, session = null) {
@@ -148,11 +148,11 @@ function markReportsRead(reports) {
 
 /** Puts messages back and opens `open` again, unless you opened something else meanwhile. */
 async function restoreMessages(ids, open = null) {
-  const before = view.open?.id;
+  const before = view.open?.id, { tab } = view;
+  forgetReports(ids);
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
-  forgetReports(ids);
-  if (view.open?.id === before && (open ? matchZoom(open) : ids.includes(before))) {
+  if (view.open?.id === before && view.tab === tab && (open ? matchZoom(open) : ids.includes(before))) {
     view.open = open;
     if (open?.kind === "report" && !open.resolved_at) showReport(open, true);
   }
@@ -352,10 +352,11 @@ function followFleet(rows) {
 }
 
 async function refreshBridge() {
-  const count = ++refreshCount, rows = listRows(), done = view.tab === "done";
+  const count = ++refreshCount, done = view.tab === "done";
   const [state, cleared] = await Promise.all([callBridge("/api/fleet"), done && callBridge("/api/done")]);
   const nextFleet = await state.json(), nextCleared = cleared?.ok && await cleared.json();
   if (count !== refreshCount) return;
+  const rows = listRows();
   fleet = nextFleet;
   if (nextCleared) clearedMessages = nextCleared.entries;
   followFleet(rows);

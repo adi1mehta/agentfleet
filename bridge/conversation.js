@@ -5,6 +5,7 @@ function openConversation(session) {
   view.talking = session;
   conversation = loadingFrom = null;
   delete drawn.waiting;
+  delete clickPauses.waiting;
   findElement("conversation").replaceChildren();
   findElement("waiting").replaceChildren();
   drawBridge();

@@ -11,6 +11,7 @@ WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("r
 CLEARED_LIMIT = 200
 # The patterns that clean up a line slow down with the square of its length.
 SUMMARY_SOURCE_LIMIT = 2000
+PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
 ADDED_COLUMNS = (("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"))
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -201,14 +202,14 @@ def strip_markdown(line):
 def split_first_sentence(text):
     lines = [strip_markdown(line.strip()) for line in text[:SUMMARY_SOURCE_LIMIT].splitlines() if not re.fullmatch(r"\s*(?:```.*|[|:\s-]*)", line)]
     first, rest = (lines[0], lines[1:]) if lines else ("", [])
-    end = re.search(r"(?<=[!?:])\s+|(?<=\.)\s+(?![a-z])", first)
+    end = re.search(rf"(?<=[!?:])\s+|{PERIOD_END}", first)
     if end:
         first, rest = first[:end.start()], [first[end.end():], *rest]
     return first, " ".join(rest)
 
 
 def find_question_sentence(text):
-    sentences = re.split(r"(?<=[!?])\s+|(?<=\.)\s+(?![a-z])", " ".join(strip_markdown(line.strip()) for line in text[:SUMMARY_SOURCE_LIMIT].splitlines()).strip())
+    sentences = re.split(rf"(?<=[!?])\s+|{PERIOD_END}", " ".join(strip_markdown(line.strip()) for line in text[:SUMMARY_SOURCE_LIMIT].splitlines()).strip())
     return next((sentence for sentence in sentences if sentence.endswith("?")), split_first_sentence(text)[0])
 
 

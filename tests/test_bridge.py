@@ -533,6 +533,7 @@ def test_a_pull_request_asks_to_dock_until_it_merges_even_while_its_ship_works(f
     ("## Docs for [api#42](https://github.com/acme/api/pull/42)\n\n**Done** too.", "Docs for api#42", "Done too."),
     ("Two things are left:\n\n- the release\n- `v1.2` notes", "Two things are left:", "the release v1.2 notes"),
     ("Moved to v1.2.3 (from 1.1) and it is live", "Moved to v1.2.3 (from 1.1) and it is live", ""),
+    ("Moved the totals to a cache, i.e. Redis. It is live.", "Moved the totals to a cache, i.e. Redis.", "It is live."),
     ("1. Fixed the sign-in bug.\n2) Updated the docs.", "Fixed the sign-in bug.", "Updated the docs."),
 ])
 def test_a_report_row_shows_its_first_sentence_and_how_it_goes_on(fleet, message, title, preview):
@@ -558,7 +559,7 @@ def test_a_report_with_a_very_long_line_does_not_hold_up_the_bridge(fleet, messa
     ([{"question": "PR 42 is up. The index is slow. Should I add one now?", "header": "Index"}], "Index: Should I add one now?"),
     ([{"question": "Pick a region", "header": "Region"}, {"question": "How many?", "header": "Count"}], "Region: Pick a region (and 1 more)"),
     ([{"question": "Which payment provider?"}], "Which payment provider?"),
-    ([{"question": "It is slow. Should I keep totals in a cache, e.g. redis?"}], "Should I keep totals in a cache, e.g. redis?"),
+    ([{"question": "It is slow. Should I keep totals in a cache, e.g. Redis?"}], "Should I keep totals in a cache, e.g. Redis?"),
 ])
 def test_a_picker_row_leads_with_its_label_and_question(fleet, questions, title):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
@@ -1284,13 +1285,34 @@ def test_a_click_meant_for_the_last_card_never_allows_the_next_command(fleet, op
         assert fleet.read_decision(deploy_hook) == {"behavior": "allow"}
 
         card.get_by_role("heading", name="Bash: make migrate").wait_for()
-        card.get_by_role("button", name="Open the conversation").click()
         migrate_hook = fleet.start_answer_hook(migrate)
-        click_at_once(page, hails.get_by_role("button", name="Allow"))
-        page.wait_for_timeout(1500)
+        click_at_once(page, card.get_by_role("button", name="Allow"))
+        for _ in range(2):
+            card.get_by_role("button", name="Open the conversation").click()
+            click_at_once(page, hails.get_by_role("button", name="Allow"))
+            page.wait_for_timeout(1500)
+            page.get_by_role("button", name="Close the conversation").click()
         assert migrate_hook.poll() is None
-        hails.get_by_role("button", name="Allow").click()
+        card.get_by_role("button", name="Allow").click()
         assert fleet.read_decision(migrate_hook) == {"behavior": "allow"}
+
+
+def test_an_answer_taken_while_you_zoom_away_opens_nothing_outside_the_zoom(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "deploy", "/work/projects/infra", "waiting"))
+    migrate = build_event("PermissionRequest", tool_name="Bash", tool_input={"command": "make migrate"})
+    fleet.send_hook(migrate)
+    fleet.send_hook(build_event("PermissionRequest", session="s2", cwd="/work/projects/infra", tool_name="Bash", tool_input=DEPLOY))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        hook = fleet.start_answer_hook(migrate)
+        page.locator("#card").get_by_role("button", name="Allow").wait_for()
+        page.evaluate("refreshForever = () => {}")
+        page.wait_for_timeout(2500)
+        page.route("**/api/fleet", lambda route: (page.wait_for_timeout(1200), route.continue_()))
+        page.locator("#card").get_by_role("button", name="Allow").click()
+        page.locator("#scene").get_by_role("button", name="Show only api").click()
+        assert fleet.read_decision(hook) == {"behavior": "allow"}
+        wait_for_titles(page)
+        assert "deploy" not in page.locator("#card").inner_text()
 
 
 def test_a_command_shows_its_hidden_characters_and_opens_at_its_first_line(fleet, open_page):
@@ -1298,7 +1320,7 @@ def test_a_command_shows_its_hidden_characters_and_opens_at_its_first_line(fleet
     long = build_event("PermissionRequest", tool_name="Bash", tool_input={"command": "\n".join(f"echo {n}" for n in range(80))})
     disguised = build_event(
         "PermissionRequest", session="s2", cwd="/work/projects/infra", tool_name="Bash",
-        tool_input={"command": "echo ok \u202e\u2066; touch ran.txt\u2069\u2066 # \u2069\u202c\n" + "\n".join(f"echo {n}" for n in range(80))},
+        tool_input={"command": "echo ok \u202e\u2066; touch ran.txt\u2069\u2066 # \u2069\u202c rm -rf build\u3164/cache\ufe0f\u00a0\n" + "\n".join(f"echo {n}" for n in range(80))},
     )
     fleet.send_hook(long)
     fleet.send_hook(disguised)
@@ -1311,7 +1333,7 @@ def test_a_command_shows_its_hidden_characters_and_opens_at_its_first_line(fleet
         command = card.locator("pre", has_text="echo ok")
         command.wait_for()
         first_line = command.inner_text().splitlines()[0]
-        assert first_line == r"echo ok \u{202e}\u{2066}; touch ran.txt\u{2069}\u{2066} # \u{2069}\u{202c}"
+        assert first_line == r"echo ok \u{202e}\u{2066}; touch ran.txt\u{2069}\u{2066} # \u{2069}\u{202c} rm -rf build\u{3164}/cache\u{fe0f}\u{a0}"
         assert page.locator("#reader").evaluate("reader => reader.scrollTop") == 0
 
 
@@ -1342,6 +1364,19 @@ def test_undo_puts_back_what_you_just_cleared(fleet, open_page):
         page.locator(".row-title", has_text="Refunds are in.").click()
         wait_for_titles(page, "PR 42", "Search is fixed.", "Refunds are in.")
         assert page.locator(".said").inner_text() == "Refunds are in."
+        page.unroute("**/api/entries/restore")
+
+        page.locator("#card").get_by_role("button", name="Mark read").click()
+        wait_for_titles(page, "PR 42", "Search is fixed.")
+        page.get_by_role("button", name="Undo").click()
+        wait_for_titles(page, "PR 42", "Search is fixed.", "Refunds are in.")
+        assert page.locator(".said").inner_text() == "Refunds are in."
+        page.locator(".row-title", has_text="PR 42").click()
+        page.locator("#card").get_by_role("button", name="Dismiss").click()
+        page.locator("#scene").get_by_role("button", name="Show only web").click()
+        page.get_by_role("button", name="Undo").click()
+        page.locator("#undo-bar").wait_for(state="hidden")
+        assert page.locator("#card h2").inner_text() == "1 report from web"
 
 
 def test_zooming_to_a_planet_or_ship_filters_the_list_and_the_search(fleet, open_page):
@@ -1394,6 +1429,10 @@ def test_a_read_report_goes_back_to_the_list_from_done(fleet, open_page):
         page.locator(".row-title", has_text="Refunds are in.").click()
         page.get_by_role("button", name="Put it back").click()
         wait_for_titles(page, "Search is fixed.", "PR 42")
+        page.locator(".row-title", has_text="Search is fixed.").click()
+        page.get_by_role("button", name="Put it back").wait_for()
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+        page.get_by_role("button", name="Put it back").wait_for(state="detached")
         page.get_by_role("button", name="All 1").click()
         wait_for_titles(page, "Refunds are in.")
 
@@ -1433,12 +1472,16 @@ def test_a_long_report_opens_at_its_first_line(fleet, open_page):
     for name in ("Refunds", "Orders"):
         fleet.send_hook(build_event("Stop", last_assistant_message=f"{name} are in.\n\n" + "\n\n".join(f"{name} line {n}." for n in range(60))))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.set_viewport_size({"width": 1280, "height": 840})
         page.get_by_role("button", name="Show only checkout").click()
         page.locator(".row-title", has_text="Refunds are in.").click()
         page.get_by_text("Refunds line 59.").scroll_into_view_if_needed()
-        page.locator(".row-title", has_text="Orders are in.").click()
-        pane, first_line = page.locator("#reader").bounding_box(), page.locator(".said").get_by_text("Orders are in.").bounding_box()
-        assert pane["y"] <= first_line["y"] < pane["y"] + pane["height"]
+        for title in ("Orders are in.", "Refunds are in."):
+            page.evaluate("scrollTo(0, 0)")
+            page.locator(".row-title", has_text=title).click()
+            pane, first_line = page.locator("#reader").bounding_box(), page.locator(".said").get_by_text(title).bounding_box()
+            assert pane["y"] <= first_line["y"] < pane["y"] + pane["height"]
+            assert page.evaluate("scrollY") == 0
 
 
 def test_an_empty_tab_says_the_messages_are_elsewhere(fleet, open_page):
