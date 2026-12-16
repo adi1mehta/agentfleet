@@ -425,7 +425,6 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if open_still and asked:
                 desk.add_order(step["session_id"], write_check_order(step), step_id)
             elif open_still:
-                desk.remove_step_orders([step_id])
                 fleet_log.settle_step(db, step_id, "done")
         db.close()
         if open_still:

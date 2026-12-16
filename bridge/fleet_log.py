@@ -124,10 +124,10 @@ def add_entry(db, session_id, kind, text, options=None, url=None, request_key=No
 
 
 def extend_last_report(db, session_id, text):
-    """Add text to the ship's last report; return False when you have read it."""
+    """Add text to the ship's last report, which is then as new as the text; return False when you have read it."""
     return db.execute(
-        "UPDATE entries SET text = text || ? WHERE id = (SELECT MAX(id) FROM entries WHERE session_id = ? AND kind = 'report') AND resolved_at IS NULL",
-        (f"\n\n{text.strip()}", session_id),
+        "UPDATE entries SET text = text || ?, created_at = ? WHERE id = (SELECT MAX(id) FROM entries WHERE session_id = ? AND kind = 'report') AND resolved_at IS NULL",
+        (f"\n\n{text.strip()}", time.time(), session_id),
     ).rowcount > 0
 
 
@@ -168,6 +168,9 @@ def clear_prompts(db, session_id, running_agents=None):
 
 def record_order(db, session_id, order):
     """Start the ship's turn. An order you typed becomes its last, and clears the question and reports that were open when you sent it."""
+    reply = read_sent_back(db, session_id)
+    if reply:
+        add_entry(db, session_id, "report", reply)
     save_ship(db, session_id, status="working", in_turn=True, sent_back=None, used_steps=None)
     if order["step_id"]:
         settle_step(db, order["step_id"], "done")

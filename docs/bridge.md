@@ -14,7 +14,7 @@ The list on the left holds every open message. Its groups show in this order:
 |---|---|---|
 | Hailing you | Each question, picker and permission prompt that has stopped a ship | Longest wait first |
 | Your steps | Each thing a session found that only you can do, such as revoking a key; it stays until you do it, also after its ship left | Longest wait first |
-| Asking to dock | Each open pull request a ship created, from the end of the turn that opened it | Longest wait first |
+| Asking to dock | Each open pull request a ship created, from the ship's next report | Longest wait first |
 | Reports in | Each turn's final message you haven't read; a ship's reports share one row with "+3 earlier" until you zoom to it | Newest first |
 
 A hail's row leads with the picker's short label and its question. A report's row shows its first sentence and how the text goes on. The tabs above the list show one group at a time, and the search box keeps the messages that have every word you type in their text, ship or repo.
@@ -44,7 +44,7 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
 | A step, with how to do it and what you should see after | A session that runs `agentfleet step`, also while the bridge is off | You press Done or Dismiss, or a session closes it with `agentfleet step close`. Reading it, your prompts, its session's exit and a restart of the bridge leave it |
 | A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link; its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
-| A report | `Stop`: a final message with no question; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
+| A report | `Stop`: a final message with no question, or one that goes back to the ship because it leaves you a step; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
 
 ## Steps only you can do wait for you
 
@@ -65,7 +65,7 @@ agentfleet step close 14 'It no longer works, I tried it'
 | You press Done | The step leaves the list, and its ship gets an order to check it: at once, or "Queued" until its turn ends. The card says beforehand when nobody will check, because the ship left or can't take orders |
 | The ship checks and it isn't right | The ship files the step again with what it found |
 | You press Dismiss | The step leaves the list for good: a session that files its title again at that planet is told when you dismissed it, and nothing appears |
-| A session closes the step, or files it again with other words, while the check is queued | The check is dropped. A step with new words is back in the list, since you haven't done what it says now |
+| While the check is queued, a session closes the step, files it again with other words, or another session files it | The check is dropped. A step filed again is back in the list, for the session that filed it last |
 | You press Undo, or × on the queued check | The step is back in its place, and the ship no longer gets the check unless it has just taken it |
 | A session closes a step with a reason | The step leaves the list. The session is told to say so in its reply, and the fleet log keeps the reason |
 

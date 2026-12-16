@@ -12,7 +12,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Ship | A running session; its planet is the repo it is at, with the worktrees in `.claude/worktrees/` |
 | Hail | Something that stops a ship until the user answers: a question its turn ended on, an open picker or a permission prompt |
 | Step | Something only the user can do, filed by a session with the `agentfleet` command; it stays until it is done, dismissed or closed |
-| Asking to dock | A pull request a ship opened, from the end of that turn until it merges or closes |
+| Asking to dock | A pull request a ship opened, from its next report until it merges or closes |
 | Order | What the user types to a ship on the bridge; the ship takes it as work, never as approval |
 | Report | A turn's final message that isn't a question; a ship can have several unread |
 | Fleet log | `~/.agentfleet/fleet.db`, the SQLite file the hooks write and the bridge reads |

@@ -2337,6 +2337,21 @@ def test_a_reply_you_read_while_its_step_is_filed_does_not_come_back(fleet):
         assert read_report_texts(bridge) == ["I filed one step."]
 
 
+def test_an_order_sent_while_a_step_is_filed_leaves_the_closing_line_unread(fleet):
+    start_two_ships(fleet)
+    hook = fleet.start_orders_hook()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship()
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/api", "idle"))
+        assert fleet.end_turn(STEP_REPLY)
+        assert bridge.order("Now the docs") == 200
+        fleet.end_turn("I filed one step. The key is in the CI log too.", stop_hook_active=True)
+        assert "Now the docs" in fleet.read_order(hook)
+        assert read_report_texts(bridge) == [f"{STEP_REPLY}\n\nI filed one step. The key is in the CI log too."]
+
+
 def test_a_reply_sent_back_for_its_question_only_is_no_report(fleet):
     start_two_ships(fleet)
     fleet.file_step()
@@ -2385,6 +2400,7 @@ def test_an_order_after_esc_starts_a_turn_that_counts_by_itself(fleet):
         assert bridge.order("Now the docs") == 200
         assert "Now the docs" in fleet.read_order(hook)
         assert fleet.end_turn(STEP_REPLY)
+        assert read_report_texts(bridge) == [STEP_REPLY, "Refunds are in. Shall I start on the docs?"]
 
 
 @pytest.mark.parametrize("message", [
@@ -2732,6 +2748,7 @@ def test_a_planet_with_only_a_step_stays_on_the_map(fleet, open_page):
         page.get_by_role("button", name="Undo").click()
         page.locator("#rows").get_by_text("Revoke the test API key").wait_for()
         page.locator("#card").get_by_role("button", name="Done", exact=True).click()
+        expect_text(page.locator("#undo-bar"), "Done. Nobody checks it.")
         page.get_by_role("button", name=re.compile("^Show only api:")).wait_for(state="detached")
 
 
