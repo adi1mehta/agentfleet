@@ -62,7 +62,7 @@ Answers never pass through the fleet log, since any session can write it:
 ## Orders wait in memory for the end of a turn
 
 1. After each turn, `wait-for-bridge-orders.py` writes an id of its own to its ship's row (`ships.orders_hook`) and asks `POST /api/orders/next` every second. It stops when a later hook's id replaces its own, which works without a bridge too. It stays through the next turn, because Claude Code runs no `Stop` hook for a turn you interrupt. It waits only when `CLAUDE_CODE_ENTRYPOINT` is `cli`.
-2. The page's order stays in the server's memory, as answers do, so only the paired browser can write one. The server refuses it unless the ship's hook has asked in the last five seconds.
+2. The page's order stays in the server's memory, as answers do, so only the paired browser can write one. The server refuses it unless the ship's hook has asked in the last five seconds, or the ship is in a turn and has run the hook before: the end of that turn starts a new one. A turn that an order started has no hook of its own, since the last one ended to start it.
 3. The server hands over the oldest order once the fleet log says the ship is between turns. First it makes the order the ship's last and clears the question and reports that were open when it was sent, since `fleet-log.py` sees the woken turn as one the user didn't start.
 4. The hook prints `transcript.ORDER_INTRODUCTION` and the order to stderr and exits 2. Claude Code wraps that in a notice that it isn't user input, and the introduction says the same in plain words: consent comes only through a picker. `transcript.py` finds the order by that introduction and shows it as a prompt.
 

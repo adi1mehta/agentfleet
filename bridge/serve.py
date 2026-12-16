@@ -274,7 +274,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if wait and wait["request_key"] == message["request_key"] and wait["session_id"] == message["session_id"]:
                 message["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
         for ship in state["ships"]:
-            ship["listening"] = self.server.orders.check_listening(ship["session_id"])
+            ship["listening"] = ship["listening"] or self.server.orders.check_listening(ship["session_id"])
             ship["queued_orders"] = [{key: order[key] for key in ("id", "text")} for order in self.server.orders.list_orders(ship["session_id"])]
         self.send_json(200, state)
 
@@ -361,7 +361,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def queue_order(self, session_id, text):
         if not (isinstance(text, str) and text.strip()):
             return 400
-        if not self.server.orders.check_listening(session_id):
+        db = fleet_log.open_log()
+        ship = fleet_log.read_ship(db, session_id)
+        db.close()
+        if not (ship and (fleet_log.check_orders_due(ship) or self.server.orders.check_listening(session_id))):
             return 409
         self.server.orders.add_order(session_id, text.strip())
         return 200

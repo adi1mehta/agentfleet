@@ -225,6 +225,11 @@ def check_in_turn(ship):
     return ship["status"] == "working" and ship["in_turn"] != 0
 
 
+def check_orders_due(ship):
+    """Whether the end of the ship's turn will start a hook that takes orders."""
+    return check_in_turn(ship) and ship["orders_hook"] is not None
+
+
 def read_first_line(text):
     return next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
 
@@ -294,6 +299,7 @@ def describe_ship(ship, messages):
     return {
         "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["mission"] or ""),
+        "in_turn": check_in_turn(ship), "listening": check_orders_due(ship),
     }
 
 

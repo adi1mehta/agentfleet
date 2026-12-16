@@ -1141,6 +1141,10 @@ def test_a_reply_the_ship_had_no_question_in_still_reaches_the_list(fleet):
     answers = "1. **Where are refunds kept?** In the ledger.\n2. **Who sees them?** Only staff."
     assert fleet.end_turn(answers)
     assert fleet.end_turn("My reply asked you nothing.", stop_hook_active=True) is None
+    assert fleet.end_turn("Two things are left.\n\nWhich one is first?")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>"))
+    assert fleet.end_turn("Two things are left.\n\nWhich one is first?")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b2</task-id>"))
     assert fleet.end_turn("Refunds are in.") is None
     with fleet.start_bridge() as bridge:
         assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["Refunds are in.", f"{answers}\n\nMy reply asked you nothing."]
@@ -1195,6 +1199,31 @@ def test_orders_to_a_working_ship_wait_for_its_turns_to_end(fleet):
         assert second.poll() is None
         fleet.end_turn("Partial refunds work.")
         assert "Open a pull request" in fleet.read_order(second)
+
+
+def test_a_ship_takes_more_orders_while_it_works_on_one(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "busy"))
+    fleet.end_turn("Refunds are in.")
+    fleet.send_hook(build_event("UserPromptSubmit", session="s2", prompt="Rebuild the index"))
+    with fleet.start_bridge() as bridge:
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        assert bridge.order("Now the docs") == 200
+        assert "Now the docs" in fleet.read_order(waiting)
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<summary>Stop hook feedback</summary>"))
+        time.sleep(6)
+        state = bridge.read_fleet()
+        assert [(ship["listening"], ship["in_turn"]) for ship in state["ships"]] == [(True, True), (False, True)]
+        assert (bridge.order("And the changelog"), bridge.order("And the docs", "s2")) == (200, 409)
+        assert [len(ship["queued_orders"]) for ship in bridge.read_fleet()["ships"]] == [1, 0]
+        fleet.end_turn("The docs are up.")
+        assert "And the changelog" in fleet.read_order(fleet.start_orders_hook())
+
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<summary>Stop hook feedback</summary>"))
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+        time.sleep(6)
+        bridge.wait_for_listening_ship(listening=False)
+        assert bridge.order("Skip the changelog") == 409
 
 
 def test_an_order_waits_for_the_question_that_went_back(fleet):
@@ -1874,3 +1903,33 @@ def test_queued_orders_return_to_the_box_when_the_bridge_restarts(fleet, open_pa
             fleet.end_turn("Refunds are in.")
             box.press("Enter")
             assert "Now the docs" in fleet.read_order(waiting)
+
+
+def test_the_order_box_stays_clear_of_a_hails_buttons(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "search", "/work/projects/web", "idle"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Deploy it"))
+    fleet.send_hook(request)
+    fleet.leave_question("It is ready.\n\nShould I switch search over tonight?", session="s2", cwd="/work/projects/web")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        waiting = fleet.start_answer_hook(request)
+        fleet.start_orders_hook(), fleet.start_orders_hook("s2")
+        bridge.wait_for_listening_ship(), bridge.wait_for_listening_ship("search")
+        card, box = page.locator("#card"), page.get_by_role("textbox", name="Orders for checkout")
+        card.get_by_role("button", name="Allow").wait_for()
+        assert box.count() == 0
+        card.get_by_role("button", name="Open the conversation").click()
+        box.fill("Now the docs")
+        box.press("Enter")
+        take_back = page.get_by_role("button", name="Take back: Now the docs")
+        take_back.wait_for()
+        page.wait_for_timeout(1500)
+        take_back.click()
+        take_back.wait_for(state="detached")
+        click_at_once(page, page.locator("#waiting").get_by_role("button", name="Allow"))
+        page.wait_for_timeout(1500)
+        assert waiting.poll() is None
+
+        page.locator(".row-title", has_text="Should I switch search over tonight?").click()
+        card.get_by_text("Answer it in the box below").wait_for()

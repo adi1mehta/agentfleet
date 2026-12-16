@@ -42,12 +42,10 @@ async function takeBackOrder({ session_id: session, name }, order) {
   await refreshBridge();
 }
 
-const checkInTurn = ship => ship.state === "underway" || listShipMessages(ship.session_id).some(({ kind }) => kind === "picker" || kind === "permission");
-
 function drawQueuedOrders(ship, list) {
   for (const order of ship.queued_orders) {
     const row = makeElement("div", { class: "queued-order" }, list);
-    makeElement("b", { text: checkInTurn(ship) ? "Queued" : "Sending" }, row);
+    makeElement("b", { text: ship.in_turn ? "Queued" : "Sending" }, row);
     makeElement("span", { text: order.text }, row);
     makeButton("×", () => takeBackOrder(ship, order), { "aria-label": `Take back: ${order.text}`, title: "Put it back in the box", "data-field": `take back ${order.id}` }, row);
   }
@@ -86,8 +84,8 @@ function drawOrders(ship) {
   if (!shown) return;
   const { session_id: session, name, listening, queued_orders: queued } = ship;
   pauseClicks("queued-orders", queued.map(({ id }) => id));
-  redrawElement("queued-orders", [session, queued, checkInTurn(ship)], list => drawQueuedOrders(ship, list));
+  redrawElement("queued-orders", [session, queued, ship.in_turn], list => drawQueuedOrders(ship, list));
   redrawElement("order-box", [session, name, listening, orderNotices[session]], box => drawOrderBox(ship, box));
   const typed = findElement("order-box").querySelector("textarea");
-  if (typed) typed.placeholder = checkInTurn(ship) ? `Orders for ${name}, once its turn ends` : `Orders for ${name}`;
+  if (typed) typed.placeholder = ship.in_turn ? `Orders for ${name}, once its turn ends` : `Orders for ${name}`;
 }
