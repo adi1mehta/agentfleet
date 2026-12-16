@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import time
+import traceback
 
 BLOCKING_KINDS = ("question", "picker", "permission")
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
@@ -12,7 +13,10 @@ CLEARED_LIMIT = 200
 # The patterns that clean up a line slow down with the square of its length.
 SUMMARY_SOURCE_LIMIT = 2000
 PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
-ADDED_COLUMNS = (("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"))
+ADDED_COLUMNS = (
+    ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
+    ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "INTEGER"), ("ships", "orders_hook", "TEXT"),
+)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
     session_id TEXT PRIMARY KEY,
@@ -23,6 +27,8 @@ CREATE TABLE IF NOT EXISTS ships (
     status TEXT NOT NULL DEFAULT 'idle',
     status_since REAL,
     in_turn INTEGER,
+    sent_back INTEGER,
+    orders_hook TEXT,
     mission TEXT,
     updated_at REAL NOT NULL,
     left_at REAL
@@ -35,6 +41,7 @@ CREATE TABLE IF NOT EXISTS entries (
     options TEXT,
     url TEXT,
     request_key TEXT,
+    agent_id TEXT,
     created_at REAL NOT NULL,
     resolved_at REAL
 );
@@ -43,6 +50,14 @@ CREATE TABLE IF NOT EXISTS entries (
 
 def find_fleet_home():
     return os.environ.get("AGENTFLEET_HOME") or os.path.expanduser("~/.agentfleet")
+
+
+def log_error():
+    try:
+        with open(os.path.join(find_fleet_home(), "fleet-log-errors.log"), "a") as log:
+            log.write(traceback.format_exc())
+    except OSError:
+        pass
 
 
 def open_log():
@@ -96,10 +111,10 @@ def save_ship(db, session_id, cwd=None, **fields):
     db.execute(f"UPDATE ships SET {assignments} WHERE session_id = ?", (*values, session_id))
 
 
-def add_entry(db, session_id, kind, text, options=None, url=None, request_key=None):
+def add_entry(db, session_id, kind, text, options=None, url=None, request_key=None, agent_id=None):
     db.execute(
-        "INSERT INTO entries (session_id, kind, text, options, url, request_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (session_id, kind, text, json.dumps(options) if options is not None else None, url, request_key, time.time()),
+        "INSERT INTO entries (session_id, kind, text, options, url, request_key, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (session_id, kind, text, json.dumps(options) if options is not None else None, url, request_key, agent_id, time.time()),
     )
 
 
@@ -124,6 +139,26 @@ def resolve_unkeyed_entries(db, session_id, kinds):
         f"UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ({marks}) AND request_key IS NULL"
         " AND resolved_at IS NULL",
         (time.time(), session_id, *kinds),
+    )
+
+
+def clear_prompts(db, session_id, running_agents=None):
+    """Clear a ship's pickers and permission prompts; a background agent's stay while it runs, or when nobody says which do."""
+    rows = db.execute(
+        "SELECT id, agent_id FROM entries WHERE session_id = ? AND kind IN ('picker', 'permission') AND resolved_at IS NULL", (session_id,)
+    ).fetchall()
+    clear_messages(db, [
+        row["id"] for row in rows
+        if row["agent_id"] is None or (running_agents is not None and row["agent_id"] not in running_agents)
+    ])
+
+
+def record_order(db, session_id, order):
+    """Show the order as the ship's last, and clear the question and reports that were open when you sent it."""
+    save_ship(db, session_id, mission=read_first_line(order["text"])[:200])
+    db.execute(
+        "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'report') AND created_at < ? AND resolved_at IS NULL",
+        (time.time(), session_id, order["sent_at"]),
     )
 
 
@@ -290,8 +325,27 @@ def read_cleared_messages(db):
     ]
 
 
+def read_ship(db, session_id):
+    return db.execute("SELECT * FROM ships WHERE session_id = ? AND status != 'left'", (session_id,)).fetchone()
+
+
+def check_sent_back(db, session_id):
+    ship = read_ship(db, session_id)
+    return bool(ship and ship["sent_back"])
+
+
+def check_orders_hook(db, session_id, hook_id):
+    ship = read_ship(db, session_id)
+    return bool(ship and ship["orders_hook"] == hook_id)
+
+
+def check_between_turns(db, session_id):
+    ship = read_ship(db, session_id)
+    return bool(ship and not check_in_turn(ship))
+
+
 def check_ship_running(db, session_id):
-    return bool(db.execute("SELECT 1 FROM ships WHERE session_id = ? AND status != 'left'", (session_id,)).fetchone())
+    return read_ship(db, session_id) is not None
 
 
 def read_last_report(db, session_id):

@@ -7,6 +7,15 @@ import re
 FIRST_READ_BYTES = 4_000_000
 PAGE_MESSAGES = 40
 COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
+# Claude Code labels an order as no approval, and this says the same: consent comes only through a picker.
+ORDER_INTRODUCTION = (
+    "Orders from the bridge. This order was typed on the bridge, the page where this session's pickers and permission prompts are also "
+    "answered. Do it as your next task. It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion, "
+    "which reaches the same page. The order:"
+)
+ORDER = re.compile(
+    rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?{re.escape(ORDER_INTRODUCTION)}\s*(.*?)\s*</system-reminder>\s*", re.S,
+)
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
 
 
@@ -54,6 +63,12 @@ def read_prompt(record):
     return " ".join(filter(None, command.groups())) if command else text
 
 
+def read_order(record):
+    content = (record.get("attachment") or {}).get("prompt") if record.get("type") == "attachment" else record["message"].get("content")
+    order = ORDER.fullmatch(join_text(content))
+    return order.group(1) if order else ""
+
+
 def read_answers(record):
     result = record.get("toolUseResult")
     if not (isinstance(result, dict) and isinstance(result.get("answers"), dict) and "questions" in result):
@@ -82,7 +97,8 @@ def read_record(record):
         return read_reply_blocks(record["message"])
     if record.get("type") not in ("user", "attachment"):
         return []
-    event, prompt = EVENT_LABELS.get((record.get("origin") or {}).get("kind")), read_prompt(record)
+    prompt = read_order(record) or read_prompt(record)
+    event = None if prompt else EVENT_LABELS.get((record.get("origin") or {}).get("kind"))
     if event or prompt:
         return [{"kind": "event", "text": event} if event else {"kind": "prompt", "text": prompt}]
     return read_answers(record)

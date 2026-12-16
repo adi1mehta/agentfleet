@@ -311,6 +311,7 @@ function drawReader() {
   if (shownMessage !== open?.id) findElement("reader").scrollTop = 0;
   shownMessage = open?.id;
   redrawElement("reader-heading", [talking, view.session, open, ship, messages.map(({ id }) => id)], drawReaderHeading);
+  drawOrders(ship || (open ? null : findShip(view.session)));
   if (talking) {
     // Both show the same unsent answers, so the card is drawn again when the conversation closes.
     delete drawn.card;
@@ -319,7 +320,7 @@ function drawReader() {
   }
   pauseClicks("card", [open?.id, open?.request?.key, sentAnswers.get(open?.id)]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
-  const content = open ? [open, waiting, view.session, Boolean(ship), open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
+  const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
   redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
 }
 
@@ -357,6 +358,7 @@ async function refreshBridge() {
   const nextFleet = await state.json(), nextCleared = cleared?.ok && await cleared.json();
   if (count !== refreshCount) return;
   const rows = listRows();
+  if (fleet.paired && !nextFleet.paired) returnQueuedOrders();
   fleet = nextFleet;
   if (nextCleared) clearedMessages = nextCleared.entries;
   followFleet(rows);

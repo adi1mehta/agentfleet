@@ -51,6 +51,7 @@ wanted = [
     ("PostToolUse", "Bash", "check-code-style.py", 30),
     ("UserPromptSubmit", None, "list-merged-worktrees.py", 30),
     ("PermissionRequest", None, "wait-for-bridge-answer.py", 86400),
+    ("Stop", None, "wait-for-bridge-orders.py", 604800),
     *((event, matcher, "fleet-log.py", 10) for event, matcher in (
         ("SessionStart", None), ("UserPromptSubmit", None), ("PreToolUse", "AskUserQuestion"), ("PermissionRequest", None),
         ("PostToolUse", None), ("PostToolUseFailure", None), ("Notification", None), ("Stop", None), ("StopFailure", None),
@@ -62,8 +63,10 @@ events = settings.setdefault("hooks", {})
 added = []
 for event, matcher, script, timeout in wanted:
     # Python exits 2 when the script is gone, and exit 2 tells Claude Code to block the prompt, tool or turn end.
-    plain = f"python3 {os.path.join(hooks_dir, script)}"
-    command = f"{plain} || true"
+    hook_path = os.path.join(hooks_dir, script)
+    plain = f"python3 {hook_path}"
+    wakes = script == "wait-for-bridge-orders.py"  # With exit 2, so its own exit code has to get through.
+    command = f"if [ -e {hook_path} ]; then {plain}; fi" if wakes else f"{plain} || true"
     groups = events.setdefault(event, [])
     for hook in (hook for group in groups for hook in group.get("hooks", [])):
         if hook.get("command") == plain:
@@ -74,7 +77,7 @@ for event, matcher, script, timeout in wanted:
         for group in groups for hook in group.get("hooks", [])
     ):
         continue
-    group = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+    group = {"hooks": [{"type": "command", "command": command, "timeout": timeout, **({"asyncRewake": True} if wakes else {})}]}
     if matcher:
         group = {"matcher": matcher, **group}
     groups.append(group)
