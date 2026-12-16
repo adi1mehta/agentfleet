@@ -67,7 +67,7 @@ def record_event(db, event):
     if name == "SessionStart":
         fleet_log.save_ship(db, session, cwd, status="idle", left_at=None)
     elif name == "UserPromptSubmit":
-        fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=False)
+        fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None)
         fleet_log.clear_prompts(db, session)
         if not WAKING_PROMPT.match(event.get("prompt", "")):
             fleet_log.save_ship(db, session, mission=fleet_log.read_first_line(event.get("prompt", ""))[:200])
@@ -79,7 +79,7 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
-        fleet_log.save_ship(db, session, cwd, sent_back=False)
+        fleet_log.save_ship(db, session, cwd, sent_back=None)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
             db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key, agent_id=event.get("agent_id"),
@@ -113,16 +113,17 @@ def record_event(db, event):
         question = find_question(message)
         fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})
         # stop_hook_active doesn't say whether this question went back: it is also set in a turn that an order started.
-        if name == "Stop" and question and waiting.check_terminal_session() and not fleet_log.check_sent_back(db, session):
-            fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=True)
+        sent_back = fleet_log.read_sent_back(db, session)
+        if name == "Stop" and question and waiting.check_terminal_session() and not sent_back:
+            fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=message)
             return SEND_BACK_REASON
-        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=False)
+        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None)
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.
         if question:
             fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
-        elif message.strip():
-            fleet_log.add_entry(db, session, "report", message.strip())
+        elif sent_back or message.strip():
+            fleet_log.add_entry(db, session, "report", f"{sent_back or ''}\n\n{message}".strip())
     elif name == "SessionEnd":
         fleet_log.mark_ship_left(db, session)
     return None

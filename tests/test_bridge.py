@@ -1131,8 +1131,19 @@ def test_a_question_left_in_a_reply_goes_back_to_the_ship_once(fleet):
 
         fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<summary>Stop hook feedback</summary>"))
         assert fleet.end_turn(question, stop_hook_active=True)
+        ask_with_picker(fleet)
         assert fleet.end_turn("It ran.", stop_hook_active=True) is None
         assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["It ran."]
+
+
+def test_a_reply_the_ship_had_no_question_in_still_reaches_the_list(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    answers = "1. **Where are refunds kept?** In the ledger.\n2. **Who sees them?** Only staff."
+    assert fleet.end_turn(answers)
+    assert fleet.end_turn("My reply asked you nothing.", stop_hook_active=True) is None
+    assert fleet.end_turn("Refunds are in.") is None
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["Refunds are in.", f"{answers}\n\nMy reply asked you nothing."]
 
 
 def test_an_order_starts_a_ship_between_turns(fleet):

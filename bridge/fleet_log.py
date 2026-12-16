@@ -15,7 +15,7 @@ SUMMARY_SOURCE_LIMIT = 2000
 PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
 ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
-    ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "INTEGER"), ("ships", "orders_hook", "TEXT"),
+    ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS ships (
     status TEXT NOT NULL DEFAULT 'idle',
     status_since REAL,
     in_turn INTEGER,
-    sent_back INTEGER,
+    sent_back TEXT,
     orders_hook TEXT,
     mission TEXT,
     updated_at REAL NOT NULL,
@@ -329,9 +329,10 @@ def read_ship(db, session_id):
     return db.execute("SELECT * FROM ships WHERE session_id = ? AND status != 'left'", (session_id,)).fetchone()
 
 
-def check_sent_back(db, session_id):
+def read_sent_back(db, session_id):
+    """The reply that went back to the ship for its question, until it opens a picker or its turn ends."""
     ship = read_ship(db, session_id)
-    return bool(ship and ship["sent_back"])
+    return ship["sent_back"] if ship else None
 
 
 def check_orders_hook(db, session_id, hook_id):

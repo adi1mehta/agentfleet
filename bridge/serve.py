@@ -203,7 +203,7 @@ class OrderDesk:
         self.lock = threading.Lock()
         self.orders, self.asked_at = [], {}
 
-    def note_ship(self, session_id):
+    def note_listener(self, session_id):
         with self.lock:
             self.asked_at[session_id] = time.time()
 
@@ -346,7 +346,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(400, "text/plain", b"bad request")
             return
         desk = self.server.orders
-        desk.note_ship(session_id)
+        desk.note_listener(session_id)
         order = next(iter(desk.list_orders(session_id)), None)
         if order:
             db = fleet_log.open_log()

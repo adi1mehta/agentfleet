@@ -154,7 +154,7 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .queued-order { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 8px; padding: 6px 6px 6px 14px; background: var(--open); }
 .queued-order b, .queued-order span { padding: 4px 0; }
 .queued-order b { color: var(--muted); }
-.queued-order span { flex: 1; min-width: 0; max-height: 80px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.queued-order span { flex: 1; min-width: 0; max-height: calc(4.35em + 8px); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .queued-order button { width: 34px; min-height: 34px; border: 2px solid var(--edge); background: none; font-size: 20px; line-height: 1; }
 
 /* Formatted text */

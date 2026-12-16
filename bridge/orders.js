@@ -62,12 +62,12 @@ function drawOrderBox(ship, box) {
   }
   const typed = makeElement("textarea", { class: "typed", rows: 1, "aria-label": `Orders for ${name}`, "data-field": `orders ${session}` }, box);
   const send = makeButton("Send", () => sendOrder(ship), { "data-field": `send orders ${session}` }, box);
-  const updateBox = () => { send.disabled = !typed.value.trim(); };
+  const updateSend = () => { send.disabled = !typed.value.trim(); };
   typed.value = orderDrafts[session] || "";
-  updateBox();
+  updateSend();
   typed.addEventListener("input", () => {
     saveDraft(session, typed.value);
-    updateBox();
+    updateSend();
   });
   typed.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
