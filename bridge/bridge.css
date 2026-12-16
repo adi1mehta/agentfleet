@@ -89,8 +89,8 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .scene-ship { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 12px 48px; padding: 48px 16px 8px clamp(16px, 6%, 70px); overflow: hidden; }
 .scene-ship .ship { --scale: 8; }
 .scene-ship > div { position: relative; max-width: 440px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.scene-ship h2, .scene-ship p { padding: 1px 6px; background: var(--bg); }
 .scene-ship h2 { font: 400 44px/.95 var(--pixel); overflow-wrap: anywhere; }
-.scene-ship p { padding: 1px 6px; background: var(--bg); }
 .scene-ship .mark { min-height: 40px; padding: 0 12px 0 6px; gap: 8px; font-size: 16px; }
 #trail { position: absolute; left: 0; top: 0; display: flex; max-width: 100%; }
 @keyframes drift { to { background-position-x: -1520px; } }
@@ -114,6 +114,7 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .question { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px 16px; background: #2a1a2c; }
 .question h3 { font: 400 24px/1 var(--pixel); color: var(--hail); }
 .question p { font-weight: 700; white-space: pre-line; }
+.question ul { margin: 0; padding-left: 24px; }
 .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; }
 .option { display: flex; flex-direction: column; padding: 10px 14px; border: 3px solid #5a4a66; background: #1a1428; text-align: left; overflow-wrap: anywhere; }
 .option:hover:not(:disabled) { border-color: #8b7699; }
@@ -129,7 +130,8 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .reports article { background: #16213f; }
 .reports article[data-open] { background: #1d2b50; }
 .reports article > button { width: 100%; min-height: 44px; display: flex; align-items: baseline; gap: 12px; padding: 8px 14px; border: 0; background: none; text-align: left; }
-.reports article > button span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.report-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.report-title b { color: var(--text); font-weight: 400; }
 .reports .sign { width: 12px; font: 400 22px/1 var(--pixel); }
 .reports time { color: var(--muted); font-size: 15px; white-space: nowrap; }
 .reports .said { padding: 0 16px 16px 38px; }

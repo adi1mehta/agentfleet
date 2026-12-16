@@ -26,12 +26,12 @@ function countKinds(messages) {
 
 const describeCounts = counts => counts.map(([kind, count]) => KINDS[kind].describe(count)).join(", ");
 
-function checkInZoom(message) {
+function matchZoom(message) {
   const repo = message.repo || findShip(message.session_id)?.repo;
   return (!view.planet || repo === view.planet) && (!view.session || message.session_id === view.session);
 }
 
-function checkWords(message) {
+function matchWords(message) {
   const ship = findShip(message.session_id);
   const text = [message.title, message.text, message.url, message.ship || ship?.name, message.repo || ship?.repo].join(" ").toLowerCase();
   return view.words.toLowerCase().split(/\s+/).every(word => text.includes(word));
@@ -39,7 +39,7 @@ function checkWords(message) {
 
 /** The rows of the list, where a ship's reports share one row until you zoom to it. */
 function listRows() {
-  const messages = (view.tab === "done" ? clearedMessages : fleet.messages).filter(message => checkInZoom(message) && checkWords(message));
+  const messages = (view.tab === "done" ? clearedMessages : fleet.messages).filter(message => matchZoom(message) && matchWords(message));
   if (view.tab === "done") return messages.map(message => ({ message, earlier: 0 }));
   const rows = [];
   for (const message of messages.filter(message => view.tab === "all" || findKind(message) === view.tab)) {
@@ -95,7 +95,7 @@ function zoomTo(planet = null, session = null) {
   startZoom(planet, session);
   Object.assign(view, { planet, session, words: "", talking: null, tab: view.tab === "done" ? "done" : "all" });
   findElement("search").value = "";
-  if (view.open && !(checkInZoom(view.open) && (view.tab === "done" || checkWaiting(view.open)))) view.open = null;
+  if (view.open && !(matchZoom(view.open) && (view.tab === "done" || checkWaiting(view.open)))) view.open = null;
   openFirstMessage();
   drawBridge();
 }
@@ -156,7 +156,7 @@ async function restoreMessages(ids, open = null) {
 // The list
 
 function drawTabs(container) {
-  const inZoom = fleet.messages.filter(checkInZoom), counts = Object.fromEntries(countKinds(inZoom));
+  const inZoom = fleet.messages.filter(matchZoom), counts = Object.fromEntries(countKinds(inZoom));
   const tabs = [["all", `All ${inZoom.length}`], ...Object.entries(KINDS).map(([kind, { tab }]) => [kind, `${tab} ${counts[kind] || 0}`]), ["done", "Done"]];
   for (const [tab, label] of tabs) makeButton(label, () => pickTab(tab), { "aria-pressed": String(view.tab === tab), "data-field": `tab ${tab}` }, container);
 }
@@ -206,7 +206,7 @@ function drawRows(container, rows) {
     const kind = view.tab === "done" ? "done" : findKind(row.message);
     if (kind === "done" && !last) drawGroup("Cleared, newest first", "muted", [], container);
     else if (kind !== last && kind !== "done") {
-      const reports = kind === "report" ? fleet.messages.filter(message => message.kind === "report" && checkInZoom(message) && checkWords(message)) : [];
+      const reports = kind === "report" ? fleet.messages.filter(message => message.kind === "report" && matchZoom(message) && matchWords(message)) : [];
       drawGroup(KINDS[kind].group, kind, reports, container);
     }
     last = kind;
@@ -215,7 +215,7 @@ function drawRows(container, rows) {
 }
 
 function drawShipList(container) {
-  for (const ship of fleet.ships.filter(ship => checkInZoom(ship))) {
+  for (const ship of fleet.ships.filter(ship => matchZoom(ship))) {
     const row = makeElement("div", { class: "row" }, container);
     drawShip(ship, row);
     const text = makeElement("div", { class: "row-text" }, row);
@@ -233,7 +233,7 @@ function drawInbox() {
   const search = findElement("search"), place = findShip(view.session)?.name || view.planet || "all planets";
   search.placeholder = `Search ${place}`;
   search.setAttribute("aria-label", `Search ${place}`);
-  redrawElement("tabs", [view.tab, countKinds(fleet.messages.filter(checkInZoom))], drawTabs);
+  redrawElement("tabs", [view.tab, countKinds(fleet.messages.filter(matchZoom))], drawTabs);
   findElement("undo-bar").hidden = !lastClear;
   redrawElement("undo-bar", lastClear, bar => {
     if (!lastClear) return;
@@ -269,7 +269,7 @@ function drawReaderHeading(heading) {
 }
 
 function describeEmptyReader() {
-  const ship = findShip(view.session), reports = fleet.messages.filter(message => message.kind === "report" && checkInZoom(message)).length;
+  const ship = findShip(view.session), reports = fleet.messages.filter(message => message.kind === "report" && matchZoom(message)).length;
   const orders = ship?.orders ? `Your last orders: ${ship.orders}` : "";
   if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
   if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];

@@ -94,7 +94,11 @@ function drawReport(report, parent) {
     "aria-expanded": String(shown), "aria-label": report.title, "data-field": `report ${report.id}`,
   }, block);
   makeElement("span", { class: "sign", text: shown ? "-" : "+" }, toggle);
-  makeElement("span", { text: shown ? "" : report.title }, toggle);
+  const text = makeElement("span", { class: "report-title" }, toggle);
+  if (!shown) {
+    makeElement("b", { text: report.title }, text);
+    text.append(` ${report.preview}`);
+  }
   makeElement("time", { text: describePastAge(report.created_at) }, toggle);
   if (shown) makeElement("div", { class: "said" }, block).appendChild(formatText(report.text));
 }
