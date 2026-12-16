@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Record each Claude Code hook event in the fleet log that the bridge reads. Prints nothing and never fails."""
+"""Record each Claude Code hook event in the fleet log that the bridge reads, and never fail.
+
+Prints nothing, except to send a ship back when it left a question in its reply: only a picker can be answered
+on the bridge.
+"""
 import json
 import os
 import re
 import sys
-import traceback
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
 import fleet_log  # noqa: E402
+import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
@@ -19,6 +23,10 @@ NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
 MARKDOWN_HEADING = re.compile(r"^#{1,6}[ \t].*$", re.M)
 WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
 NUMBERED_QUESTION = re.compile(r"^[ \t]*\d+[.)][ \t]+(?:\*\*[^*\n]*\?\*\*|[^\n]*\?[ \t]*$)", re.M)
+SEND_BACK_REASON = (
+    "Your reply ends in a question written as text, and the bridge can only take answers to a picker. "
+    "Ask the same question now with AskUserQuestion, then carry on from the answer."
+)
 
 
 def find_question(message):
@@ -51,19 +59,23 @@ def record_pull_request(db, session, event):
 
 
 def record_event(db, event):
+    """Record the event; return a reason when the ship should go on with its turn."""
     session, name, cwd = event["session_id"], event["hook_event_name"], event.get("cwd")
     # A Stop hook can send a ship back to work with no prompt; a background agent's tools say nothing about its turn.
     if name in TOOL_EVENTS and not event.get("agent_id"):
         fleet_log.save_ship(db, session, status="working", in_turn=True)
     if name == "SessionStart":
-        fleet_log.save_ship(db, session, cwd, status="idle", left_at=None)
+        fleet_log.save_ship(db, session, cwd)
+        # Compaction starts no session, and it can come in the middle of a turn.
+        if event.get("source") != "compact":
+            fleet_log.save_ship(db, session, status="idle")
+            fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
-        fleet_log.save_ship(db, session, cwd, status="working", in_turn=True)
-        if WAKING_PROMPT.match(event.get("prompt", "")):
-            fleet_log.resolve_entries(db, session, ("picker", "permission"))
-        else:
+        fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None)
+        fleet_log.clear_prompts(db, session)
+        if not WAKING_PROMPT.match(event.get("prompt", "")):
             fleet_log.save_ship(db, session, mission=fleet_log.read_first_line(event.get("prompt", ""))[:200])
-            fleet_log.resolve_entries(db, session, (*fleet_log.BLOCKING_KINDS, "report"))
+            fleet_log.resolve_entries(db, session, ("question", "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [
@@ -71,15 +83,19 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
-        fleet_log.save_ship(db, session, cwd)
+        fleet_log.save_ship(db, session, cwd, sent_back=None)
         fleet_log.resolve_request(db, request_key)
-        fleet_log.add_entry(db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key)
+        fleet_log.add_entry(
+            db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key, agent_id=event.get("agent_id"),
+        )
     elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
         tool_name, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
         request_key = fleet_log.make_request_key(session, tool_name, tool_input)
         fleet_log.save_ship(db, session, cwd)
         fleet_log.resolve_request(db, request_key)
-        fleet_log.add_entry(db, session, "permission", describe_tool_call(tool_name, tool_input), request_key=request_key)
+        fleet_log.add_entry(
+            db, session, "permission", describe_tool_call(tool_name, tool_input), request_key=request_key, agent_id=event.get("agent_id"),
+        )
     elif name in ("PostToolUse", "PostToolUseFailure"):
         tool_name, tool_input = event.get("tool_name", ""), dict(event.get("tool_input") or {})
         if tool_name == "AskUserQuestion":
@@ -97,18 +113,27 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, cwd)
             fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
     elif name in ("Stop", "StopFailure"):
-        message = event.get("last_assistant_message") or ""
+        message, tasks = event.get("last_assistant_message") or "", event.get("background_tasks")
         question = find_question(message)
-        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False)
-        fleet_log.resolve_entries(db, session, ("picker", "permission"))
+        fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})
+        # stop_hook_active doesn't say whether this question went back: it is also set in a turn that an order started.
+        sent_back = fleet_log.read_sent_back(db, session)
+        if name == "Stop" and question and waiting.check_terminal_session() and not sent_back:
+            fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=message)
+            return SEND_BACK_REASON
+        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None)
+        if name == "StopFailure":
+            fleet_log.return_orders(db, session)
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.
         if question:
             fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
-        elif message.strip():
-            fleet_log.add_entry(db, session, "report", message.strip())
+        elif sent_back or message.strip():
+            fleet_log.add_entry(db, session, "report", f"{sent_back or ''}\n\n{message}".strip())
     elif name == "SessionEnd":
+        fleet_log.save_ship(db, session, orders_hook=None)
         fleet_log.mark_ship_left(db, session)
+    return None
 
 
 def main():
@@ -120,14 +145,13 @@ def main():
     try:
         db = fleet_log.open_log()
         with db:
-            record_event(db, event)
+            reason = record_event(db, event)
         db.close()
     except Exception:
-        try:
-            with open(os.path.join(fleet_log.find_fleet_home(), "fleet-log-errors.log"), "a") as log:
-                log.write(traceback.format_exc())
-        except OSError:
-            pass
+        fleet_log.log_error()
+        return
+    if reason:
+        print(json.dumps({"decision": "block", "reason": reason}))
 
 
 if __name__ == "__main__":

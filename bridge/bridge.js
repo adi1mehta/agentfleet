@@ -8,7 +8,7 @@ const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "
 const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, planets: [], ships: [], messages: [] };
+let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [] };
 let clearedMessages = [];
 let lastClear = null;
 let shownMessage;
@@ -233,6 +233,7 @@ function drawShipList(container) {
 
 function drawInbox() {
   findElement("controls").hidden = !fleet.paired;
+  drawReturnedOrders();
   if (!fleet.paired) {
     redrawElement("rows", [view.planet, view.session, fleet.ships], drawShipList);
     return;
@@ -311,6 +312,7 @@ function drawReader() {
   if (shownMessage !== open?.id) findElement("reader").scrollTop = 0;
   shownMessage = open?.id;
   redrawElement("reader-heading", [talking, view.session, open, ship, messages.map(({ id }) => id)], drawReaderHeading);
+  drawOrders(ship || (open ? null : findShip(view.session)));
   if (talking) {
     // Both show the same unsent answers, so the card is drawn again when the conversation closes.
     delete drawn.card;
@@ -319,7 +321,7 @@ function drawReader() {
   }
   pauseClicks("card", [open?.id, open?.request?.key, sentAnswers.get(open?.id)]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
-  const content = open ? [open, waiting, view.session, Boolean(ship), open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
+  const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
   redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
 }
 
@@ -348,7 +350,8 @@ function followFleet(rows) {
   view.open = (view.open?.resolved_at ? clearedMessages : fleet.messages).find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
   if (view.open && !view.open.resolved_at && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextMessage(rows);
-  openFirstMessage();
+  // A hail that opened by itself would hide the order box in the middle of a word.
+  if (!document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value) openFirstMessage();
 }
 
 async function refreshBridge() {
@@ -357,6 +360,7 @@ async function refreshBridge() {
   const nextFleet = await state.json(), nextCleared = cleared?.ok && await cleared.json();
   if (count !== refreshCount) return;
   const rows = listRows();
+  returnLostOrders(nextFleet);
   fleet = nextFleet;
   if (nextCleared) clearedMessages = nextCleared.entries;
   followFleet(rows);

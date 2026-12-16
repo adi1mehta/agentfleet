@@ -18,7 +18,7 @@ import transcript
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
 PAGE_FILES = (
-    "index.html", "bridge.css", "page.js", "map.js", "messages.js", "conversation.js", "bridge.js",
+    "index.html", "bridge.css", "page.js", "map.js", "messages.js", "conversation.js", "orders.js", "bridge.js",
     "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
     "art/sky.png", "art/planets.png", "art/ships.png", "art/icons.png",
@@ -38,6 +38,7 @@ PR_POLL_SECONDS = 60
 WAIT_SECONDS = 5
 MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\d{1,15}))?$")
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
+ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 
 
 def read_running_sessions():
@@ -49,19 +50,24 @@ def read_running_sessions():
 
 
 def refresh_ships(db):
+    asked_at = time.time()
     sessions = read_running_sessions()
     if sessions is None:
         return
-    running = set()
+    # What a hook wrote since is newer than this list, and the lock keeps another from writing meanwhile.
+    db.execute("BEGIN IMMEDIATE")
+    seen = fleet_log.list_updated_ships(db, since=asked_at)
     for session in sessions:
-        running.add(session["sessionId"])
+        if session["sessionId"] in seen:
+            continue
+        seen.add(session["sessionId"])
         fleet_log.save_ship(
             db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude",
             # A session waiting on a prompt is still in its turn.
-            status="working" if session.get("status") in ("busy", "waiting") else "idle", left_at=None,
+            status="working" if session.get("status") in ("busy", "waiting") else "idle",
         )
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
-        if row["session_id"] not in running:
+        if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
 
 
@@ -195,6 +201,44 @@ class AnswerDesk:
         return 200
 
 
+class OrderDesk:
+    """Your orders until a ship takes them or you take them back, and the ships whose hook asks; in memory, as the answers are."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.orders, self.asked_at = [], {}
+
+    def note_listener(self, session_id):
+        with self.lock:
+            self.asked_at[session_id] = time.time()
+
+    def check_listening(self, session_id):
+        with self.lock:
+            return time.time() - self.asked_at.get(session_id, 0) < WAIT_SECONDS
+
+    def add_order(self, session_id, text):
+        with self.lock:
+            self.orders.append({"id": secrets.token_hex(8), "session_id": session_id, "text": text, "sent_at": time.time()})
+
+    def list_orders(self):
+        with self.lock:
+            return list(self.orders)
+
+    def find_next_order(self, session_id, since=0):
+        return next((order for order in self.list_orders() if order["session_id"] == session_id and order["sent_at"] >= since), None)
+
+    def take_order(self, session_id, since):
+        order = self.find_next_order(session_id, since)
+        return order if order and self.remove_order(session_id, order["id"]) else None
+
+    def remove_order(self, session_id, order_id):
+        with self.lock:
+            kept = [order for order in self.orders if (order["session_id"], order["id"]) != (session_id, order_id)]
+            removed = len(kept) < len(self.orders)
+            self.orders = kept
+            return removed
+
+
 class BridgeServer(ThreadingHTTPServer):
     # The default of 5 drops connections when a page loads its files while other tabs and waiting hooks ask too.
     request_queue_size = 128
@@ -229,11 +273,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def send_fleet(self):
         db = fleet_log.open_log()
         state = fleet_log.read_fleet(db)
+        orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
         db.close()
-        state["paired"] = self.check_key()
+        state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state["messages"] = []
+            state.update(messages=[], orders=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
@@ -241,6 +286,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             wait = waits.get(message["id"])
             if wait and wait["request_key"] == message["request_key"] and wait["session_id"] == message["session_id"]:
                 message["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
+        for ship in state["ships"]:
+            ship["listening"] = self.server.orders.check_listening(ship["session_id"])
         self.send_json(200, state)
 
     def send_cleared_messages(self):
@@ -278,11 +325,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"key": key}) if key else self.send_body(403, "text/plain", b"forbidden")
         elif self.path == "/api/waits":
             self.send_wait_answer(body)
+        elif self.path == "/api/orders/next":
+            self.send_next_order(body.get("session_id"))
         elif not self.check_key():
             self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
         elif ANSWER_PATH.match(self.path):
             status = self.server.desk.save_answer(ANSWER_PATH.match(self.path).group(1), body)
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
+        elif ORDERS_PATH.match(self.path):
+            session_id, cancel = ORDERS_PATH.match(self.path).groups()
+            status = self.cancel_order(session_id, body.get("id")) if cancel else self.queue_order(session_id, body.get("text"))
+            self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif self.path in ("/api/entries/resolve", "/api/entries/restore"):
             self.change_entries(body.get("ids"), fleet_log.clear_messages if self.path.endswith("resolve") else fleet_log.restore_messages)
         else:
@@ -299,6 +352,39 @@ class BridgeHandler(BaseHTTPRequestHandler):
             request["entry_id"], request["nonce"],
         )
         self.send_json(200, {"answer": answer} if answer else {})
+
+    def send_next_order(self, session_id):
+        if not isinstance(session_id, str):
+            self.send_body(400, "text/plain", b"bad request")
+            return
+        desk = self.server.orders
+        desk.note_listener(session_id)
+        order = None
+        if desk.find_next_order(session_id):
+            db = fleet_log.open_log()
+            with db:
+                # Wait for the log before taking the order, so you can take it back until it goes.
+                db.execute("BEGIN IMMEDIATE")
+                if fleet_log.check_between_turns(db, session_id):
+                    order = desk.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
+                if order:
+                    fleet_log.record_order(db, session_id, order)
+            db.close()
+        self.send_json(200, {"order": order["text"]} if order else {})
+
+    def queue_order(self, session_id, text):
+        if not (isinstance(text, str) and text.strip()):
+            return 400
+        db = fleet_log.open_log()
+        running = fleet_log.check_ship_running(db, session_id)
+        db.close()
+        if not (running and self.server.orders.check_listening(session_id)):
+            return 409
+        self.server.orders.add_order(session_id, text.strip())
+        return 200
+
+    def cancel_order(self, session_id, order_id):
+        return 200 if self.server.orders.remove_order(session_id, order_id) else 409
 
     def check_key(self):
         return self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
@@ -348,9 +434,9 @@ def main():
     parser.add_argument("--port", type=int, default=1701)
     port = parser.parse_args().port
     refresh_fleet(new_pull_requests_only=False)
-    threading.Thread(target=poll_forever, daemon=True).start()
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
-    server.desk = AnswerDesk()
+    server.desk, server.orders, server.start_id = AnswerDesk(), OrderDesk(), secrets.token_hex(8)
+    threading.Thread(target=poll_forever, daemon=True).start()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
     server.serve_forever()

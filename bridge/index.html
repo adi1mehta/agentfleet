@@ -20,6 +20,7 @@
       <input id="search" type="search" autocomplete="off">
     </div>
     <div id="rows" tabindex="-1"></div>
+    <div id="returned-orders" role="status" tabindex="-1"></div>
     <div id="undo-bar" role="status" hidden></div>
   </section>
   <section id="map" aria-label="Map">
@@ -33,6 +34,10 @@
       <div id="conversation"></div>
       <div id="waiting"></div>
     </div>
+    <div id="orders" hidden>
+      <div id="queued-orders" tabindex="-1"></div>
+      <div id="order-box" tabindex="-1"></div>
+    </div>
   </section>
 </main>
 <script src="/vendor/marked.umd.js"></script>
@@ -41,6 +46,7 @@
 <script src="/map.js"></script>
 <script src="/messages.js"></script>
 <script src="/conversation.js"></script>
+<script src="/orders.js"></script>
 <script src="/bridge.js"></script>
 </body>
 </html>

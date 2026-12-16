@@ -39,7 +39,7 @@ function drawMessage(message, parent) {
 function drawOutcome(card, actions, message) {
   if (!message.resolved_at) {
     const left = !findShip(message.session_id);
-    makeElement("p", { class: "hint", text: left ? "This ship left, so its messages left the list." : "Answered or closed somewhere else, so it left the list." }, card);
+    makeElement("p", { class: "hint", text: left ? "This ship left, so its messages left the list." : message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list." }, card);
     return;
   }
   makeAge(message.resolved_at, makeElement("p", { class: "hint", text: "Cleared " }, card), { "data-past": "" });
@@ -128,9 +128,10 @@ function drawUnanswerableHail(card, hail, waiting) {
     if (hail.text.trim() !== hail.title) makeElement("div", { class: "said" }, card).appendChild(formatText(hail.text));
   }
   if (!waiting) return;
+  const place = findShip(hail.session_id).listening ? "in the box below" : "in the terminal";
   makeElement("p", {
     class: "hint",
-    text: hail.kind === "question" ? "This ship ended its turn on a question. Answer it in the terminal." : "Answer it in the terminal: the ship isn't waiting on the bridge for this one.",
+    text: hail.kind === "question" ? `This ship ended its turn on a question. Answer it ${place}.` : "Answer it in the terminal: the ship isn't waiting on the bridge for this one.",
   }, card);
 }
 
