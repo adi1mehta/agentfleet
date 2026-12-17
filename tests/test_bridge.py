@@ -474,6 +474,22 @@ def test_only_a_command_that_creates_a_pull_request_asks_to_dock(fleet):
     assert [pull_request["url"] for pull_request in list_pull_requests(state)] == ["https://github.com/acme/api/pull/42"]
 
 
+def test_a_pull_request_asks_to_dock_when_the_command_cut_its_link_from_the_output(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    Path(f"{fleet.pr_file}.app-settings").write_text('{"url": "https://github.com/acme/web/pull/225", "state": "OPEN"}')
+    Path(f"{fleet.pr_file}.refunds").write_text('{"url": "https://github.com/acme/web/pull/224", "state": "MERGED"}')
+    for branch in ("app-settings", "refunds"):
+        fleet.send_hook(build_event(
+            "PostToolUse", tool_name="Bash",
+            tool_input={"command": f"cd shots && gh pr create --repo acme/web --draft --head feat/{branch}"
+                                   " --title 'Group the setup pages' --body 'Opening as draft; body follows.' 2>&1 | tail -1"},
+            tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
+        ))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [pull_request["url"] for pull_request in list_pull_requests(state)] == ["https://github.com/acme/web/pull/225"]
+
+
 def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.pr_file.write_text('{"state": "OPEN", "title": "Refund part of an order"}')

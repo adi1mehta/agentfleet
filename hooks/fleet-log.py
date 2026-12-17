@@ -7,7 +7,9 @@ answered on the bridge, and a step goes when the reply is read.
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
@@ -17,6 +19,7 @@ import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
+COMMAND_ENDS = "();<>|&\n"
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
 TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
@@ -71,13 +74,45 @@ def describe_tool_call(tool_name, tool_input):
     return f"{tool_name}: {fleet_log.read_first_line(detail)[:200]}" if detail else tool_name
 
 
+def look_up_pull_request(command, cwd):
+    """Ask GitHub for the pull request a create command opened when its output kept no link, as after `| tail -1`."""
+    lexer = shlex.shlex(command[PR_CREATE.search(command).end():], posix=True, punctuation_chars=COMMAND_ENDS)
+    lexer.whitespace = " \t\r"
+    words = []
+    try:
+        for word in lexer:
+            if set(word) <= set(COMMAND_ENDS):
+                break
+            words.append(word)
+    except ValueError:
+        pass
+    repo, head = [], []
+    for word, after in zip(words, words[1:] + [""]):
+        name, equals, value = word.partition("=")
+        if name in ("--repo", "-R"):
+            repo = ["--repo", value if equals else after]
+        elif name in ("--head", "-H"):
+            head = [value if equals else after]
+    try:
+        found = subprocess.run(
+            ["gh", "pr", "view", *head, *repo, "--json", "url,state"], capture_output=True, text=True, timeout=15,
+            cwd=cwd if os.path.isdir(cwd or "") else None,
+        )
+        pull_request = json.loads(found.stdout) if found.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    url = str(pull_request.get("url"))
+    return url if pull_request.get("state") == "OPEN" and PR_URL.fullmatch(url) else None
+
+
 def record_pull_request(db, session, event):
-    if not PR_CREATE.search(str(event.get("tool_input", {}).get("command", ""))):
+    command = str(event.get("tool_input", {}).get("command", ""))
+    if not PR_CREATE.search(command):
         return
     match = PR_URL.search(json.dumps(event.get("tool_response", "")))
-    if not match:
+    url = match.group(0) if match else look_up_pull_request(command, event.get("cwd"))
+    if not url:
         return
-    url = match.group(0)
     if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
         return
     fleet_log.add_entry(db, session, "pr", "", url=url)

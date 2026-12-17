@@ -192,7 +192,7 @@ function checkRowOpen({ message }) {
   return view.session ? shownReports.has(message.id) : view.open?.kind === "report" && view.open.session_id === message.session_id;
 }
 
-function drawRowPlace(message, source) {
+function drawRowSource(message, source) {
   const ship = findShip(message.session_id), repo = findRepo(message), name = message.ship || ship?.name;
   if (ship) {
     const button = makeButton(undefined, () => zoomTo(ship.repo, ship.session_id), { "aria-label": `Show only ${name}`, "data-field": `ship ${message.id}` }, source);
@@ -213,7 +213,7 @@ function drawRow({ message, earlier }, container) {
   if (message.preview) text.append(` ${message.preview}`);
   makeAge(message.created_at, title);
   const source = makeElement("div", { class: "row-source" }, row);
-  if (!view.session) drawRowPlace(message, source);
+  if (!view.session) drawRowSource(message, source);
   if (message.kind === "pr") drawPullRequestState(message, source);
   if (earlier) makeElement("span", { class: "more", text: `+${earlier} earlier` }, source);
 }
