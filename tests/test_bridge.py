@@ -514,9 +514,10 @@ def test_merging_also_reads_the_report_that_names_the_pull_request(fleet):
 
 def test_a_pull_request_shows_the_latest_word_of_each_other_ship(fleet):
     fleet.set_running_sessions(
-        ("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"), ("s3", "search", "/work/projects/web", "idle"),
+        ("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"),
+        ("s3", "search", "/work/projects/web", "idle"), ("s4", "docs", "/work/projects/docs", "idle"),
     )
-    fleet.end_turn("api#42 is next.", session="s2", cwd="/work/projects/infra")
+    fleet.end_turn("api#42 is next.", session="s4", cwd="/work/projects/docs")
     open_pull_request(fleet, 42)
     fleet.end_turn("Draft api#42 is up.")
     for message in (
@@ -525,12 +526,12 @@ def test_a_pull_request_shows_the_latest_word_of_each_other_ship(fleet):
         "api#421 and web-api#42 are other pull requests.",
     ):
         fleet.end_turn(message, session="s2", cwd="/work/projects/infra")
-    fleet.end_turn("I read https://github.com/acme/api/pull/42 and it breaks search.", session="s3", cwd="/work/projects/web")
+    fleet.leave_question("Search is slower.\n\nShould search wait for https://github.com/acme/api/pull/42 to merge?", session="s3", cwd="/work/projects/web")
     with fleet.start_bridge() as bridge:
         assert bridge.resolve(*list_reports(bridge.read_fleet())) == 200
         [pull_request] = list_pull_requests(bridge.read_fleet())
     assert [(word["ship"], word["text"]) for word in pull_request["words"]] == [
-        ("search", "I read https://github.com/acme/api/pull/42 and it breaks search."),
+        ("search", "Should search wait for https://github.com/acme/api/pull/42 to merge?"),
         ("deploy", "- **api#42** needs the rates job first.\n  It takes a minute."),
     ]
 
@@ -2886,12 +2887,12 @@ def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
     fleet.describe_pull_request(
         41, "Refund part of an order", isDraft=True, additions=1612, deletions=148, changedFiles=19,
         body="## What changes\n\nA customer gets **part** of the money back.\n\n<img src=x onerror=alert(1)>",
-        statusCheckRollup=[write_check("tests", "FAILURE"), {"__typename": "StatusContext", "context": "deploy", "state": "ERROR", "startedAt": "2026-12-15T11:26:10Z"}, write_check("lint", "SUCCESS")],
+        statusCheckRollup=[{"__typename": "StatusContext", "context": "deploy", "state": "ERROR"}, write_check("tests", "FAILURE"), write_check("lint", "SUCCESS")],
     )
     fleet.describe_pull_request(42, "Email the refund", mergeable="CONFLICTING", mergeStateStatus="DIRTY")
     fleet.describe_pull_request(43, "Log the refund", isDraft=True, statusCheckRollup=[write_check("tests", "")])
     fleet.describe_pull_request(44, "Round the refund", isDraft=True, statusCheckRollup=rerun)
-    fleet.describe_pull_request(45, "Name the refund", statusCheckRollup=rerun)
+    fleet.describe_pull_request(45, "Name the refund", statusCheckRollup=rerun[::-1])
     fleet.describe_pull_request(46, "Check the refund", mergeStateStatus="BLOCKED")
     for number in range(41, 48):
         open_pull_request(fleet, number)
@@ -2907,7 +2908,7 @@ def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
         wait_for_titles(page, "PR 41: Refund part of an order")
         page.locator(".row-title").click()
         card = page.locator("#card")
-        for text in ("2 checks failed: tests, deploy", "Draft", "+1,612 −148 in 19 files", "A customer gets part of the money back.", "<img src=x"):
+        for text in ("2 checks failed: deploy, tests", "Draft", "+1,612 −148 in 19 files", "A customer gets part of the money back.", "<img src=x"):
             assert text in card.inner_text()
         assert card.locator("strong").inner_text() == "part"
         assert card.locator("img").count() == 0
@@ -2920,7 +2921,7 @@ def read_two_pull_requests(fleet):
     """One ship with a report and two open pull requests, and another ship with a report."""
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"))
     fleet.describe_pull_request(42, "Refund part of an order", body="\n\n".join(f"Line {n} of the refund." for n in range(40)))
-    fleet.describe_pull_request(43, "Email the refund")
+    fleet.describe_pull_request(43, "Email the refund", body="\n\n".join(f"Line {n} of the email." for n in range(40)))
     open_pull_request(fleet, 42)
     open_pull_request(fleet, 43)
     fleet.end_turn("Both are up.")
@@ -2950,6 +2951,7 @@ def test_a_pull_request_opens_in_the_maps_place_beside_the_report(fleet, open_pa
         assert "PR 43: Email the refund" in screen.inner_text() and screen.evaluate("element => element.scrollTop") == 0
         screen.get_by_role("button", name="Close").click()
         assert scene.is_visible() and report.is_visible() and not screen.is_visible()
+        assert links.get_by_role("button", name="PR 43").evaluate("button => button === document.activeElement")
 
         links.get_by_role("button", name="PR 42").click()
         reader.get_by_role("button", name="Open the conversation").click()
