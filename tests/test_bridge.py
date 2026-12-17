@@ -482,7 +482,8 @@ def test_a_pull_request_asks_to_dock_when_the_command_cut_its_link_from_the_outp
         fleet.send_hook(build_event(
             "PostToolUse", tool_name="Bash",
             tool_input={"command": f"cd shots && gh pr create --repo acme/web --draft --head feat/{branch}"
-                                   " --title 'Group the setup pages' --body 'Opening as draft; body follows.' 2>&1 | tail -1"},
+                                   " --title 'Group the setup pages' --body 'Opening as draft; body follows.' 2>&1 | tail -1\n"
+                                   "gh pr list --head feat/import --json url"},
             tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
         ))
     with fleet.start_bridge() as bridge:
