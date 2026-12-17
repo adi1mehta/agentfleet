@@ -6,7 +6,7 @@ const KINDS = {
   report: { group: "Reports in", tab: "Reports", describe: count => `${count} ${count === 1 ? "report" : "reports"}` },
 };
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
-const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null, screen: null, linksOf: null, allPages: false };
+const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null, screen: null, linkedSession: null, allPages: false };
 const openedReports = new Map();
 const shownReports = new Set();
 let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [] };

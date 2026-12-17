@@ -40,7 +40,7 @@ function drawPullRequestDetails(pullRequest, parent) {
 
 // Above a message: what its ship made
 
-function openBesideMessage(pullRequest) {
+function showPullRequest(pullRequest) {
   if (matchMedia("(max-width: 900px)").matches) {
     openMessage(pullRequest);
     return;
@@ -52,7 +52,7 @@ function openBesideMessage(pullRequest) {
 
 function drawShipLinks(box, pullRequests, pages) {
   for (const pullRequest of pullRequests) {
-    const link = makeButton(undefined, () => openBesideMessage(pullRequest), {
+    const link = makeButton(undefined, () => showPullRequest(pullRequest), {
       class: "ship-link", "aria-pressed": String(view.screen === pullRequest.id), title: pullRequest.title, "data-field": `link ${pullRequest.id}`,
     }, box);
     makeElement("span", { class: "icon dock", "aria-hidden": "true" }, link);
@@ -81,7 +81,7 @@ function drawScreen(screen, pullRequest) {
   makeElement("h2", { text: pullRequest.title }, bar);
   drawGitHubLink(pullRequest, bar);
   makeButton("×", () => {
-    openBesideMessage(pullRequest);
+    showPullRequest(pullRequest);
     findElement("ship-links").querySelector(`[data-field="link ${pullRequest.id}"]`)?.focus();
   }, { "aria-label": "Close", "data-field": "close-screen" }, bar);
   drawPullRequestDetails(pullRequest, makeElement("div", { class: "message" }, screen));
@@ -89,7 +89,7 @@ function drawScreen(screen, pullRequest) {
 
 function drawViewscreen() {
   const session = findReaderSession(), openCard = view.talking ? null : view.open?.id;
-  if (view.linksOf !== session) Object.assign(view, { linksOf: session, screen: null, allPages: false });
+  if (view.linkedSession !== session) Object.assign(view, { linkedSession: session, screen: null, allPages: false });
   const pullRequests = listShipMessages(session).filter(({ id, kind }) => kind === "pr" && id !== openCard);
   const pullRequest = pullRequests.find(({ id }) => id === view.screen);
   if (!pullRequest) view.screen = null;

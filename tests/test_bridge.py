@@ -2935,6 +2935,7 @@ def test_a_pull_request_opens_in_the_maps_place_beside_the_report(fleet, open_pa
         report = reader.locator(".said", has_text="Both are up.")
         page.locator(".row-title", has_text="Both are up.").click()
         assert links.get_by_role("button").all_inner_texts() == ["PR 42\nReady to merge", "PR 43\nReady to merge"]
+        assert reader.get_by_role("button", name=re.compile("Also from this ship")).count() == 0
         links.get_by_role("button", name="PR 42").click()
         assert screen.get_by_text("Line 0 of the refund.").is_visible() and report.is_visible() and not scene.is_visible()
         assert screen.get_by_role("link", name="Open on GitHub").get_attribute("href") == "https://github.com/acme/api/pull/42"
