@@ -59,7 +59,8 @@ function drawShipLinks(box, pullRequests, pages) {
     makeElement("b", { text: `PR ${pullRequest.url.split("/").pop()}` }, link);
     drawPullRequestState(pullRequest, link);
   }
-  for (const { url, title } of view.allPages ? pages : pages.slice(0, NEWEST_PAGES)) {
+  const showAll = view.allPagesOf === findReaderSession();
+  for (const { url, title } of showAll ? pages : pages.slice(0, NEWEST_PAGES)) {
     const link = makeElement("a", { class: "ship-link", href: url, target: "_blank", rel: "noopener", title, "data-field": `page ${url}` }, box);
     makeElement("span", { class: "icon page", "aria-hidden": "true" }, link);
     makeElement("b", { text: title }, link);
@@ -67,8 +68,8 @@ function drawShipLinks(box, pullRequests, pages) {
   }
   const more = pages.length - NEWEST_PAGES;
   if (more > 0) {
-    makeButton(view.allPages ? "Fewer pages" : `+${more} ${more === 1 ? "page" : "pages"}`, () => {
-      view.allPages = !view.allPages;
+    makeButton(showAll ? "Fewer pages" : `+${more} ${more === 1 ? "page" : "pages"}`, () => {
+      view.allPagesOf = showAll ? null : findReaderSession();
       drawBridge();
     }, { class: "more-pages", "data-field": "more-pages" }, box);
   }
@@ -89,13 +90,13 @@ function drawScreen(screen, pullRequest) {
 
 function drawViewscreen() {
   const session = findReaderSession(), openCard = view.talking ? null : view.open?.id;
-  if (view.linkedSession !== session) Object.assign(view, { linkedSession: session, screen: null, allPages: false });
+  if (view.allPagesOf !== session) view.allPagesOf = null;
   const pullRequests = listShipMessages(session).filter(({ id, kind }) => kind === "pr" && id !== openCard);
   const pullRequest = pullRequests.find(({ id }) => id === view.screen);
   if (!pullRequest) view.screen = null;
   // Any local process can write the fleet log, so a page's title links only to where Claude's pages are.
   const pages = (findShip(session)?.pages || []).filter(({ url }) => url.startsWith("https://claude.ai/"));
-  redrawElement("ship-links", [view.screen, view.allPages, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages));
+  redrawElement("ship-links", [view.screen, view.allPagesOf === session, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages));
   document.querySelector("main").toggleAttribute("data-screen", Boolean(pullRequest));
   findElement("viewscreen").hidden = !pullRequest;
   redrawElement("viewscreen", pullRequest, screen => pullRequest && drawScreen(screen, pullRequest));

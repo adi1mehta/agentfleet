@@ -3007,5 +3007,9 @@ def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
         assert links.locator("b").all_inner_texts() == ["Three screens", "Old screens", "Import review", "Refund map"]
         links.get_by_role("button", name="Fewer pages").click()
         assert links.get_by_role("link").count() == 2
+        links.get_by_role("button", name="+2 pages").click()
         page.locator(".row-title", has_text="Search is fixed.").click()
         assert not links.is_visible()
+        page.locator(".row", has_text="Files: Which files").click()
+        links.get_by_role("button", name="+2 pages").wait_for()
+        assert links.get_by_role("link").count() == 2
