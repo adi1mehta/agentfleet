@@ -2640,7 +2640,7 @@ STEP_HOW = "Open `https://pay.example/keys`, then run `cloud login --profile sta
 def test_you_read_a_step_and_copy_its_command(fleet, open_page):
     start_two_ships(fleet)
     fleet.file_step(how=STEP_HOW)
-    fleet.file_step("Create a sign-in client", how="Run `make\u202etset`", session="s2")
+    fleet.file_step("Create a sign-in client\u202e", how="Run `make\u202etset`, then open `http://[stage`", session="s2")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         page.context.grant_permissions(["clipboard-read", "clipboard-write"])
@@ -2648,22 +2648,32 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         assert page.locator(".group h2").all_inner_texts() == ["Your steps"]
         page.get_by_role("button", name="Revoke the test API key").click()
         expect_text(page.locator("#card"), "The key is listed as revoked")
+        expect_text(page.locator("#card"), "checkout can't take orders right now, so nobody checks it")
         page.get_by_role("button", name="Copy cloud login --profile staging").click()
         page.get_by_role("button", name="Copied").wait_for()
         assert page.evaluate("navigator.clipboard.readText()") == "cloud login --profile staging"
         page.get_by_role("button", name="Create a sign-in client").click()
         expect_text(page.locator("#card"), "make\\u{202e}tset")
+        expect_text(page.locator("#card h2"), "Create a sign-in client\\u{202e}")
+        page.get_by_role("button", name="Copy http://[stage").wait_for()
         page.get_by_role("button", name="Copy make").click()
         page.get_by_role("button", name="Copied").wait_for()
         assert page.evaluate("navigator.clipboard.readText()") == "make\\u{202e}tset"
-        assert len(list_steps(bridge.read_fleet())) == 2
+        page.locator("#search").fill("stage tset")
+        page.get_by_role("button", name="Revoke the test API key").wait_for(state="detached")
+        page.locator("#rows").get_by_text("Create a sign-in client").wait_for()
+
+        _, create = list_steps(bridge.read_fleet())
+        fleet.run_command("step", "close", str(create["id"]), "It exists already")
+        page.locator("#card").get_by_text("Done, dismissed or closed by a session").wait_for()
+        assert page.get_by_role("button", name="Done", exact=True).count() == 0
 
 
 @pytest.mark.parametrize("written, shown", [
     ("https://g\u0456thub.example/settings", "https://xn--gthub-n2e.example/settings"),
     ("`https://github.example\t.evil.example/new`", "https://github.example.evil.example/new"),
     ("https://github.example@evil.example/new", "https://github.example@evil.example/new"),
-    ("http://localhost:3000/auth", "http://localhost:3000/auth"),
+    ("http://localhost:3000/auth.", "http://localhost:3000/auth"),
 ])
 def test_an_address_in_a_step_shows_the_site_it_opens(fleet, open_page, written, shown):
     start_two_ships(fleet)
@@ -2697,7 +2707,7 @@ def test_done_on_the_page_queues_a_check_and_undo_takes_it_back(fleet, open_page
         page.get_by_role("button", name="Revoke the test API key").click()
         page.get_by_text("checkout gets an order to check it").wait_for()
         page.locator("#card").get_by_role("button", name="Done", exact=True).click()
-        expect_text(page.locator("#undo-bar"), "checkout checks it")
+        expect_text(page.locator("#undo-bar"), "checkout checks it once its turn ends")
         page.locator("#rows").get_by_text("Nothing here needs you.").wait_for()
         zoom_to_ship(page)
         expect_text(page.locator("#queued-orders"), "Revoke the test API key")
