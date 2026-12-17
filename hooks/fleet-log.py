@@ -17,6 +17,7 @@ import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
+PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
 TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
@@ -82,6 +83,25 @@ def record_pull_request(db, session, event):
     fleet_log.add_entry(db, session, "pr", "", url=url)
 
 
+def parse_result(text):
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def record_page(db, session, event):
+    """Record a page the ship made or changed; reading, listing or opening one gives no version beside its link."""
+    if not PAGE_TOOL.fullmatch(event.get("tool_name", "")):
+        return
+    response = event.get("tool_response")
+    blocks = [block.get("text") for block in response if isinstance(block, dict)] if isinstance(response, list) else [response]
+    for page in [response, *map(parse_result, blocks)]:
+        if isinstance(page, dict) and page.keys() >= {"url", "title", "version"}:
+            fleet_log.save_page(db, session, str(page["url"]), str(page["title"])[:200])
+            return
+
+
 def record_event(db, event):
     """Record the event; return a reason when the ship should go on with its turn."""
     session, name, cwd = event["session_id"], event["hook_event_name"], event.get("cwd")
@@ -131,6 +151,8 @@ def record_event(db, event):
         fleet_log.resolve_unkeyed_entries(db, session, ("permission",))
         if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
+        elif name == "PostToolUse":
+            record_page(db, session, event)
     elif name == "Notification" and event.get("notification_type") == "permission_prompt":
         # Claude Code sends this about six seconds into any wait, the picker's and PermissionRequest's included.
         if not fleet_log.count_open_entries(db, session, ("permission", "picker")):

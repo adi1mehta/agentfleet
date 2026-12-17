@@ -52,9 +52,8 @@ function drawPullRequest(card, actions, pullRequest) {
   if (checkWaiting(pullRequest) && findShip(pullRequest.session_id).state === "underway") {
     makeElement("p", { class: "hint", text: "Its ship is still working on something else." }, card);
   }
-  if (pullRequest.url.startsWith("https://github.com/")) {
-    makeElement("a", { class: "primary", href: pullRequest.url, target: "_blank", rel: "noopener", text: "Open on GitHub" }, actions);
-  }
+  drawPullRequestDetails(pullRequest, card);
+  drawGitHubLink(pullRequest, actions, { class: "primary" });
 }
 
 // Steps

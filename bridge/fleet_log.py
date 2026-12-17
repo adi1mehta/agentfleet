@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS entries (
     resolved_at REAL,
     outcome TEXT
 );
+CREATE TABLE IF NOT EXISTS pages (
+    session_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (session_id, url)
+);
 """
 
 
@@ -131,11 +138,41 @@ def extend_last_report(db, session_id, text):
     ).rowcount > 0
 
 
+def save_page(db, session_id, url, title):
+    db.execute(
+        "INSERT INTO pages (session_id, url, title, updated_at) VALUES (?, ?, ?, ?)"
+        " ON CONFLICT (session_id, url) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at",
+        (session_id, url, title, time.time()),
+    )
+
+
 def find_pull_request_mention(url, text):
     repo, number = url.split("/")[-3], url.split("/")[-1]
-    return re.search(
-        rf"{re.escape(url)}(?!\d)|(?<![\w/-]){re.escape(repo)}#{number}\b|(?<![\w#/-])#{number}\b", text
+    return re.search(rf"{re.escape(url)}(?!\d)|(?<![\w/-]){re.escape(repo)}#{number}\b", text)
+
+
+def find_bare_mention(url, text):
+    return re.search(rf"(?<![\w#/-])#{url.split('/')[-1]}\b", text)
+
+
+def quote_mention(url, text):
+    """The paragraphs of the text that name the pull request, and of a list only the items that do."""
+    parts = re.split(r"\n\s*\n|\n(?=(?:[-*+]|\d+[.)])\s)", text)
+    return "\n\n".join(part.strip() for part in parts if find_pull_request_mention(url, part))
+
+
+def list_words(db, pull_request):
+    """What each other ship last said about the pull request since it opened, newest first."""
+    rows = db.execute(
+        "SELECT session_id, text, entries.created_at, COALESCE(name, substr(session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
+        " WHERE kind IN ('report', 'question') AND session_id != ? AND entries.created_at > ? ORDER BY entries.id DESC",
+        (pull_request["session_id"], pull_request["created_at"]),
     )
+    words = {}
+    for row in rows:
+        if row["session_id"] not in words and find_pull_request_mention(pull_request["url"], row["text"]):
+            words[row["session_id"]] = {**row, "text": quote_mention(pull_request["url"], row["text"])}
+    return list(words.values())
 
 
 def resolve_entries(db, session_id, kinds):
@@ -228,15 +265,18 @@ def restore_messages(db, ids):
     )
 
 
-def save_title(db, entry_id, title):
-    db.execute("UPDATE entries SET text = ? WHERE id = ?", (title, entry_id))
+def save_pull_request(db, entry_id, title, details):
+    db.execute("UPDATE entries SET text = ?, options = ? WHERE id = ?", (title, json.dumps(details), entry_id))
 
 
 def close_pull_request(db, pull_request):
     reports = db.execute(
         "SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (pull_request["session_id"],)
     ).fetchall()
-    mentions = [report["id"] for report in reports if find_pull_request_mention(pull_request["url"], report["text"])]
+    mentions = [
+        report["id"] for report in reports
+        if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])
+    ]
     clear_messages(db, [pull_request["id"], *mentions])
 
 
@@ -322,17 +362,22 @@ def list_messages(db, ships):
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
         elif row["turn_ended"] or not check_in_turn(ship):
-            pull_requests.append(describe_message(row))
+            pull_requests.append({**describe_message(row), "words": list_words(db, row)})
     return hails + list_open_steps(db) + pull_requests + reports
 
 
-def describe_ship(ship, messages):
+def list_pages(db, session_id):
+    rows = db.execute("SELECT url, title, updated_at FROM pages WHERE session_id = ? ORDER BY updated_at DESC", (session_id,))
+    return [dict(row) for row in rows]
+
+
+def describe_ship(ship, messages, pages):
     state = choose_state(ship, {message["kind"] for message in messages})
     waits = [message["created_at"] for message in messages if message["kind"] in WAITING_KINDS.get(state, ())]
     return {
         "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["mission"] or ""),
-        "in_turn": check_in_turn(ship),
+        "in_turn": check_in_turn(ship), "pages": pages,
     }
 
 
@@ -350,7 +395,7 @@ def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
     messages = list_messages(db, rows)
     ships = [
-        describe_ship(row, [message for message in messages if message["session_id"] == session_id])
+        describe_ship(row, [message for message in messages if message["session_id"] == session_id], list_pages(db, session_id))
         for session_id, row in rows.items()
     ]
     return {"planets": list_planets(db, ships, messages), "ships": ships, "messages": messages}

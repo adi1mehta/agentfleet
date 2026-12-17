@@ -18,7 +18,7 @@ import transcript
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
 PAGE_FILES = (
-    "index.html", "bridge.css", "page.js", "map.js", "messages.js", "conversation.js", "orders.js", "bridge.js",
+    "index.html", "bridge.css", "page.js", "map.js", "messages.js", "viewscreen.js", "conversation.js", "orders.js", "bridge.js",
     "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
     "art/sky.png", "art/planets.png", "art/ships.png", "art/icons.png",
@@ -33,6 +33,9 @@ CONTENT_POLICY = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
+PR_FIELDS = "state,title,body,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
+FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
+RUNNING_CHECKS = ("", "PENDING", "EXPECTED")
 SHIP_POLL_SECONDS = 5
 PR_POLL_SECONDS = 60
 WAIT_SECONDS = 5
@@ -79,10 +82,23 @@ def refresh_ships(db):
 
 def read_pull_request(url):
     try:
-        result = subprocess.run(["gh", "pr", "view", url, "--json", "state,title"], capture_output=True, text=True, timeout=20)
+        result = subprocess.run(["gh", "pr", "view", url, "--json", PR_FIELDS], capture_output=True, text=True, timeout=20)
         return json.loads(result.stdout) if result.returncode == 0 else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {}
+
+
+def describe_pull_request(found):
+    """What the page shows of GitHub's answer; a check that ran again counts by its latest run."""
+    runs = sorted(found.get("statusCheckRollup") or [], key=lambda check: check.get("startedAt") or "")
+    checks = {(check.get("workflowName"), check.get("name") or check.get("context")): check.get("conclusion") or check.get("state") or "" for check in runs}
+    return {
+        "draft": found.get("isDraft"), "conflicts": found.get("mergeable") == "CONFLICTING", "ready": found.get("mergeStateStatus") == "CLEAN",
+        "failed": [name for (_, name), result in checks.items() if result in FAILED_CHECKS],
+        "passed": sum(result == "SUCCESS" for result in checks.values()),
+        "running": sum(result in RUNNING_CHECKS for result in checks.values()),
+        "additions": found.get("additions"), "deletions": found.get("deletions"), "files": found.get("changedFiles"), "body": found.get("body") or "",
+    }
 
 
 def refresh_pull_requests(db, new_only):
@@ -98,7 +114,7 @@ def refresh_pull_requests(db, new_only):
             if pull_request.get("state") in ("MERGED", "CLOSED"):
                 fleet_log.close_pull_request(db, row)
             elif pull_request.get("title"):
-                fleet_log.save_title(db, row["id"], pull_request["title"])
+                fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
 
 
 def refresh_fleet(new_pull_requests_only):
