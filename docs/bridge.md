@@ -14,10 +14,10 @@ The list on the left holds every open message. Its groups show in this order:
 |---|---|---|
 | Hailing you | Each question, picker and permission prompt that has stopped a ship | Longest wait first |
 | Your steps | Each thing a session found that only you can do, such as revoking a key; it stays until you do it, also after its ship left | Longest wait first |
-| Asking to dock | Each open pull request a ship created, from the ship's next report | Longest wait first |
+| Asking to dock | Each open pull request a ship created, from the ship's next report, with how it stands on GitHub | Longest wait first |
 | Reports in | Each turn's final message you haven't read; a ship's reports share one row with "+3 earlier" until you zoom to it | Newest first |
 
-A hail's row leads with the picker's short label and its question. A report's row shows its first sentence and how the text goes on. The tabs above the list show one group at a time, and the search box keeps the messages that have every word you type in their text, ship or repo.
+A hail's row leads with the picker's short label and its question. A report's row shows its first sentence and how the text goes on. The tabs above the list show one group at a time, and the search box keeps the messages that have every word you type in their text, ship or repo, or in a pull request's description.
 
 ## Clicking a planet or a ship zooms the map and filters the list
 
@@ -27,10 +27,27 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 
 - **What opens by itself:** the first hail, step or docking request, when nothing else is open and you aren't typing an order. A report never does, since opening it is what marks it read.
 - **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
-- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next.
+- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next. The same happens when the pull requests and pages above it, or the viewscreen above a conversation, appear, change size or go.
 - **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
 - **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. A report you have read is still in its ship's conversation.
 - **"Open the conversation"** puts the ship's conversation in the map's place, with its hails at the end.
+
+## A ship's pull requests and pages show above its messages
+
+Above a message or a conversation, the reader has a button for each pull request the ship has open, except one already open in the reader, with how it stands. Beside them are links to the two pages the ship made or changed last, each opening in a new tab; "+3 pages" lists the rest until the reader shows another ship. Pages show only there: they add nothing to the list or its counts.
+
+- **A pull request's button opens the viewscreen in the map's place:** its title, "Open on GitHub", how it stands, its size, what other ships last said about it, and its description. The message stays below it, and a conversation goes under it. It closes with ×, a second click on the button, zooming, opening another ship's message or that pull request's own card, or the pull request leaving the list. Up to 900 pixels wide, the button opens the pull request's card in the message's place instead.
+- **What other ships said:** each other ship's latest report or question, since the pull request opened, that names it by link or `repo#N`, also once read or after that ship left. Only the paragraphs, or the list items, that name it show.
+- **How it stands** shows on its button, its row in the list and its card, as the first label that fits. Nothing shows until GitHub first answers, and the ship isn't told about failed checks.
+
+| Label | When |
+|---|---|
+| `2 checks failed`, with their names on the card | A check's latest run ended in failure, error, timeout, startup failure or "action required"; a skipped or cancelled one doesn't count |
+| Has conflicts | GitHub can't merge it into its base |
+| Checks running | A check hasn't finished |
+| Draft | It is a draft |
+| Ready to merge | GitHub's merge state is clean |
+| Ready for review | Anything else, such as a required review that's missing |
 
 ## Where each thing comes from and what clears it
 
@@ -43,7 +60,9 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 | A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it. An agent's prompt stays through its ship's prompts and turns, and clears at the end of a turn by which the agent has stopped |
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
 | A step, with how to do it and what you should see after | A session that runs `agentfleet step`, also while the bridge is off | You press Done or Dismiss, or a session closes it with `agentfleet step close`. Reading it, your prompts, its session's exit and a restart of the bridge leave it |
-| A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link; its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
+| A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link. When the output kept no link, as with `\| tail -1`, the hook asks `gh pr view` for the open pull request of the command's `--head` branch in its `--repo`, if GitHub made it in the last 10 minutes. Its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
+| How a pull request stands, its size and description | `gh pr view`, with its title and then about once a minute | Each check replaces it; a check that fails keeps the last answer |
+| A page link above a ship's messages | `PostToolUse` on a Claude tool that creates or changes a page: `Artifact`, or an MCP tool ending in `publish_files`, `publish_version`, `edit_version` or `create_from_type`, whose result has the page's link, title and version. Only `https://claude.ai/` links show | Never; it shows while its ship is on the map. A change moves the page to the front, also one whose result leaves out the title because others wrote part of the page |
 | A report | `Stop`: a final message with no question, or one that goes back to the ship because it leaves you a step; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
 
 ## Steps only you can do wait for you
@@ -128,7 +147,9 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **A step is noticed in a reply only when its wording is clear,** such as "Your steps:" over something to revoke, or a command to type after "!". Others stay in the report.
 - **Two repos whose folders have the same name are one planet,** so a step with the same title in both is one step, with the text of the last one filed.
 - **A command run together with others can need your approval,** for example `agentfleet steps; echo "$?"`. By itself it never does.
-- **A pull request leaves the list with its ship.** It comes back if you resume the session.
+- **A pull request leaves the list with its ship.** It comes back if you resume the session, and so do the ship's pages.
+- **Only pages made with Claude's own tools show above a ship's messages,** not a file it wrote or a page it put on another site.
+- **A command that opens a pull request without printing its link, and without `--head`,** is looked up on the branch checked out in the session's folder, so one opened from another folder is missed.
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.
 - **Denying a background agent's prompt in the terminal leaves its hail** until the agent stops and its ship's next turn ends.
 - **Pressing Esc while a background task runs** leaves the ship under way until the task or its next turn ends.

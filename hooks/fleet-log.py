@@ -4,11 +4,15 @@
 Prints nothing, except to send a ship back when it left a question or a step for you in its reply: only a picker can be
 answered on the bridge, and a step goes when the reply is read.
 """
+import calendar
 import json
 import os
 import re
+import shlex
 import shutil
+import subprocess
 import sys
+import time
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
@@ -17,6 +21,9 @@ import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
+COMMAND_ENDS = "();<>|&\n"
+NEW_PR_SECONDS = 600
+PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
 TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
@@ -70,16 +77,72 @@ def describe_tool_call(tool_name, tool_input):
     return f"{tool_name}: {fleet_log.read_first_line(detail)[:200]}" if detail else tool_name
 
 
+def look_up_pull_request(command, cwd):
+    """Ask GitHub for the pull request a create command opened when its output kept no link, as after `| tail -1`."""
+    lexer = shlex.shlex(command[PR_CREATE.search(command).end():], posix=True, punctuation_chars=COMMAND_ENDS)
+    lexer.whitespace = " \t\r"
+    words = []
+    try:
+        for word in lexer:
+            if word and set(word) <= set(COMMAND_ENDS):
+                break
+            words.append(word)
+    except ValueError:
+        pass
+    repo, head = [], []
+    for word, after in zip(words, words[1:] + [""]):
+        name, equals, value = word.partition("=")
+        if name in ("--repo", "-R"):
+            repo = ["--repo", value if equals else after]
+        elif name in ("--head", "-H"):
+            head = [value if equals else after]
+    try:
+        found = subprocess.run(
+            ["gh", "pr", "view", *repo, "--json", "url,state,createdAt", "--", *head], capture_output=True, text=True, timeout=5,
+            cwd=cwd if os.path.isdir(cwd or "") else None,
+        )
+        pull_request = json.loads(found.stdout) if found.returncode == 0 else {}
+        age = time.time() - calendar.timegm(time.strptime(pull_request.get("createdAt", ""), "%Y-%m-%dT%H:%M:%SZ"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    url = str(pull_request.get("url"))
+    # A line that only mentions `gh pr create`, as in a heredoc, finds an older pull request of the branch.
+    return url if pull_request.get("state") == "OPEN" and age < NEW_PR_SECONDS and PR_URL.fullmatch(url) else None
+
+
 def record_pull_request(db, session, event):
-    if not PR_CREATE.search(str(event.get("tool_input", {}).get("command", ""))):
+    command = str(event.get("tool_input", {}).get("command", ""))
+    if not PR_CREATE.search(command):
         return
     match = PR_URL.search(json.dumps(event.get("tool_response", "")))
     if not match:
+        # Ask GitHub with no transaction open: every other session's hook waits on the write lock meanwhile.
+        db.commit()
+    url = match.group(0) if match else look_up_pull_request(command, event.get("cwd"))
+    if not url:
         return
-    url = match.group(0)
     if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
         return
     fleet_log.add_entry(db, session, "pr", "", url=url)
+
+
+def parse_result(text):
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def record_page(db, session, event):
+    """Record a page the ship made or changed; reading, listing or opening one gives no version beside its link."""
+    if not PAGE_TOOL.fullmatch(event.get("tool_name", "")):
+        return
+    response = event.get("tool_response")
+    blocks = [block.get("text") for block in response if isinstance(block, dict)] if isinstance(response, list) else [response]
+    for page in [response, *map(parse_result, blocks)]:
+        if isinstance(page, dict) and page.keys() >= {"url", "version"}:
+            fleet_log.save_page(db, session, str(page["url"]), page.get("title") and str(page["title"])[:200])
+            return
 
 
 def record_event(db, event):
@@ -131,6 +194,8 @@ def record_event(db, event):
         fleet_log.resolve_unkeyed_entries(db, session, ("permission",))
         if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
+        elif name == "PostToolUse":
+            record_page(db, session, event)
     elif name == "Notification" and event.get("notification_type") == "permission_prompt":
         # Claude Code sends this about six seconds into any wait, the picker's and PermissionRequest's included.
         if not fleet_log.count_open_entries(db, session, ("permission", "picker")):

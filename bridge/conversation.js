@@ -46,7 +46,7 @@ function scrollToLatest(scroll) {
 function drawWaitingHails() {
   const hails = listShipMessages(view.talking).filter(message => findKind(message) === "hail"), ship = findShip(view.talking);
   // An order that joins or leaves the queue moves the hails above it.
-  pauseClicks("waiting", [listQueuedOrders(view.talking).length, hails.map(({ id, request }) => [id, request?.key, sentAnswers.get(id)])]);
+  pauseClicks("waiting", [Boolean(view.screen), findElement("ship-links").offsetHeight, listQueuedOrders(view.talking).length, hails.map(({ id, request }) => [id, request?.key, sentAnswers.get(id)])]);
   redrawElement("waiting", [hails, notices, [...sentAnswers], ship.listening], box => hails.forEach(hail => drawMessage(hail, box)));
 }
 

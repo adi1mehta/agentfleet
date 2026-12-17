@@ -6,7 +6,7 @@ const KINDS = {
   report: { group: "Reports in", tab: "Reports", describe: count => `${count} ${count === 1 ? "report" : "reports"}` },
 };
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
-const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null };
+const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null, screen: null, allPagesOf: null };
 const openedReports = new Map();
 const shownReports = new Set();
 let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [] };
@@ -34,7 +34,7 @@ function matchZoom(message) {
 
 function matchWords(message) {
   const ship = findShip(message.session_id);
-  const details = message.kind === "step" ? Object.values(message.options) : [];
+  const details = message.kind === "step" ? Object.values(message.options) : [message.options?.body];
   const text = [message.title, message.text, ...details, message.url, message.ship || ship?.name, findRepo(message)].join(" ").toLowerCase();
   return view.words.toLowerCase().split(/\s+/).every(word => text.includes(word));
 }
@@ -94,7 +94,7 @@ function zoomTo(planet = null, session = null) {
   const { open } = view, staysInView = !view.session && open && findRepo(open) === planet;
   leaveShip(session || (staysInView ? open.session_id : null));
   startZoom(planet, session);
-  Object.assign(view, { planet, session, words: "", talking: null, tab: "all" });
+  Object.assign(view, { planet, session, words: "", talking: null, tab: "all", screen: null });
   findElement("search").value = "";
   findElement("rows").scrollTop = 0;
   if (view.open && !(matchZoom(view.open) && checkWaiting(view.open))) view.open = null;
@@ -192,17 +192,8 @@ function checkRowOpen({ message }) {
   return view.session ? shownReports.has(message.id) : view.open?.kind === "report" && view.open.session_id === message.session_id;
 }
 
-function drawRow({ message, earlier }, container) {
+function drawRowSource(message, source) {
   const ship = findShip(message.session_id), repo = findRepo(message), name = message.ship || ship?.name;
-  const row = makeElement("div", { class: "row", "data-open": checkRowOpen({ message }) && "" }, container);
-  makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
-  const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
-  const text = makeElement("span", { class: "row-text" }, title);
-  makeElement("b", { text: message.title }, text);
-  if (message.preview) text.append(` ${message.preview}`);
-  makeAge(message.created_at, title);
-  if (view.session) return;
-  const source = makeElement("div", { class: "row-source" }, row);
   if (ship) {
     const button = makeButton(undefined, () => zoomTo(ship.repo, ship.session_id), { "aria-label": `Show only ${name}`, "data-field": `ship ${message.id}` }, source);
     drawShip(ship, button);
@@ -211,6 +202,19 @@ function drawRow({ message, earlier }, container) {
   if (!view.planet && fleet.planets.some(planet => planet.name === repo)) {
     makeButton(`at ${repo}`, () => zoomTo(repo), { "aria-label": `Show only ${repo}`, "data-field": `planet ${message.id}` }, source);
   } else if (!view.planet) makeElement("span", { text: `at ${repo}` }, source);
+}
+
+function drawRow({ message, earlier }, container) {
+  const row = makeElement("div", { class: "row", "data-open": checkRowOpen({ message }) && "" }, container);
+  makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
+  const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
+  const text = makeElement("span", { class: "row-text" }, title);
+  makeElement("b", { text: message.title }, text);
+  if (message.preview) text.append(` ${message.preview}`);
+  makeAge(message.created_at, title);
+  const source = makeElement("div", { class: "row-source" }, row);
+  if (!view.session) drawRowSource(message, source);
+  if (message.kind === "pr") drawPullRequestState(message, source);
   if (earlier) makeElement("span", { class: "more", text: `+${earlier} earlier` }, source);
 }
 
@@ -281,7 +285,7 @@ function drawReaderHeading(heading) {
     makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
     return;
   }
-  const others = countKinds(listShipMessages(session).filter(({ id, kind }) => id !== view.open.id && !(kind === "report" && view.open.kind === "report")));
+  const others = countKinds(listShipMessages(session).filter(({ id, kind }) => id !== view.open.id && kind !== "pr" && !(kind === "report" && view.open.kind === "report")));
   if (ship && !view.session && others.length) {
     makeButton(`Also from this ship: ${describeCounts(others)}`, () => zoomTo(ship.repo, session), { class: "aside", "data-field": "others" }, heading);
   }
@@ -326,7 +330,7 @@ function drawReader() {
     drawWaitingHails();
     return;
   }
-  pauseClicks("card", [open?.id, open?.options, open?.request?.key, sentAnswers.get(open?.id)]);
+  pauseClicks("card", [open?.id, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
   const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
   redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
@@ -340,6 +344,7 @@ function drawBridge() {
   const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} at ${fleet.planets.length} ${fleet.planets.length === 1 ? "planet" : "planets"}.`;
   document.title = hails ? `(${hails}) Bridge` : "Bridge";
   findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
+  drawViewscreen();
   drawMap();
   drawInbox();
   drawReader();

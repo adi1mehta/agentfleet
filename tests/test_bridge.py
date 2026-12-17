@@ -34,6 +34,7 @@ cat "$FAKE_AGENTS_FILE"
 sleep "$FAKE_CLAUDE_SECONDS"
 """
 FAKE_GH = """#!/bin/sh
+for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${arg##*/}"; done
 cat "$FAKE_PR_STATE_FILE"
 """
 
@@ -83,6 +84,13 @@ class Fleet:
             {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": "interactive", "pid": 1, "startedAt": 0}
             for sid, name, cwd, status in sessions
         ]))
+
+    def describe_pull_request(self, number, title, **fields):
+        """What GitHub says about one pull request from now on."""
+        Path(f"{self.pr_file}.{number}").write_text(json.dumps({
+            "state": "OPEN", "title": title, "body": "", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "additions": 12, "deletions": 3, "changedFiles": 2, "statusCheckRollup": [], **fields,
+        }))
 
     def write_transcript(self, *records, session="s1"):
         folder = Path(self.env["CLAUDE_HOME"]) / "projects" / "-work-projects-api"
@@ -431,6 +439,18 @@ def open_pull_request(fleet, number, session="s1", cwd="/work/projects/api"):
     ))
 
 
+def write_check(name, conclusion, started="2026-12-15T11:25:56Z"):
+    return {"__typename": "CheckRun", "name": name, "workflowName": "ci", "startedAt": started,
+            "status": "COMPLETED" if conclusion else "IN_PROGRESS", "conclusion": conclusion}
+
+
+def make_page(fleet, title, name=None, tool="mcp__claude-artifacts__publish_files", session="s1", **fields):
+    """A session makes or changes a page; each tool answers the way it did in real sessions."""
+    page = {"url": f"https://claude.ai/artifact/{name or title.replace(' ', '-')}", "title": title, "version": "1797476083-43a1"}
+    response = {**page, "owned": True} if tool == "Artifact" else [{"type": "text", "text": json.dumps(page)}, {"type": "text", "text": "Say you created it."}]
+    fleet.send_hook(build_event("PostToolUse", session=session, tool_name=tool, tool_input={}, **{"tool_response": response, **fields}))
+
+
 def test_only_a_command_that_creates_a_pull_request_asks_to_dock(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.send_hook(build_event(
@@ -453,6 +473,40 @@ def test_only_a_command_that_creates_a_pull_request_asks_to_dock(fleet):
         state = bridge.read_fleet()
     assert find_ship(state, "checkout")["state"] == "docking"
     assert [pull_request["url"] for pull_request in list_pull_requests(state)] == ["https://github.com/acme/api/pull/42"]
+
+
+def test_a_pull_request_asks_to_dock_when_the_command_cut_its_link_from_the_output(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    now, yesterday = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age)) for age in (5, 86400))
+    for branch, number, state, created in (("app-settings", 225, "OPEN", now), ("refunds", 224, "MERGED", now), ("search", 223, "OPEN", yesterday)):
+        Path(f"{fleet.pr_file}.{branch}").write_text(json.dumps({"url": f"https://github.com/acme/web/pull/{number}", "state": state, "createdAt": created}))
+    for branch in ("app-settings", "refunds", "search"):
+        fleet.send_hook(build_event(
+            "PostToolUse", tool_name="Bash",
+            tool_input={"command": f"cd shots && gh pr create --repo acme/web --draft --body '' --head feat/{branch}"
+                                   " --title 'Group the setup pages; draft' 2>&1 | tail -1\n"
+                                   "gh pr list --head feat/import --json url"},
+            tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
+        ))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [pull_request["url"] for pull_request in list_pull_requests(state)] == ["https://github.com/acme/web/pull/225"]
+
+
+def test_other_ships_report_while_a_hook_waits_on_github(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
+    (fleet.bin_dir / "gh").write_text("#!/bin/sh\nsleep 8\n")
+    create = fleet.start_hook(HOOK, build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": "gh pr create --draft 2>&1 | tail -1"},
+        tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
+    ))
+    time.sleep(1)
+    started = time.monotonic()
+    fleet.end_turn("Search is fixed.", session="s2", cwd="/work/projects/web")
+    assert time.monotonic() - started < 2
+    create.wait(timeout=15)
+    with fleet.start_bridge() as bridge:
+        assert read_report_texts(bridge) == ["Search is fixed."]
 
 
 def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
@@ -491,6 +545,53 @@ def test_merging_also_reads_the_report_that_names_the_pull_request(fleet):
     assert list_pull_requests(state) == []
     assert find_ship(state, "checkout")["state"] == "standing_by"
     assert find_ship(state, "search")["state"] == "reporting"
+
+
+def test_a_pull_request_shows_the_latest_word_of_each_other_ship(fleet):
+    fleet.set_running_sessions(
+        ("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"),
+        ("s3", "search", "/work/projects/web", "idle"), ("s4", "docs", "/work/projects/docs", "idle"),
+    )
+    fleet.end_turn("api#42 is next.", session="s4", cwd="/work/projects/docs")
+    open_pull_request(fleet, 42)
+    fleet.end_turn("Draft api#42 is up.")
+    for message in (
+        "api#42 is waiting for its migration.",
+        "Dev is ready.\n\n- The index is built.\n- **api#42** needs the rates job first.\n  It takes a minute.\n- #42 here is another repo's.\n\nNothing else waits.",
+        "api#421 and web-api#42 are other pull requests.",
+    ):
+        fleet.end_turn(message, session="s2", cwd="/work/projects/infra")
+    fleet.leave_question("Search is slower.\n\nShould search wait for https://github.com/acme/api/pull/42 to merge?", session="s3", cwd="/work/projects/web")
+    with fleet.start_bridge() as bridge:
+        assert bridge.resolve(*list_reports(bridge.read_fleet())) == 200
+        [pull_request] = list_pull_requests(bridge.read_fleet())
+    assert [(word["ship"], word["text"]) for word in pull_request["words"]] == [
+        ("search", "Should search wait for https://github.com/acme/api/pull/42 to merge?"),
+        ("deploy", "- **api#42** needs the rates job first.\n  It takes a minute."),
+    ]
+
+
+def test_a_ship_keeps_the_pages_it_made_with_the_newest_first(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    make_page(fleet, "Refund map", name="map", tool="Artifact")
+    make_page(fleet, "Three screens")
+    make_page(fleet, "Import review", agent_id="a1")
+    make_page(fleet, "Refund flow map", name="map", tool="mcp__claude-artifacts__edit_version")
+    listed = {"url": "https://claude.ai/artifact/other", "title": "Someone's page", "version": "1797476083-43a1"}
+    make_page(fleet, "Read", tool="mcp__claude-artifacts__get_artifact")
+    make_page(fleet, "Opened", tool="Artifact", tool_response={"opened": True, "url": listed["url"], "title": listed["title"]})
+    make_page(fleet, "Read", tool="Artifact", tool_response={"read": listed, "owned": False})
+    make_page(fleet, "Refused", tool_response="Artifact not found")
+    for name in ("Three-screens", "Never-seen"):
+        republished = {"url": f"https://claude.ai/artifact/{name}", "version": "2", "read": "owner", "authorship_notice": "Others wrote parts of it."}
+        make_page(fleet, "Republished", tool_response=[{"type": "text", "text": json.dumps(republished)}])
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [(page["title"], page["url"].rsplit("/", 1)[1]) for page in find_ship(state, "checkout")["pages"]] == [
+        ("Three screens", "Three-screens"), ("Refund flow map", "map"), ("Import review", "Import-review"),
+    ]
+    assert find_ship(state, "search")["pages"] == []
+    assert state["messages"] == []
 
 
 def test_a_session_that_exits_leaves_the_list(fleet):
@@ -1425,6 +1526,7 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Deploy with the staging token"))
     fleet.send_hook(build_event("Stop", last_assistant_message="The token is set."))
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
+    make_page(fleet, "Where the token goes")
     with fleet.start_bridge(paired=False) as bridge:
         [ship] = bridge.read_fleet()["ships"]
         assert (ship["name"], ship["repo"], ship["state"]) == ("checkout", "api", "hailing")
@@ -1736,6 +1838,39 @@ def test_a_click_meant_for_the_last_card_never_allows_the_next_command(fleet, op
         assert migrate_hook.poll() is None
         card.get_by_role("button", name="Allow").click()
         assert fleet.read_decision(migrate_hook) == {"behavior": "allow"}
+
+
+def test_a_click_where_the_layout_just_moved_never_allows_a_command(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    open_pull_request(fleet, 42)
+    open_pull_request(fleet, 43)
+    fleet.end_turn("Both are up.")
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        hook = fleet.start_answer_hook(request)
+        card, hails, links = page.locator("#card"), page.locator("#waiting"), page.locator("#ship-links")
+        card.get_by_role("button", name="Allow").wait_for()
+        first, second = list_pull_requests(bridge.read_fleet())
+        links.get_by_role("button", name="PR 42").click()
+        card.get_by_role("button", name="Open the conversation").click()
+        page.wait_for_timeout(1000)
+        bridge.resolve(first)
+        page.locator("#viewscreen").wait_for(state="hidden")
+        click_at_once(page, hails.get_by_role("button", name="Allow"))
+
+        page.get_by_role("button", name="Close the conversation").click()
+        bridge.resolve(second)
+        links.get_by_role("button").wait_for(state="detached")
+        page.wait_for_timeout(1000)
+        make_page(fleet, "Deploy plan")
+        links.get_by_role("link", name="Deploy plan").wait_for()
+        click_at_once(page, card.get_by_role("button", name="Allow"))
+        page.wait_for_timeout(1500)
+        assert hook.poll() is None
+        card.get_by_role("button", name="Allow").click()
+        assert fleet.read_decision(hook) == {"behavior": "allow"}
 
 
 def test_an_answer_taken_while_you_zoom_away_opens_nothing_outside_the_zoom(fleet, open_page):
@@ -2812,3 +2947,146 @@ def test_a_step_is_kept_when_no_hook_has_recorded_its_session(fleet):
 def test_a_step_filed_outside_claude_code_goes_in_the_reply(fleet):
     status, printed = fleet.run_command("step", "Revoke the key", "--how", "Open it", "--check", "It is gone", session="")
     assert status == 1 and "in your reply" in printed
+
+
+# What a ship made
+
+
+def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    rerun = [write_check("ui", "FAILURE"), write_check("ui", "SUCCESS", started="2026-12-15T11:28:46Z")]
+    fleet.describe_pull_request(
+        41, "Refund part of an order", isDraft=True, additions=1612, deletions=148, changedFiles=19,
+        body="## What changes\n\nA customer gets **part** of the money back.\n\n<img src=x onerror=alert(1)>",
+        statusCheckRollup=[{"__typename": "StatusContext", "context": "deploy", "state": "ERROR"}, write_check("tests", "FAILURE"), write_check("lint", "SUCCESS")],
+    )
+    fleet.describe_pull_request(42, "Email the refund", mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+    fleet.describe_pull_request(43, "Log the refund", isDraft=True, statusCheckRollup=[write_check("tests", "")])
+    fleet.describe_pull_request(44, "Round the refund", isDraft=True, statusCheckRollup=rerun)
+    fleet.describe_pull_request(45, "Name the refund", statusCheckRollup=rerun[::-1])
+    fleet.describe_pull_request(46, "Check the refund", mergeStateStatus="BLOCKED")
+    for number in range(41, 48):
+        open_pull_request(fleet, number)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        states = ["2 checks failed", "Has conflicts", "Checks running", "Draft", "Ready to merge", "Ready for review"]
+        for zoomed in (False, True):
+            assert page.locator(".row .pr-state").all_inner_texts() == states
+            if not zoomed:
+                zoom_to_ship(page)
+                page.locator("#trail").get_by_role("button", name="checkout").wait_for()
+        assert list_titles(page)[-1] == "PR 47"
+        page.get_by_role("searchbox").fill("money back")
+        wait_for_titles(page, "PR 41: Refund part of an order")
+        page.locator(".row-title").click()
+        card = page.locator("#card")
+        for text in ("2 checks failed: deploy, tests", "Draft", "+1,612 −148 in 19 files", "A customer gets part of the money back.", "<img src=x"):
+            assert text in card.inner_text()
+        assert card.locator("strong").inner_text() == "part"
+        assert card.locator("img").count() == 0
+        page.get_by_role("searchbox").fill("round")
+        page.locator(".row-title", has_text="PR 44").click()
+        expect_text(card, "1 check passed")
+
+
+def read_two_pull_requests(fleet):
+    """One ship with a report and two open pull requests, and another ship with a report."""
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"))
+    fleet.describe_pull_request(42, "Refund part of an order", body="\n\n".join(f"Line {n} of the refund." for n in range(40)))
+    fleet.describe_pull_request(43, "Email the refund", body="\n\n".join(f"Line {n} of the email." for n in range(40)))
+    open_pull_request(fleet, 42)
+    open_pull_request(fleet, 43)
+    fleet.end_turn("Both are up.")
+    fleet.end_turn("Dev is ready. api#42 can go first.", session="s2", cwd="/work/projects/infra")
+
+
+def test_a_pull_request_opens_in_the_maps_place_beside_the_report(fleet, open_page):
+    read_two_pull_requests(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        screen, reader, scene, links = page.locator("#viewscreen"), page.locator("#reader"), page.locator("#map"), page.locator("#ship-links")
+        report = reader.locator(".said", has_text="Both are up.")
+        page.locator(".row-title", has_text="Both are up.").click()
+        assert links.get_by_role("button").all_inner_texts() == ["PR 42\nReady to merge", "PR 43\nReady to merge"]
+        assert reader.get_by_role("button", name=re.compile("Also from this ship")).count() == 0
+        links.get_by_role("button", name="PR 42").click()
+        assert screen.get_by_text("Line 0 of the refund.").is_visible() and report.is_visible() and not scene.is_visible()
+        assert screen.get_by_role("link", name="Open on GitHub").get_attribute("href") == "https://github.com/acme/api/pull/42"
+        expect_text(screen, "deploy said")
+        assert "Dev is ready. api#42 can go first." in screen.inner_text()
+        screen.evaluate("element => { element.scrollTop = 300; }")
+        fleet.end_turn("api#42 is on dev.", session="s2", cwd="/work/projects/infra")
+        expect_text(screen, "api#42 is on dev.")
+        assert screen.evaluate("element => element.scrollTop") == 300
+
+        links.get_by_role("button", name="PR 43").click()
+        assert "PR 43: Email the refund" in screen.inner_text() and screen.evaluate("element => element.scrollTop") == 0
+        screen.get_by_role("button", name="Close").click()
+        assert scene.is_visible() and report.is_visible() and not screen.is_visible()
+        assert links.get_by_role("button", name="PR 43").evaluate("button => button === document.activeElement")
+
+        links.get_by_role("button", name="PR 42").click()
+        reader.get_by_role("button", name="Open the conversation").click()
+        assert screen.is_visible() and page.locator("#scroll").is_visible() and not scene.is_visible()
+        reader.get_by_role("button", name="Show only checkout").click()
+        assert scene.is_visible() and not screen.is_visible()
+        page.locator("#trail").get_by_role("button", name="All planets").click()
+        assert len(read_report_texts(bridge)) == 2
+
+
+def test_the_map_comes_back_when_the_pull_request_or_its_ship_leaves_the_reader(fleet, open_page):
+    read_two_pull_requests(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        screen, links = page.locator("#viewscreen"), page.locator("#ship-links")
+        [first, _] = list_pull_requests(bridge.read_fleet())
+        for leave in (
+            lambda: page.locator(".row-title", has_text="Dev is ready.").click(),
+            lambda: page.locator(".row-title", has_text="PR 42").click(),
+            lambda: bridge.resolve(first),
+        ):
+            page.locator(".row-title", has_text="PR 43").click()
+            links.get_by_role("button", name="PR 42").click()
+            assert screen.is_visible()
+            leave()
+            screen.wait_for(state="hidden")
+            assert page.locator("#map").is_visible()
+
+
+def test_on_a_phone_a_pull_request_opens_in_the_messages_place(fleet, open_page):
+    read_two_pull_requests(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.locator(".row-title", has_text="Both are up.").click()
+        page.locator("#ship-links").get_by_role("button", name="PR 42").click()
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.locator("#viewscreen").get_by_role("button", name="Close").click()
+        page.locator("#viewscreen").wait_for(state="hidden")
+        assert "Both are up." in page.locator("#reader").inner_text()
+        page.locator("#ship-links").get_by_role("button", name="PR 43").click()
+        page.locator("#card h2", has_text="PR 43: Email the refund").wait_for()
+        assert page.locator("#map").is_visible() and not page.locator("#viewscreen").is_visible()
+
+
+def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "search", "/work/projects/web", "idle"))
+    for title in ("Refund map", "Import review", "Old screens"):
+        make_page(fleet, title)
+    make_page(fleet, "Three screens", tool="Artifact")
+    make_page(fleet, "Not a page", tool_response=json.dumps({"url": "https://attacker.example/page", "title": "Not a page", "version": "1"}))
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+    fleet.end_turn("Search is fixed.", session="s2", cwd="/work/projects/web")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        links = page.locator("#ship-links")
+        assert "Waiting on you: 1 hail, 1 report." in page.locator("#summary").inner_text()
+        assert links.get_by_role("link").evaluate_all("links => links.map(link => [link.querySelector('b').textContent, link.href, link.target])") == [
+            ["Three screens", "https://claude.ai/artifact/Three-screens", "_blank"], ["Old screens", "https://claude.ai/artifact/Old-screens", "_blank"],
+        ]
+        links.get_by_role("button", name="+2 pages").click()
+        assert links.locator("b").all_inner_texts() == ["Three screens", "Old screens", "Import review", "Refund map"]
+        links.get_by_role("button", name="Fewer pages").click()
+        assert links.get_by_role("link").count() == 2
+        links.get_by_role("button", name="+2 pages").click()
+        page.locator(".row-title", has_text="Search is fixed.").click()
+        assert not links.is_visible()
+        page.locator(".row", has_text="Files: Which files").click()
+        links.get_by_role("button", name="+2 pages").wait_for()
+        assert links.get_by_role("link").count() == 2
