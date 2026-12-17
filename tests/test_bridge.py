@@ -1851,6 +1851,7 @@ def test_a_click_where_the_layout_just_moved_never_allows_a_command(fleet, open_
         pair_api(bridge, page)
         hook = fleet.start_answer_hook(request)
         card, hails, links = page.locator("#card"), page.locator("#waiting"), page.locator("#ship-links")
+        card.get_by_role("button", name="Allow").wait_for()
         first, second = list_pull_requests(bridge.read_fleet())
         links.get_by_role("button", name="PR 42").click()
         card.get_by_role("button", name="Open the conversation").click()
@@ -3054,8 +3055,12 @@ def test_the_map_comes_back_when_the_pull_request_or_its_ship_leaves_the_reader(
 def test_on_a_phone_a_pull_request_opens_in_the_messages_place(fleet, open_page):
     read_two_pull_requests(fleet)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        page.set_viewport_size({"width": 390, "height": 844})
         page.locator(".row-title", has_text="Both are up.").click()
+        page.locator("#ship-links").get_by_role("button", name="PR 42").click()
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.locator("#viewscreen").get_by_role("button", name="Close").click()
+        page.locator("#viewscreen").wait_for(state="hidden")
+        assert "Both are up." in page.locator("#reader").inner_text()
         page.locator("#ship-links").get_by_role("button", name="PR 43").click()
         page.locator("#card h2", has_text="PR 43: Email the refund").wait_for()
         assert page.locator("#map").is_visible() and not page.locator("#viewscreen").is_visible()
