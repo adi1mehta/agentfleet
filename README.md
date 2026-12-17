@@ -17,7 +17,7 @@ cd agentfleet
 
 Run either `setup` line, or both. Your sessions load the files in this clone, so keep it where you cloned it.
 
-- **Claude Code:** `~/.claude/CLAUDE.md`, `linear.md`, `rules/`, the hooks and the skills become links into the clone, and the hooks are registered in `~/.claude/settings.json` if they aren't already.
+- **Claude Code:** `~/.claude/CLAUDE.md`, `linear.md`, `rules/`, the hooks and the skills become links into the clone, and the hooks are registered in `~/.claude/settings.json` if they aren't already. The `agentfleet` command is linked into `~/.local/bin`, with a permission rule so sessions run it without asking.
 - **Codex:** `~/.codex/AGENTS.md` is written from the prime directives plus your captain's log, and the skills are linked into `~/.codex/skills/`. The path rules, `linear.md` and the hooks are Claude Code only.
 - **What it replaces:** each file it swaps out is moved to `~/.agentfleet/backups/<time>/`. Running `setup` again changes nothing.
 
@@ -29,7 +29,7 @@ To update, `git pull` in the clone; Codex also needs `./setup --host codex` agai
 python3 bridge/serve.py
 ```
 
-Start it yourself, in your own terminal: it prints a link that works once, and opening it lets that browser answer. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code session a ship at it. The list beside the map holds their questions, pull requests and reports; click a planet or a ship and the map zooms to it and the list shows only its messages. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
+Start it yourself, in your own terminal: it prints a link that works once, and opening it lets that browser answer. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Then open `http://127.0.0.1:1701`. Each repo is a planet and each Claude Code session a ship at it. The list beside the map holds their questions, the steps only you can do, pull requests and reports; click a planet or a ship and the map zooms to it and the list shows only its messages. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
 
 ## Prime directives
 
@@ -56,6 +56,7 @@ Examples in them are neutral. Your own repo names, teammates and real examples g
 | `skills/runbook/` | Plans or runs a multi-PR project from a Linear runbook |
 | `skills/prune-tests/` | Deletes unit tests that wouldn't catch a bug the flow tests miss |
 | `hooks/` | Claude Code hooks: the fleet log the bridge reads, the two that bring back your answers and orders, a naming and comment check after each commit, a list of merged worktrees when you say "merged", and a reminder of the writing rules after compaction |
+| `bin/agentfleet` | The command a session runs to file, list or close a step only you can do; `agentfleet step --help` explains it |
 | `bridge/` | The bridge server, its page and pixel art, the transcript reader and the fleet log |
 | `docs/architecture.md` | How setup, the hooks, the fleet log and the bridge fit together |
 | `docs/bridge.md` | What the bridge shows, where each message comes from, and what clears it |

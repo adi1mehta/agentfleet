@@ -1,6 +1,11 @@
 const drafts = {};
 const sentAnswers = new Map();
 const notices = {};
+const DISMISS_TITLES = {
+  hail: "Take it off the bridge. It stays open in the terminal.",
+  step: "You won't do it. A session that files it again is told so, and it stays off the bridge.",
+  dock: "Take it off the bridge. The pull request stays open.",
+};
 
 async function sendAnswer(hail, answer) {
   const { key } = hail.request;
@@ -24,26 +29,22 @@ function drawMessage(message, parent) {
   const actions = makeElement("div", { class: "actions" });
   if (message.kind === "pr") drawPullRequest(card, actions, message);
   else if (message.kind === "report") drawReports(card, actions, message, waiting);
+  else if (message.kind === "step") drawStep(card, actions, message, waiting);
   else drawHail(card, actions, message, waiting);
   if (waiting && message.kind !== "report") {
-    const title = message.kind === "pr" ? "Take it off the bridge. The pull request stays open." : "Take it off the bridge. It stays open in the terminal.";
-    makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title, "data-field": `dismiss ${message.id}` }, actions);
+    makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title: DISMISS_TITLES[findKind(message)], "data-field": `dismiss ${message.id}` }, actions);
   }
-  if (!waiting) drawOutcome(card, actions, message);
+  if (!waiting) makeElement("p", { class: "hint", text: describeOutcome(message) }, card);
   if (!view.talking && findShip(message.session_id)) {
     makeButton("Open the conversation", () => openConversation(message.session_id), { "data-field": "talk" }, actions);
   }
   if (actions.childElementCount) card.appendChild(actions);
 }
 
-function drawOutcome(card, actions, message) {
-  if (!message.resolved_at) {
-    const left = !findShip(message.session_id);
-    makeElement("p", { class: "hint", text: left ? "This ship left, so its messages left the list." : message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list." }, card);
-    return;
-  }
-  makeAge(message.resolved_at, makeElement("p", { class: "hint", text: "Cleared " }, card), { "data-past": "" });
-  if (message.kind === "report" && message.running) makeButton("Put it back", () => restoreMessages([message.id]), { class: "primary" }, actions);
+function describeOutcome(message) {
+  if (message.kind === "step") return "Done, dismissed or closed by a session, so it left the list.";
+  if (!findShip(message.session_id)) return "This ship left, so its messages left the list.";
+  return message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list.";
 }
 
 function drawPullRequest(card, actions, pullRequest) {
@@ -56,13 +57,44 @@ function drawPullRequest(card, actions, pullRequest) {
   }
 }
 
+// Steps
+
+/** Shows a step's text with a button that copies each command and address, exactly as it is shown. */
+function drawStepText(title, text, card) {
+  const section = makeElement("section", { class: "step" }, card);
+  makeElement("h3", { text: title }, section);
+  const line = makeElement("p", {}, section);
+  revealHiddenCharacters(text).split(/(`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
+    if (index % 2 === 0) return line.append(part);
+    const written = part.replaceAll("`", ""), address = /^https?:\/\//i.test(written) && URL.canParse(written) && new URL(written);
+    // A lookalike letter or a tab can make an address read as another site, so that one shows as the browser opens it.
+    const copied = address && !written.toLowerCase().startsWith(`${address.protocol}//${address.host}`) ? address.href : written;
+    const item = makeElement("span", { class: "copied" }, line), code = makeElement("code", {}, item);
+    if (address) makeElement("a", { href: copied, target: "_blank", rel: "noopener noreferrer", text: copied }, code);
+    else code.append(copied);
+    const copy = makeButton("Copy", async () => {
+      await navigator.clipboard.writeText(copied);
+      copy.textContent = copy.ariaLabel = "Copied";
+    }, { "aria-label": `Copy ${copied}` }, item);
+  });
+}
+
+function drawStep(card, actions, step, waiting) {
+  const ship = findShip(step.session_id);
+  makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
+  drawStepText("How", step.options.how, card);
+  drawStepText("What you should see after", step.options.check, card);
+  if (!waiting) return;
+  const check = ship?.listening ? `When you press Done, ${ship.name} gets an order to check it.`
+    : ship ? `${ship.name} can't take orders right now, so nobody checks it when you press Done.`
+    : "This ship has left, so nobody checks it when you press Done.";
+  makeElement("p", { class: "hint", text: check }, card);
+  makeButton("Done", () => finishStep(step), { class: "primary", "data-field": `done ${step.id}` }, actions);
+}
+
 // Reports
 
 function drawReports(card, actions, report, waiting) {
-  if (report.resolved_at) {
-    makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
-    return;
-  }
   const open = listShipMessages(report.session_id).filter(message => message.kind === "report");
   const settled = [...openedReports.values()].filter(({ id, session_id }) => session_id === report.session_id && !open.some(message => message.id === id));
   const reports = [...open, ...settled].sort((a, b) => b.id - a.id);

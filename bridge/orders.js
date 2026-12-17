@@ -18,8 +18,9 @@ function returnOrder(session, text) {
 /** Puts the orders of the last start of the bridge back in their boxes, since it keeps them only in memory. */
 function returnLostOrders(nextFleet) {
   if (fleet.start_id === nextFleet.start_id) return;
-  for (const session of new Set(fleet.orders.map(order => order.session_id))) {
-    const orders = fleet.orders.filter(order => order.session_id === session), text = orders.map(order => order.text).join("\n\n");
+  const typed = fleet.orders.filter(order => !order.step_id);
+  for (const session of new Set(typed.map(order => order.session_id))) {
+    const orders = typed.filter(order => order.session_id === session), text = orders.map(order => order.text).join("\n\n");
     // Another tab may have put them back already.
     if (!`\n\n${readDraft(session)}\n\n`.includes(`\n\n${text}\n\n`)) returnOrder(session, text);
     orderNotices[session] = `The bridge restarted, so your queued orders are back in the box. ${orders[0].ship} may have taken one: its conversation shows it.`;
@@ -42,10 +43,16 @@ async function sendOrder({ session_id: session, name }) {
   await refreshBridge();
 }
 
-/** Takes an order off the bridge and puts it back in its ship's box. A ship that left has no box, so its order is dropped. */
+/** Takes an order off the bridge and puts it back in its ship's box, or its step in the list. When the ship left, the order is dropped and its step is done. */
 async function takeBackOrder(order, button) {
   const { session_id: session } = order;
   button.disabled = true;
+  if (order.step_id) {
+    if (findShip(session)) await restoreMessages([order.step_id]);
+    else await callBridge(`/api/steps/${order.step_id}/done`, {}).then(refreshBridge, () => null);
+    button.disabled = false;
+    return;
+  }
   const response = await callBridge(`/api/ships/${session}/orders/cancel`, { id: order.id }).catch(() => null);
   button.disabled = Boolean(response);
   orderNotices[session] = response?.status === 409 ? "That order had already left the queue." : "";
@@ -66,7 +73,7 @@ function drawQueuedOrders(ship, list) {
     const row = makeElement("div", { class: "queued-order" }, list);
     makeElement("b", { text: ship.in_turn ? "Queued" : "Sending" }, row);
     makeElement("span", { text: order.text }, row);
-    makeButton("×", ({ currentTarget }) => takeBackOrder(order, currentTarget), { "aria-label": `Take back: ${order.text}`, title: "Put it back in the box", "data-field": `take back ${order.id}` }, row);
+    makeButton("×", ({ currentTarget }) => takeBackOrder(order, currentTarget), { "aria-label": `Take back: ${order.text}`, title: order.step_id ? "Put the step back in the list" : "Put it back in the box", "data-field": `take back ${order.id}` }, row);
   }
 }
 

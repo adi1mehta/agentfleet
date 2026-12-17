@@ -13,23 +13,23 @@ The list on the left holds every open message. Its groups show in this order:
 | Group | Holds | Order |
 |---|---|---|
 | Hailing you | Each question, picker and permission prompt that has stopped a ship | Longest wait first |
-| Asking to dock | Each open pull request a ship created, from the end of the turn that opened it | Longest wait first |
+| Your steps | Each thing a session found that only you can do, such as revoking a key; it stays until you do it, also after its ship left | Longest wait first |
+| Asking to dock | Each open pull request a ship created, from the ship's next report | Longest wait first |
 | Reports in | Each turn's final message you haven't read; a ship's reports share one row with "+3 earlier" until you zoom to it | Newest first |
 
 A hail's row leads with the picker's short label and its question. A report's row shows its first sentence and how the text goes on. The tabs above the list show one group at a time, and the search box keeps the messages that have every word you type in their text, ship or repo.
 
 ## Clicking a planet or a ship zooms the map and filters the list
 
-Click one on the map, or its name in a message. The map zooms to it, and the list, the counts and the search cover only that planet or ship. The path in the map's corner, such as "All planets", "api", "checkout", zooms back out. A ship stays at its repo's planet in every folder of the repo and in the worktrees under its `.claude/worktrees/`. A planet keeps its look while other ships come and go, and a ship's engine burns while it is under way.
+Click one on the map, or its name in a message. The map zooms to it, and the list, the counts and the search cover only that planet or ship. The path in the map's corner, such as "All planets", "api", "checkout", zooms back out. A ship stays at its repo's planet in every folder of the repo and in the worktrees under its `.claude/worktrees/`. A planet with an open step stays on the map when no ship is there. A planet keeps its look while other ships come and go, and a ship's engine burns while it is under way.
 
 ## A message opens as its own block
 
-- **What opens by itself:** the first hail or docking request, when nothing else is open and you aren't typing an order. A report never does, since opening it is what marks it read.
+- **What opens by itself:** the first hail, step or docking request, when nothing else is open and you aren't typing an order. A report never does, since opening it is what marks it read.
 - **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
 - **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next.
 - **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
-- **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. Once the ship has left, its messages stay in Done.
-- **Done** lists the last 200 cleared messages, newest first. A report from a running ship has "Put it back" there.
+- **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. A report you have read is still in its ship's conversation.
 - **"Open the conversation"** puts the ship's conversation in the map's place, with its hails at the end.
 
 ## Where each thing comes from and what clears it
@@ -42,8 +42,34 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 | A picker hail, with each question, its short label and its options | `PreToolUse` on `AskUserQuestion` | You send an answer or dismiss it on the bridge, it's answered or fails in the terminal (`PostToolUse`, `PostToolUseFailure`), the next prompt, or the turn ends |
 | A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it. An agent's prompt stays through its ship's prompts and turns, and clears at the end of a turn by which the agent has stopped |
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
+| A step, with how to do it and what you should see after | A session that runs `agentfleet step`, also while the bridge is off | You press Done or Dismiss, or a session closes it with `agentfleet step close`. Reading it, your prompts, its session's exit and a restart of the bridge leave it |
 | A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link; its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
-| A report | `Stop`: a final message with no question; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
+| A report | `Stop`: a final message with no question, or one that goes back to the ship because it leaves you a step; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
+
+## Steps only you can do wait for you
+
+A session files a step when its work needs something it can't do itself: revoke a key, change a setting in an admin page, sign in somewhere. A question or an approval stays a hail, and a pull request to review stays a docking request.
+
+```
+agentfleet step 'Revoke the test API key' --how 'In the dashboard, open `Developers`' --check 'The key is listed as revoked'
+agentfleet steps
+agentfleet step close 14 'It no longer works, I tried it'
+```
+
+| You or a session | What you see after |
+|---|---|
+| A session files a step | It joins "Your steps" with its ship and planet. The session gets its number and the titles already open at that planet |
+| A session files a title that is already open there | The open step gets the new text and ship, and keeps its place and age |
+| A session ends its turn with a step in its reply, didn't run the command in that turn and has no step open | The ship goes back once to file it, and the list still shows the reply. A ship with nothing to file says so |
+| You open a step | How to do it and what you should see after. Each command in backticks and each address has a Copy button, which copies exactly the text shown. An address that could read as another site, for example through a lookalike letter, shows as the browser opens it |
+| You press Done | The step leaves the list, and its ship gets an order to check it: at once, or "Queued" until its turn ends. The card says beforehand when nobody will check, because the ship left or can't take orders |
+| The ship checks and it isn't right | The ship files the step again with what it found |
+| You press Dismiss | The step leaves the list for good: a session that files its title again at that planet is told when you dismissed it, and nothing appears |
+| While the check is queued, a session closes the step, files it again with other words, or another session files it | The check is dropped. A step filed again is back in the list, for the session that filed it last |
+| You press Undo, or × on the queued check | The step is back in its place, and the ship no longer gets the check unless it has just taken it |
+| A session closes a step with a reason | The step leaves the list. The session is told to say so in its reply, and the fleet log keeps the reason |
+
+Done is an order like any other, so it approves nothing. It leaves the ship's question, reports and last orders as they are. If the ship leaves before it takes the check, "Not taken by checkout" shows under the list: Dismiss leaves the step done. If the bridge stops before that, the step is back in the list at the next start.
 
 ## The conversation shows what was said
 
@@ -64,7 +90,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 
 - **A picker** shows each question with its options and what each means; "(pick any)" marks a multi-select question. Type in the box under a question to give your own answer, or to ask something back: for a single-choice question it replaces the option you picked, for a multi-select one it joins them. Enter sends, and Shift+Enter starts a new line. Send stays greyed out until every question has an answer, and what you typed stays while you look at other messages. The card says "Sent" until the ship takes the answer, then the next hail or docking request opens. The session gets your answer as if you had picked it in the terminal.
 - **A permission prompt** shows the session's description and the tool's full input: a `Bash` command in full with any other settings under it (such as `run_in_background`), any other tool's input as JSON. Characters that are invisible, look like a space or reorder the text around them show as their code, such as `\u{202e}`. Allow runs it once; Deny tells the session "The user denied this on the bridge." Neither changes the session's permission rules.
-- **Dismiss** takes a hail or a pull request off the bridge without answering it. A picker or permission prompt stays open in the terminal, and its waiting hook stops, so after Undo you answer it there; a pull request stays open on GitHub.
+- **Dismiss** takes a hail, a step or a pull request off the bridge without answering it. A picker or permission prompt stays open in the terminal, and its waiting hook stops, so after Undo you answer it there; a pull request stays open on GitHub.
 - **The terminal still works.** The prompt is on screen there the whole time; answering it there clears the hail and stops the waiting hook.
 - **"This was already answered, or the ship stopped waiting for it"** shows when you answer a prompt that was answered in the terminal a moment before, or whose hook stopped. A prompt that a second process also asks about loses its buttons the same way.
 
@@ -93,12 +119,15 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 
 - **An order to a ship can't be taken back once it has it.** Stop it in the terminal.
 - **An order and a prompt you typed ahead in the terminal can land in the same turn,** when both wait for the same turn to end. The ship reads both.
-- **Only sessions in a terminal take orders and get their questions sent back.** In an editor or the desktop app the box says "Reply in the terminal", and a question stays in the text.
+- **Only sessions in a terminal take orders and get a question or a step sent back.** In an editor or the desktop app the box says "Reply in the terminal", and both stay in the text. Those sessions can still file steps.
 - **A text question in another form is a report,** for example one in the middle of the message or one whose last paragraph has no "?" at its end, and it isn't sent back.
-- **Codex sessions don't show.** Ships come from `claude agents`, and only Claude Code runs the hooks.
+- **Codex sessions don't show and can't file steps.** Ships come from `claude agents`, and only Claude Code runs the hooks and gives a command its session's id.
 - **A session started before `setup` registered `fleet-log.py`** shows as a ship that is only under way or standing by; its conversation works.
 - **A prefixed command isn't recognized as creating a PR,** for example `timeout 30 gh pr create`.
 - **A bare `#N` in a report counts as the ship's pull request with that number,** whichever repo was meant, so the report is read when that one merges.
+- **A step is noticed in a reply only when its wording is clear,** such as "Your steps:" over something to revoke, or a command to type after "!". Others stay in the report.
+- **Two repos whose folders have the same name are one planet,** so a step with the same title in both is one step, with the text of the last one filed.
+- **A command run together with others can need your approval,** for example `agentfleet steps; echo "$?"`. By itself it never does.
 - **A pull request leaves the list with its ship.** It comes back if you resume the session.
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.
 - **Denying a background agent's prompt in the terminal leaves its hail** until the agent stops and its ship's next turn ends.
