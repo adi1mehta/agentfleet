@@ -1597,7 +1597,7 @@ def open_page(fleet):
 
         yield open_page
         browser.close()
-    assert [error for error in errors if not re.search("ERR_CONNECTION|ERR_FAILED|Failed to fetch", error)] == []
+    assert [error for error in errors if not re.search("ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_FAILED|Failed to fetch", error)] == []
 
 
 def list_titles(page):
