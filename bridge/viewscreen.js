@@ -82,7 +82,8 @@ function drawScreen(screen, pullRequest) {
   makeElement("h2", { text: pullRequest.title }, bar);
   drawGitHubLink(pullRequest, bar);
   makeButton("×", () => {
-    showPullRequest(pullRequest);
+    view.screen = null;
+    drawBridge();
     findElement("ship-links").querySelector(`[data-field="link ${pullRequest.id}"]`)?.focus();
   }, { "aria-label": "Close", "data-field": "close-screen" }, bar);
   drawPullRequestDetails(pullRequest, makeElement("div", { class: "message" }, screen));

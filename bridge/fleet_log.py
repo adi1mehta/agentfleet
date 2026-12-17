@@ -139,6 +139,10 @@ def extend_last_report(db, session_id, text):
 
 
 def save_page(db, session_id, url, title):
+    """Record a page the ship made or changed; a page that holds others' writing comes back without its title."""
+    if not title:
+        db.execute("UPDATE pages SET updated_at = ? WHERE session_id = ? AND url = ?", (time.time(), session_id, url))
+        return
     db.execute(
         "INSERT INTO pages (session_id, url, title, updated_at) VALUES (?, ?, ?, ?)"
         " ON CONFLICT (session_id, url) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at",

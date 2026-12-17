@@ -4,6 +4,7 @@
 Prints nothing, except to send a ship back when it left a question or a step for you in its reply: only a picker can be
 answered on the bridge, and a step goes when the reply is read.
 """
+import calendar
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
@@ -20,6 +22,7 @@ import waiting  # noqa: E402
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
 COMMAND_ENDS = "();<>|&\n"
+NEW_PR_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
 TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
@@ -81,7 +84,7 @@ def look_up_pull_request(command, cwd):
     words = []
     try:
         for word in lexer:
-            if set(word) <= set(COMMAND_ENDS):
+            if word and set(word) <= set(COMMAND_ENDS):
                 break
             words.append(word)
     except ValueError:
@@ -95,14 +98,16 @@ def look_up_pull_request(command, cwd):
             head = [value if equals else after]
     try:
         found = subprocess.run(
-            ["gh", "pr", "view", *head, *repo, "--json", "url,state"], capture_output=True, text=True, timeout=15,
+            ["gh", "pr", "view", *repo, "--json", "url,state,createdAt", "--", *head], capture_output=True, text=True, timeout=5,
             cwd=cwd if os.path.isdir(cwd or "") else None,
         )
         pull_request = json.loads(found.stdout) if found.returncode == 0 else {}
+        age = time.time() - calendar.timegm(time.strptime(pull_request.get("createdAt", ""), "%Y-%m-%dT%H:%M:%SZ"))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     url = str(pull_request.get("url"))
-    return url if pull_request.get("state") == "OPEN" and PR_URL.fullmatch(url) else None
+    # A line that only mentions `gh pr create`, as in a heredoc, finds an older pull request of the branch.
+    return url if pull_request.get("state") == "OPEN" and age < NEW_PR_SECONDS and PR_URL.fullmatch(url) else None
 
 
 def record_pull_request(db, session, event):
@@ -110,6 +115,9 @@ def record_pull_request(db, session, event):
     if not PR_CREATE.search(command):
         return
     match = PR_URL.search(json.dumps(event.get("tool_response", "")))
+    if not match:
+        # Ask GitHub with no transaction open: every other session's hook waits on the write lock meanwhile.
+        db.commit()
     url = match.group(0) if match else look_up_pull_request(command, event.get("cwd"))
     if not url:
         return
@@ -132,8 +140,8 @@ def record_page(db, session, event):
     response = event.get("tool_response")
     blocks = [block.get("text") for block in response if isinstance(block, dict)] if isinstance(response, list) else [response]
     for page in [response, *map(parse_result, blocks)]:
-        if isinstance(page, dict) and page.keys() >= {"url", "title", "version"}:
-            fleet_log.save_page(db, session, str(page["url"]), str(page["title"])[:200])
+        if isinstance(page, dict) and page.keys() >= {"url", "version"}:
+            fleet_log.save_page(db, session, str(page["url"]), page.get("title") and str(page["title"])[:200])
             return
 
 

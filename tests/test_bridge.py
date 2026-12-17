@@ -34,7 +34,8 @@ cat "$FAKE_AGENTS_FILE"
 sleep "$FAKE_CLAUDE_SECONDS"
 """
 FAKE_GH = """#!/bin/sh
-cat "$FAKE_PR_STATE_FILE.${3##*/}" 2>/dev/null || cat "$FAKE_PR_STATE_FILE"
+for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${arg##*/}"; done
+cat "$FAKE_PR_STATE_FILE"
 """
 
 
@@ -476,19 +477,36 @@ def test_only_a_command_that_creates_a_pull_request_asks_to_dock(fleet):
 
 def test_a_pull_request_asks_to_dock_when_the_command_cut_its_link_from_the_output(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-    Path(f"{fleet.pr_file}.app-settings").write_text('{"url": "https://github.com/acme/web/pull/225", "state": "OPEN"}')
-    Path(f"{fleet.pr_file}.refunds").write_text('{"url": "https://github.com/acme/web/pull/224", "state": "MERGED"}')
-    for branch in ("app-settings", "refunds"):
+    now, yesterday = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age)) for age in (5, 86400))
+    for branch, number, state, created in (("app-settings", 225, "OPEN", now), ("refunds", 224, "MERGED", now), ("search", 223, "OPEN", yesterday)):
+        Path(f"{fleet.pr_file}.{branch}").write_text(json.dumps({"url": f"https://github.com/acme/web/pull/{number}", "state": state, "createdAt": created}))
+    for branch in ("app-settings", "refunds", "search"):
         fleet.send_hook(build_event(
             "PostToolUse", tool_name="Bash",
-            tool_input={"command": f"cd shots && gh pr create --repo acme/web --draft --head feat/{branch}"
-                                   " --title 'Group the setup pages' --body 'Opening as draft; body follows.' 2>&1 | tail -1\n"
+            tool_input={"command": f"cd shots && gh pr create --repo acme/web --draft --body '' --head feat/{branch}"
+                                   " --title 'Group the setup pages; draft' 2>&1 | tail -1\n"
                                    "gh pr list --head feat/import --json url"},
             tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
         ))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
     assert [pull_request["url"] for pull_request in list_pull_requests(state)] == ["https://github.com/acme/web/pull/225"]
+
+
+def test_other_ships_report_while_a_hook_waits_on_github(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
+    (fleet.bin_dir / "gh").write_text("#!/bin/sh\nsleep 8\n")
+    create = fleet.start_hook(HOOK, build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": "gh pr create --draft 2>&1 | tail -1"},
+        tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
+    ))
+    time.sleep(1)
+    started = time.monotonic()
+    fleet.end_turn("Search is fixed.", session="s2", cwd="/work/projects/web")
+    assert time.monotonic() - started < 2
+    create.wait(timeout=15)
+    with fleet.start_bridge() as bridge:
+        assert read_report_texts(bridge) == ["Search is fixed."]
 
 
 def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
@@ -564,10 +582,13 @@ def test_a_ship_keeps_the_pages_it_made_with_the_newest_first(fleet):
     make_page(fleet, "Opened", tool="Artifact", tool_response={"opened": True, "url": listed["url"], "title": listed["title"]})
     make_page(fleet, "Read", tool="Artifact", tool_response={"read": listed, "owned": False})
     make_page(fleet, "Refused", tool_response="Artifact not found")
+    for name in ("Three-screens", "Never-seen"):
+        republished = {"url": f"https://claude.ai/artifact/{name}", "version": "2", "read": "owner", "authorship_notice": "Others wrote parts of it."}
+        make_page(fleet, "Republished", tool_response=[{"type": "text", "text": json.dumps(republished)}])
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
     assert [(page["title"], page["url"].rsplit("/", 1)[1]) for page in find_ship(state, "checkout")["pages"]] == [
-        ("Refund flow map", "map"), ("Import review", "Import-review"), ("Three screens", "Three-screens"),
+        ("Three screens", "Three-screens"), ("Refund flow map", "map"), ("Import review", "Import-review"),
     ]
     assert find_ship(state, "search")["pages"] == []
     assert state["messages"] == []
@@ -1817,6 +1838,38 @@ def test_a_click_meant_for_the_last_card_never_allows_the_next_command(fleet, op
         assert migrate_hook.poll() is None
         card.get_by_role("button", name="Allow").click()
         assert fleet.read_decision(migrate_hook) == {"behavior": "allow"}
+
+
+def test_a_click_where_the_layout_just_moved_never_allows_a_command(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    open_pull_request(fleet, 42)
+    open_pull_request(fleet, 43)
+    fleet.end_turn("Both are up.")
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        hook = fleet.start_answer_hook(request)
+        card, hails, links = page.locator("#card"), page.locator("#waiting"), page.locator("#ship-links")
+        first, second = list_pull_requests(bridge.read_fleet())
+        links.get_by_role("button", name="PR 42").click()
+        card.get_by_role("button", name="Open the conversation").click()
+        page.wait_for_timeout(1000)
+        bridge.resolve(first)
+        page.locator("#viewscreen").wait_for(state="hidden")
+        click_at_once(page, hails.get_by_role("button", name="Allow"))
+
+        page.get_by_role("button", name="Close the conversation").click()
+        bridge.resolve(second)
+        links.get_by_role("button").wait_for(state="detached")
+        page.wait_for_timeout(1000)
+        make_page(fleet, "Deploy plan")
+        links.get_by_role("link", name="Deploy plan").wait_for()
+        click_at_once(page, card.get_by_role("button", name="Allow"))
+        page.wait_for_timeout(1500)
+        assert hook.poll() is None
+        card.get_by_role("button", name="Allow").click()
+        assert fleet.read_decision(hook) == {"behavior": "allow"}
 
 
 def test_an_answer_taken_while_you_zoom_away_opens_nothing_outside_the_zoom(fleet, open_page):

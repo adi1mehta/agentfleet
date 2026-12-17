@@ -330,7 +330,7 @@ function drawReader() {
     drawWaitingHails();
     return;
   }
-  pauseClicks("card", [open?.id, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id)]);
+  pauseClicks("card", [open?.id, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
   const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
   redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
