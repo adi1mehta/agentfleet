@@ -21,6 +21,7 @@ import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
+CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
 COMMAND_ENDS = "();<>|&\n"
 NEW_PR_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
@@ -110,6 +111,11 @@ def look_up_pull_request(command, cwd):
     return url if pull_request.get("state") == "OPEN" and age < NEW_PR_SECONDS and PR_URL.fullmatch(url) else None
 
 
+def find_create_folder(command, cwd):
+    folders = CD.findall(command, 0, PR_CREATE.search(command).start())
+    return os.path.expanduser(folders[-1]) if folders else cwd
+
+
 def record_pull_request(db, session, event):
     command = str(event.get("tool_input", {}).get("command", ""))
     if not PR_CREATE.search(command):
@@ -118,7 +124,7 @@ def record_pull_request(db, session, event):
     if not match:
         # Ask GitHub with no transaction open: every other session's hook waits on the write lock meanwhile.
         db.commit()
-    url = match.group(0) if match else look_up_pull_request(command, event.get("cwd"))
+    url = match.group(0) if match else look_up_pull_request(command, find_create_folder(command, event.get("cwd")))
     if not url:
         return
     if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
