@@ -35,6 +35,7 @@ sleep "$FAKE_CLAUDE_SECONDS"
 """
 FAKE_GH = """#!/bin/sh
 for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${arg##*/}"; done
+[ -e "$FAKE_PR_STATE_FILE.${PWD##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${PWD##*/}"
 cat "$FAKE_PR_STATE_FILE"
 """
 
@@ -491,6 +492,29 @@ def test_a_pull_request_asks_to_dock_when_the_command_cut_its_link_from_the_outp
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
     assert [pull_request["url"] for pull_request in list_pull_requests(state)] == ["https://github.com/acme/web/pull/225"]
+
+
+def test_a_pull_request_opened_from_another_repos_folder_asks_to_dock(fleet):
+    work = fleet.tmp_path / "work"
+    for repo in ("api", "web", "search"):
+        (work / repo).mkdir(parents=True)
+    fleet.set_running_sessions(("s1", "checkout", str(work / "api"), "idle"))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    for repo, number in (("api", 41), ("web", 9), ("search", 3)):
+        Path(f"{fleet.pr_file}.{repo}").write_text(json.dumps({"url": f"https://github.com/acme/{repo}/pull/{number}", "state": "OPEN", "createdAt": now}))
+    for command in (
+        f"cat > body.md <<'EOF'\nIt's cached for a day.\nEOF\ncd {work / 'web'} && gh pr create --draft --title 'Cache prices' --body-file body.md 2>&1 | tail -1",
+        "cd ../search; gh pr create --draft --fill 2>&1 | tail -1",
+    ):
+        fleet.send_hook(build_event(
+            "PostToolUse", cwd=str(work / "api"), tool_name="Bash", tool_input={"command": command},
+            tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
+        ))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert sorted(pull_request["url"] for pull_request in list_pull_requests(state)) == [
+        "https://github.com/acme/search/pull/3", "https://github.com/acme/web/pull/9",
+    ]
 
 
 def test_other_ships_report_while_a_hook_waits_on_github(fleet):
