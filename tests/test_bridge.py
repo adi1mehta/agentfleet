@@ -495,6 +495,7 @@ def test_a_pull_request_asks_to_dock_when_the_command_cut_its_link_from_the_outp
 
 
 def test_a_pull_request_opened_from_another_repos_folder_asks_to_dock(fleet):
+    fleet.env["HOME"] = str(fleet.tmp_path)
     work = fleet.tmp_path / "work"
     for repo in ("api", "web", "search"):
         (work / repo).mkdir(parents=True)
@@ -504,7 +505,7 @@ def test_a_pull_request_opened_from_another_repos_folder_asks_to_dock(fleet):
         Path(f"{fleet.pr_file}.{repo}").write_text(json.dumps({"url": f"https://github.com/acme/{repo}/pull/{number}", "state": "OPEN", "createdAt": now}))
     for command in (
         f"cat > body.md <<'EOF'\nIt's cached for a day.\nEOF\ncd {work / 'web'} && gh pr create --draft --title 'Cache prices' --body-file body.md 2>&1 | tail -1",
-        "cd ../search; gh pr create --draft --fill 2>&1 | tail -1",
+        f"cd {work / 'web'} && git push -q; cd ~/work/search && git commit -qm 'Run cd checks first' && gh pr create --draft --fill 2>&1 | tail -1",
     ):
         fleet.send_hook(build_event(
             "PostToolUse", cwd=str(work / "api"), tool_name="Bash", tool_input={"command": command},

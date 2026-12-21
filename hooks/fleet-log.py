@@ -21,7 +21,7 @@ import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
-CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^;&|()<>\n]+)", re.M)
+CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
 COMMAND_ENDS = "();<>|&\n"
 NEW_PR_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
@@ -112,14 +112,8 @@ def look_up_pull_request(command, cwd):
 
 
 def find_create_folder(command, cwd):
-    for match in reversed(list(CD.finditer(command, 0, PR_CREATE.search(command).start()))):
-        try:
-            words = shlex.split(match.group(1))
-        except ValueError:
-            continue
-        if words:
-            return os.path.join(cwd or "", os.path.expanduser(words[0]))
-    return cwd
+    folders = CD.findall(command, 0, PR_CREATE.search(command).start())
+    return os.path.expanduser(folders[-1]) if folders else cwd
 
 
 def record_pull_request(db, session, event):
