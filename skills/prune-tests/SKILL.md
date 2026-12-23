@@ -113,21 +113,24 @@ For each candidate test:
 3. **Read the verdict** in `<queue>/results/g<N>.jsonl`:
    - `misses_break`: the test passed on broken code. Check that the edit really
      breaks the claim, then delete.
-   - `caught_elsewhere`: a test in `caught_by` failed too. Delete, if its message
-     shows it failed for the same reason.
+   - `caught_elsewhere`: a test in `caught_by` failed too. Check that its message
+     shows it failed for the same reason, then compare the two tests (step 4)
+     before deleting.
    - `only_here`: nothing else noticed. Keep, write one sentence on the user-visible
      bug it catches, and report it as an E2E gap. If `warning` says the map can't
      name every test, retry with likely E2E tests in `also_run`.
    - `unclear`: `problem` says why. Fix the edit and retry. If it stays unclear (the
      edit changes nothing, or the test can't run here), the verdict is unsure, and
      unsure tests stay.
-4. **A repeat of a kept test needs its own break.** List what the test covers that
-   the kept one doesn't: another input, class, suffix, person, org or field. Break
-   exactly that, with the kept test in `also_run`, once per difference. Delete only
-   if the kept test fails every time. A break in code both share proves nothing.
-   - The kept test tries a token on one relay class, and this one on another: remove
+4. **Before deleting on `caught_elsewhere`, compare the test with the one that caught
+   the break,** whether that is an E2E test or a kept unit test. List what this test
+   covers that the other doesn't: another input, class, suffix, person, org or field.
+   If there is nothing, delete. If there is something, break exactly that, once per
+   difference, with the other test in `also_run`. Delete only if every such break is
+   caught too. A break in code both share proves nothing.
+   - The other test tries a token on one relay class, and this one on another: remove
      the check from this one's class only.
-   - The kept test covers "no org", and this one "a different org": make the code
+   - The other test covers "no org", and this one "a different org": make the code
      accept any org.
 5. A test of a security check (escaping, secret masking, auth, path handling) is
    deleted only on `caught_elsewhere`. Not reaching E2E is a reason to keep it.
@@ -165,8 +168,8 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
 7. Spot-check: re-apply three breaks behind "E2E catches it" deletes against the
    remaining suite. Each must fail a test. If one doesn't, restore what was deleted
    for it.
-8. Commit and `/review`. The reviewer reads every deleted repeat next to its kept
-   test and breaks what only the deleted one covered. Restore what it finds, then
+8. Commit and `/review`. The reviewer reads every deleted test next to the one
+   that caught its break, and breaks what only the deleted one covered. Restore what it finds, then
    raise the PR against `develop`. The body gives counts before and after,
    deletions by reason, overrides, the unsure tests left in, and the E2E gaps by
    area, so they can become flow tests. Publish the merged per-test tables as an
