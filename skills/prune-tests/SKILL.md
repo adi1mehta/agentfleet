@@ -47,7 +47,7 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 | `repo`, `commit` | the repo's path, and the commit to test |
 | `command` | the test command from inside a worktree, such as `[".venv/bin/python", "-m", "pytest"]`. Never `uv run --with`: it needs the network on every run |
 | `setup` | shell command run once per worktree, such as `uv sync --frozen` |
-| `env` | variables for each run. `{worker}` becomes the worker's number, for tests that each need their own database |
+| `env` | variables for each run. `{worker}` becomes the worker's number, for tests that each need their own database. `SENTRY_DSN` is already blank; blank any other error reporter here, or the broken code reports to the real one |
 | `coverage`, `flow_tests` | the map's path, and the list of E2E test ids |
 | `ignore_tests` | tests that already fail without any break |
 | `workers` | worktrees to use, 5 by default |
@@ -104,7 +104,7 @@ For each candidate test:
    `{"id": "a1", "path": "app/x.py", "old": "if seats < 1:", "new": "if False:",
    "tests": ["tests/test_x.py::test_name"], "also_run": []}`
 
-   - `old` must occur exactly once in the file. Use a new `id` for every retry.
+   - `path` is relative to the repo, and `old` must occur exactly once in that file. Use a new `id` for every retry.
    - `tests`: every candidate that claims this behavior. One break can serve several.
    - `also_run`: tests the map can't pick. These are the subprocess E2E tests that
      reach this code, and the kept test when you suspect a repeat.
@@ -121,7 +121,7 @@ For each candidate test:
      name every test, retry with likely E2E tests in `also_run`.
    - `unclear`: `problem` says why. Fix the edit and retry. If it stays unclear (the
      edit changes nothing, or the test can't run here), the verdict is unsure, and
-     unsure tests stay.
+     unsure tests stay. If the run hit the time limit, retry with one test per break.
 4. **Before deleting on `caught_elsewhere`, compare the test with the one that caught
    the break,** whether that is an E2E test or a kept unit test. List what this test
    covers that the other doesn't: another input, class, suffix, person, org or field.

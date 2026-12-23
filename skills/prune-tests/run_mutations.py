@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ElementTree
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import coverage
@@ -33,6 +33,9 @@ DEFAULTS = {
 }
 
 
+STOPPING = threading.Event()
+
+
 class InvalidBreak(Exception):
     pass
 
@@ -41,18 +44,38 @@ def load_settings(queue):
     return {**DEFAULTS, **json.loads((queue / "queue.json").read_text())}
 
 
-def read_lines(path):
-    if not path.exists():
-        return []
-    # A line without its newline is still being written.
-    return [json.loads(line) for line in path.read_text().split("\n")[:-1] if line.strip()]
+def read_results(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def read_breaks(path):
+    """Subagents write these by hand, so a bad line becomes a break that reports its problem."""
+    *lines, last = path.read_text().split("\n")
+    entries = []
+    for number, line in enumerate([*lines, last], 1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+            if not isinstance(entry, dict):
+                raise ValueError("not an object")
+        except ValueError as error:
+            if number > len(lines):
+                # No newline yet: still being written.
+                continue
+            entry = {"problem": f"line {number} is not valid JSON: {error}"}
+        missing = [key for key in ("path", "old", "new", "tests") if key not in entry]
+        if missing and "problem" not in entry:
+            entry["problem"] = f"line {number} has no {', '.join(missing)}"
+        entries.append({"id": f"line {number}", "tests": [], **entry})
+    return entries
 
 
 def list_pending(queue):
     pending = []
     for path in sorted((queue / "breaks").glob("*.jsonl")):
-        done = {result["id"] for result in read_lines(queue / "results" / path.name)}
-        for entry in read_lines(path):
+        done = {result["id"] for result in read_results(queue / "results" / path.name)}
+        for entry in read_breaks(path):
             if entry["id"] not in done:
                 done.add(entry["id"])
                 pending.append((path.stem, entry))
@@ -109,8 +132,11 @@ def find_changed_lines(source, broken):
     changed = set()
     matcher = difflib.SequenceMatcher(None, source.splitlines(), broken.splitlines(), autojunk=False)
     for tag, start, end, _, _ in matcher.get_opcodes():
-        if tag != "equal":
-            changed |= set(range(start + 1, max(end, start + 1) + 1))
+        if tag == "insert":
+            # The line before belongs to the code being added to; the one after may not.
+            changed |= {start, start + 1}
+        elif tag != "equal":
+            changed |= set(range(start + 1, end + 1))
     statements = [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.stmt)]
     lines = set(changed)
     for line in changed:
@@ -221,12 +247,16 @@ def judge_break(entry, tests, flow_tests, cases, settings):
 
 
 def run_break(entry, settings, flow_map, tree, worker, report):
+    if "problem" in entry:
+        return {**entry, "tests": dict.fromkeys(entry["tests"], "unclear"), "caught_by": {}}
     started = time.monotonic()
     tests = entry["tests"]
     result = {"id": entry["id"], "path": entry["path"], "old": entry["old"], "new": entry["new"]}
-    path = tree / entry["path"]
+    path = (tree / entry["path"]).resolve()
     source = None
     try:
+        if not path.is_relative_to(tree):
+            raise InvalidBreak("the path is outside the worktree")
         if not path.is_file():
             raise InvalidBreak("the file doesn't exist")
         source = path.read_text()
@@ -292,6 +322,8 @@ def work_queue(queue):
             except Exception as error:
                 result = {"id": entry.get("id"), "tests": dict.fromkeys(entry.get("tests", []), "unclear"),
                           "caught_by": {}, "problem": f"{type(error).__name__}: {error}"}
+            if STOPPING.is_set():
+                return
             with lock:
                 with open(queue / "results" / f"{group}.jsonl", "a") as out:
                     out.write(json.dumps(result) + "\n")
@@ -305,7 +337,7 @@ def is_running(queue):
     """The worker holds this lock for its whole life, so a reused process id can't fool it."""
     with open(queue / "queue.lock", "a") as file:
         try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             return True
     return False
@@ -333,6 +365,16 @@ def stop_queue(queue):
 
 
 def wait_for_group(queue, group):
+    path = queue / "breaks" / f"{group}.jsonl"
+    if not path.exists():
+        sys.exit(f"no breaks file for {group}")
+    text = path.read_text()
+    if text and not text.endswith("\n"):
+        with open(path, "a") as file:
+            file.write("\n")
+    ids = [entry["id"] for entry in read_breaks(path)]
+    if repeated := sorted({name for name in ids if ids.count(name) > 1}):
+        sys.exit(f"used twice: {', '.join(repeated)}. Only the first ran; give each retry a new id")
     stopped_checks = 0
     while left := [entry["id"] for name, entry in list_pending(queue) if name == group]:
         stopped_checks = 0 if is_running(queue) else stopped_checks + 1
@@ -346,7 +388,7 @@ def describe_queue(queue):
     lines = ["running" if is_running(queue) else "not running"]
     pending = [group for group, _ in list_pending(queue)]
     for path in sorted((queue / "breaks").glob("*.jsonl")):
-        done = len(read_lines(queue / "results" / path.name))
+        done = len(read_results(queue / "results" / path.name))
         lines.append(f"{path.stem}: {done} done, {pending.count(path.stem)} left")
     return "\n".join(lines)
 
@@ -371,18 +413,14 @@ def run_worker(queue):
     else:
         sys.exit("another worker holds this queue")
     (queue / "queue.pid").write_text(str(os.getpid()))
-    children_stopped = threading.Event()
 
     def stop(*_):
-        if not children_stopped.is_set():
-            children_stopped.set()
-            listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
-            for pid, parent in (map(int, line.split()) for line in listing.splitlines()):
-                if parent == os.getpid():
-                    try:
-                        os.killpg(pid, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        continue
+        STOPPING.set()
+        listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
+        for pid, parent in (map(int, line.split()) for line in listing.splitlines()):
+            if parent == os.getpid():
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pid, signal.SIGKILL)
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)

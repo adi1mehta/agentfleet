@@ -23,6 +23,10 @@ def get_price(seats, plan):
     return price
 
 
+def record_sale(sales, seats):
+    sales.append(seats)
+
+
 def get_label(plan):
     return plan.title()
 """
@@ -50,6 +54,12 @@ def test_label_is_capitalized():
     assert price.get_label("pro") == "Pro"
 
 
+def test_sale_is_recorded():
+    sales = []
+    price.record_sale(sales, 3)
+    assert sales == [3]
+
+
 def test_label_is_text():
     assert isinstance(price.get_label("pro"), str)
 """
@@ -58,7 +68,14 @@ FLOW = """from app import price
 
 def test_customer_sees_the_yearly_price():
     assert price.get_price(2, "yearly") == 200
+
+
+def test_customer_sees_the_sale():
+    sales = []
+    price.record_sale(sales, 2)
+    assert sales == [2]
 """
+SALE_FLOW_ID = "tests/test_flow.py::test_customer_sees_the_sale"
 FLOW_ID = "tests/test_flow.py::test_customer_sees_the_yearly_price"
 UNIT_FILE = "tests/test_unit.py"
 
@@ -101,7 +118,7 @@ def make_queue(tmp_path):
         (queue / "breaks").mkdir(parents=True)
         (queue / "queue.json").write_text(json.dumps({
             "repo": str(repo), "commit": "HEAD", "workers": 2, "command": [sys.executable, "-m", "pytest"],
-            "coverage": str(tmp_path / "flow.coverage"), "flow_tests": [FLOW_ID], **settings,
+            "coverage": str(tmp_path / "flow.coverage"), "flow_tests": [FLOW_ID, SALE_FLOW_ID], **settings,
         }))
         queues.append(queue)
         return queue
@@ -205,6 +222,75 @@ def test_a_restarted_queue_continues_on_clean_code(make_queue):
     assert results["second"]["tests"] == {test: "caught_elsewhere"}
     assert len((queue / "results" / "g1.jsonl").read_text().splitlines()) == 2
     assert tree.read_text() == APP
+
+
+def test_a_break_cannot_edit_outside_its_worktree(make_queue, tmp_path):
+    test = f"{UNIT_FILE}::test_yearly_costs_ten_months"
+    real = tmp_path / "repo" / "app" / "price.py"
+    edit = {"old": "price = price * 10", "new": "price = 1", "tests": [test]}
+
+    results = run_breaks(make_queue(), [
+        {**edit, "id": "absolute", "path": str(real)},
+        {**edit, "id": "parent", "path": "../../../repo/app/price.py"},
+    ])
+
+    assert [result["problem"] for result in results.values()] == ["the path is outside the worktree"] * 2
+
+
+def test_a_malformed_line_gets_a_result_and_stops_nothing(make_queue):
+    queue = make_queue()
+    test = f"{UNIT_FILE}::test_yearly_costs_ten_months"
+    (queue / "breaks" / "g1.jsonl").write_text('{"id": "bad", \n{"id": "bare"}\n')
+
+    results = run_breaks(queue, [{"id": "good", "old": "price = price * 10", "new": "price = 1", "tests": [test]}])
+
+    assert results["good"]["tests"] == {test: "caught_elsewhere"}
+    assert "not valid JSON" in results["line 1"]["problem"]
+    assert "old" in results["bare"]["problem"]
+
+
+def test_wait_refuses_to_report_breaks_that_never_ran(make_queue):
+    queue = make_queue()
+    entry = {"id": "a", "old": "price = price * 10", "new": "price = 1",
+             "tests": [f"{UNIT_FILE}::test_yearly_costs_ten_months"]}
+    run_breaks(queue, [entry])
+    with open(queue / "breaks" / "g1.jsonl", "a") as out:
+        out.write(json.dumps({**entry, "id": "no newline", "path": "app/price.py"}))
+    assert run_script(queue, "wait", "g1").returncode == 0
+    assert "no newline" in read_results(queue)
+
+    write_breaks(queue, [{**entry, "new": "price = 2"}])
+
+    assert "used twice: a" in run_script(queue, "wait", "g1").stderr
+    assert "no breaks file for g9" in run_script(queue, "wait", "g9").stderr
+
+
+def test_a_break_cut_off_by_stop_runs_again(make_queue, tmp_path):
+    queue = make_queue(workers=1)
+    test = f"{UNIT_FILE}::test_yearly_costs_ten_months"
+    marker = tmp_path / "running"
+    slow = f"price = price * 10; open({str(marker)!r}, 'w'); time.sleep(2)"
+    write_breaks(queue, [{"id": "slow", "old": "price = price * 10", "new": slow, "tests": [test]}])
+    run_script(queue, "start")
+    while not marker.exists():
+        time.sleep(0.05)
+    run_script(queue, "stop")
+    assert not (queue / "results" / "g1.jsonl").exists()
+
+    run_script(queue, "start")
+    run_script(queue, "wait", "g1")
+
+    assert read_results(queue)["slow"]["tests"] == {test: "misses_break"}
+
+
+def test_a_line_added_at_the_end_of_a_function_finds_its_flow_tests(make_queue):
+    test = f"{UNIT_FILE}::test_sale_is_recorded"
+    append = "    sales.append(seats)\n"
+    results = run_breaks(make_queue(), [
+        {"id": "added", "old": append, "new": f"{append}    sales.clear()\n", "tests": [test]},
+    ])
+
+    assert results["added"]["tests"] == {test: "caught_elsewhere"}
 
 
 def test_a_failed_setup_runs_again_on_restart(make_queue, tmp_path):
