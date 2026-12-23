@@ -9,7 +9,8 @@ import pytest
 
 pytest.importorskip("pytest_cov")
 
-SCRIPT = Path(__file__).resolve().parent.parent / "skills" / "prune-tests" / "run_mutations.py"
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "skills" / "prune-tests" / "run_mutations.py"
 
 APP = """import time
 
@@ -686,3 +687,16 @@ def test_a_test_judged_again_loses_its_old_verdict(pruned, make_queue):
     save_verdicts(pruned, LABEL)
 
     assert plan_prune(make_queue("third"), REFUSED, LABEL) == [LABEL]
+
+
+def test_setup_keeps_saved_verdicts_out_of_the_captains_log_repo(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "AGENTFLEET_HOME": str(tmp_path / "agentfleet")}
+    subprocess.run([ROOT / "setup", "--host", "claude"], env=env, check=True, capture_output=True)
+    (tmp_path / "agentfleet" / "prune-tests").mkdir()
+    (tmp_path / "agentfleet" / "prune-tests" / "verdicts.json").write_text("{}")
+
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "-uall"], cwd=tmp_path / "agentfleet", capture_output=True, text=True
+    ).stdout
+    assert "captains-log.md" in status
+    assert "prune-tests/" not in [line[3:15] for line in status.splitlines()]
