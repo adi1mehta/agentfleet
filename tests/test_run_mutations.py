@@ -9,7 +9,8 @@ import pytest
 
 pytest.importorskip("pytest_cov")
 
-SCRIPT = Path(__file__).resolve().parent.parent / "skills" / "prune-tests" / "run_mutations.py"
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "skills" / "prune-tests" / "run_mutations.py"
 
 APP = """import time
 
@@ -78,6 +79,10 @@ def test_customer_sees_the_sale():
 SALE_FLOW_ID = "tests/test_flow.py::test_customer_sees_the_sale"
 FLOW_ID = "tests/test_flow.py::test_customer_sees_the_yearly_price"
 UNIT_FILE = "tests/test_unit.py"
+REFUSED = f"{UNIT_FILE}::test_zero_seats_are_refused"
+YEARLY = f"{UNIT_FILE}::test_yearly_costs_ten_months"
+LABEL = f"{UNIT_FILE}::test_label_is_capitalized"
+TEXT = f"{UNIT_FILE}::test_label_is_text"
 
 
 def run_git(repo, *args):
@@ -88,10 +93,50 @@ def run_git(repo, *args):
 
 
 def run_script(queue, command, *args, timeout=60):
-    env = {**os.environ, "HOME": str(queue.parent)}
+    env = {**os.environ, "HOME": str(queue.parent), "AGENTFLEET_HOME": str(queue.parent / "agentfleet")}
     return subprocess.run(
         [sys.executable, SCRIPT, command, queue, *args], env=env, capture_output=True, text=True, timeout=timeout
     )
+
+
+def build_flow_map(repo):
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_flow.py", "--cov=app",
+         "--cov-context=test", "--cov-report="],
+        cwd=repo, check=True, capture_output=True,
+        env={**os.environ, "COVERAGE_FILE": str(repo.parent / "flow.coverage")},
+    )
+
+
+def change_repo(repo, path, old, new):
+    text = (repo / path).read_text()
+    assert old in text
+    (repo / path).write_text(text.replace(old, new, 1))
+    run_git(repo, "commit", "-qam", "change")
+    (repo.parent / "flow.coverage").unlink()
+    build_flow_map(repo)
+
+
+def plan_prune(queue, *tests):
+    listing = queue / "candidates.txt"
+    listing.write_text("".join(f"{test}\n" for test in tests))
+    planned = run_script(queue, "plan", str(listing))
+    assert planned.returncode == 0, planned.stderr
+    return (queue / "judge.txt").read_text().split()
+
+
+def run_saved_breaks(queue):
+    run_script(queue, "start")
+    waited = run_script(queue, "wait", "saved")
+    assert waited.returncode == 0, waited.stderr
+
+
+def save_verdicts(queue, *deletes):
+    listing = queue / "deletes.txt"
+    listing.write_text("".join(f"{test}\n" for test in deletes))
+    saved = run_script(queue, "save", str(listing))
+    assert saved.returncode == 0, saved.stderr
+    return saved.stdout
 
 
 @pytest.fixture
@@ -106,11 +151,7 @@ def make_queue(tmp_path):
     run_git(repo, "init", "-q")
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-qm", "start")
-    subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_flow.py", "--cov=app",
-         "--cov-context=test", "--cov-report="],
-        cwd=repo, check=True, capture_output=True, env={**os.environ, "COVERAGE_FILE": str(tmp_path / "flow.coverage")},
-    )
+    build_flow_map(repo)
     queues = []
 
     def make(name="queue", **settings):
@@ -436,20 +477,6 @@ def test_a_detached_process_is_stopped_at_the_time_limit(make_queue, tmp_path):
     assert listing.stdout.strip() in ("", "Z")
 
 
-def test_a_new_commit_is_what_gets_tested(make_queue, tmp_path):
-    queue = make_queue(workers=1)
-    test = f"{UNIT_FILE}::test_label_is_capitalized"
-    run_breaks(queue, [{"id": "a", "old": "plan.title()", "new": "plan", "tests": [test]}])
-    run_script(queue, "stop")
-    path = tmp_path / "repo" / "app" / "price.py"
-    path.write_text(APP.replace("plan.title()", "plan.capitalize()"))
-    run_git(tmp_path / "repo", "commit", "-qam", "next")
-
-    results = run_breaks(queue, [{"id": "b", "old": "plan.capitalize()", "new": "plan", "tests": [test]}])
-
-    assert results["b"]["tests"] == {test: "only_here"}
-
-
 def test_a_process_a_test_leaves_behind_is_stopped(make_queue, tmp_path):
     repo, pid_file = tmp_path / "repo", tmp_path / "pid"
     (repo / "tests" / "test_server.py").write_text(
@@ -543,3 +570,199 @@ def test_vitest_tests_are_judged_by_file_and_title(make_queue, tmp_path):
 
     assert results["count"]["tests"] == {test: "caught_elsewhere"}
     assert list(results["count"]["caught_by"]) == ["page.test.ts::page > shows the count"]
+
+
+@pytest.fixture
+def pruned(make_queue):
+    """A finished prune that kept two tests and deleted one."""
+    queue = make_queue()
+    run_breaks(queue, [
+        {"id": "a", "old": "if seats < 1:", "new": "if False:", "tests": [REFUSED]},
+        {"id": "b", "old": "plan.title()", "new": "plan", "tests": [LABEL]},
+        {"id": "c", "old": "price = price * 10", "new": "price = 1", "tests": [YEARLY]},
+    ])
+    save_verdicts(queue, YEARLY)
+    run_script(queue, "stop")
+    return make_queue("next")
+
+
+def test_the_next_prune_skips_kept_tests_whose_code_is_unchanged(pruned, tmp_path):
+    change_repo(tmp_path / "repo", "app/price.py", "import time", "import time\n\nLIMIT = 3")
+
+    assert plan_prune(pruned, REFUSED, LABEL, YEARLY, TEXT) == [YEARLY, TEXT]
+    assert not (pruned / "breaks" / "saved.jsonl").exists()
+
+
+def test_an_edited_test_or_function_reruns_a_break_that_still_applies(pruned, tmp_path):
+    repo = tmp_path / "repo"
+    change_repo(repo, "app/price.py", "    if seats < 1:", "    seats = int(seats)\n    if seats < 1:")
+    change_repo(repo, UNIT_FILE, "def test_label_is_capitalized():\n", "def test_label_is_capitalized():\n    assert 1\n")
+
+    assert plan_prune(pruned, REFUSED, LABEL) == []
+    run_saved_breaks(pruned)
+    assert plan_prune(pruned, REFUSED, LABEL) == []
+    assert json.loads((pruned / "plan.json").read_text()) == {REFUSED: "kept", LABEL: "kept"}
+
+
+def test_a_test_is_judged_again_when_its_break_no_longer_applies(pruned, tmp_path):
+    change_repo(tmp_path / "repo", "app/price.py", "return plan.title()", "return plan.strip().title()")
+
+    assert plan_prune(pruned, REFUSED, LABEL) == [LABEL]
+
+
+def test_moved_code_and_tests_keep_their_verdicts(pruned, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "app" / "plans").mkdir()
+    run_git(repo, "mv", "app/price.py", "app/plans/cost.py")
+    run_git(repo, "mv", UNIT_FILE, "tests/test_cost.py")
+    for path in ("tests/test_cost.py", "tests/test_flow.py"):
+        text = (repo / path).read_text()
+        (repo / path).write_text(text.replace("from app import price", "from app.plans import cost as price"))
+    change_repo(repo, "app/plans/cost.py", "import time", "import time\n\nLIMIT = 3")
+    moved = [test.replace(UNIT_FILE, "tests/test_cost.py") for test in (REFUSED, LABEL)]
+
+    assert plan_prune(pruned, *moved) == []
+    assert not (pruned / "breaks" / "saved.jsonl").exists()
+
+
+def test_a_new_flow_test_reruns_the_saved_break(pruned, tmp_path):
+    new_flow = "tests/test_flow.py::test_customer_sees_the_label"
+    change_repo(
+        tmp_path / "repo", "tests/test_flow.py", "def test_customer_sees_the_sale",
+        "def test_customer_sees_the_label():\n    assert price.get_label('pro') == 'Pro'\n\n\n"
+        "def test_customer_sees_the_sale",
+    )
+    settings = json.loads((pruned / "queue.json").read_text())
+    settings["flow_tests"].append(new_flow)
+    (pruned / "queue.json").write_text(json.dumps(settings))
+
+    assert plan_prune(pruned, REFUSED, LABEL) == []
+    assert [entry["tests"] for entry in map(json.loads, open(pruned / "breaks" / "saved.jsonl"))] == [[LABEL]]
+    run_saved_breaks(pruned)
+
+    assert plan_prune(pruned, REFUSED, LABEL) == [LABEL]
+
+
+def test_a_rerun_that_still_needs_the_test_keeps_it(pruned, make_queue, tmp_path):
+    change_repo(
+        tmp_path / "repo", "tests/test_flow.py", 'assert price.get_price(2, "yearly") == 200',
+        'assert price.get_price(2, "yearly") == 200, "two seats"',
+    )
+
+    assert plan_prune(pruned, REFUSED) == []
+    run_saved_breaks(pruned)
+    assert plan_prune(pruned, REFUSED) == []
+
+    save_verdicts(pruned)
+    third = make_queue("third")
+    assert plan_prune(third, REFUSED, LABEL) == []
+    assert not (third / "breaks" / "saved.jsonl").exists()
+
+
+def test_check_refuses_to_delete_a_test_on_a_saved_verdict(pruned, tmp_path):
+    change_repo(tmp_path / "repo", UNIT_FILE, "def test_label_is_capitalized():\n", "def test_label_is_capitalized():\n    assert 1\n")
+    plan_prune(pruned, REFUSED, LABEL)
+    plan_prune(pruned, TEXT)
+    deletes = pruned / "deletes.txt"
+    for listed, named in ((REFUSED, REFUSED), (LABEL, LABEL), (UNIT_FILE, REFUSED)):
+        deletes.write_text(f"{listed}\n")
+        refused = run_script(pruned, "check", str(deletes))
+        assert refused.returncode == 1
+        assert f"{named}: not judged in this prune" in refused.stderr
+
+
+def test_a_test_judged_again_loses_its_old_verdict(pruned, make_queue):
+    run_breaks(pruned, [{"id": "a", "old": "plan.title()", "new": "plan", "tests": [LABEL]}])
+    save_verdicts(pruned, LABEL)
+
+    assert plan_prune(make_queue("third"), REFUSED, LABEL) == [LABEL]
+
+
+def test_a_copy_of_the_code_or_test_does_not_carry_the_verdict(pruned, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "app" / "copy.py").write_text((repo / "app" / "price.py").read_text())
+    (repo / "tests" / "test_copy.py").write_text((repo / UNIT_FILE).read_text())
+    run_git(repo, "add", ".")
+    change_repo(repo, "app/price.py", "return plan.title()", "return plan.strip().title()")
+
+    assert plan_prune(pruned, LABEL, "tests/test_copy.py::test_zero_seats_are_refused") == [
+        LABEL, "tests/test_copy.py::test_zero_seats_are_refused",
+    ]
+
+
+def test_a_queue_stays_on_the_commit_it_first_ran_on(pruned, make_queue, tmp_path):
+    repo = tmp_path / "repo"
+    change_repo(repo, UNIT_FILE, "def test_label_is_capitalized():\n", "def test_label_is_capitalized():\n    assert 1\n")
+    plan_prune(pruned, LABEL)
+    run_saved_breaks(pruned)
+    change_repo(repo, UNIT_FILE, "    assert 1\n", "    return\n")
+
+    assert plan_prune(pruned, LABEL) == []
+    assert "2 verdicts saved" in save_verdicts(pruned)
+    later = make_queue("later")
+    plan_prune(later, LABEL)
+    run_saved_breaks(later)
+    assert plan_prune(later, LABEL) == [LABEL]
+
+
+def test_a_queue_refuses_a_different_commit(pruned, tmp_path):
+    plan_prune(pruned, LABEL)
+    settings = json.loads((pruned / "queue.json").read_text())
+    (pruned / "queue.json").write_text(json.dumps({**settings, "commit": "HEAD~0"}))
+
+    refused = run_script(pruned, "start")
+    assert refused.returncode == 1
+    assert "use a new queue folder" in refused.stderr
+
+
+def test_folders_and_worktrees_find_their_own_verdicts(pruned, make_queue, tmp_path):
+    repo = tmp_path / "repo"
+    run_git(repo, "worktree", "add", "-q", "--detach", str(tmp_path / "other"))
+
+    assert plan_prune(make_queue("worktree", repo=str(tmp_path / "other")), REFUSED) == []
+    assert plan_prune(make_queue("folder", folder="ui"), REFUSED) == [REFUSED]
+
+
+def test_a_file_that_does_not_parse_only_affects_its_own_tests(pruned, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "tests" / "test_broken.py").write_text("def test_x(:\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "broken")
+
+    assert plan_prune(pruned, REFUSED, "tests/test_broken.py::test_x") == ["tests/test_broken.py::test_x"]
+
+
+def test_windows_line_endings_can_be_saved(make_queue, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "app" / "price.py").write_bytes(APP.replace("\n", "\r\n").encode())
+    run_git(repo, "commit", "-qam", "crlf")
+    queue = make_queue()
+    run_breaks(queue, [{"id": "a", "old": "def get_label(plan):\n    return plan.title()",
+                        "new": "def get_label(plan):\n    return plan", "tests": [LABEL]}])
+    save_verdicts(queue)
+
+    assert plan_prune(make_queue("next"), LABEL) == []
+
+
+def test_a_missing_coverage_map_is_refused(make_queue, tmp_path):
+    queue = make_queue(coverage=str(tmp_path / "moved.coverage"))
+    listing = tmp_path / "list.txt"
+    listing.write_text(f"{REFUSED}\n")
+
+    for command in (["start"], ["plan", str(listing)], ["save", str(listing)]):
+        refused = run_script(queue, *command)
+        assert refused.returncode == 1
+        assert "moved.coverage doesn't exist" in refused.stderr
+
+
+def test_setup_keeps_saved_verdicts_out_of_the_captains_log_repo(tmp_path):
+    env = {**os.environ, "HOME": str(tmp_path), "AGENTFLEET_HOME": str(tmp_path / "agentfleet")}
+    subprocess.run([ROOT / "setup", "--host", "claude"], env=env, check=True, capture_output=True)
+    (tmp_path / "agentfleet" / "prune-tests").mkdir()
+    (tmp_path / "agentfleet" / "prune-tests" / "verdicts.json").write_text("{}")
+
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "-uall"], cwd=tmp_path / "agentfleet", capture_output=True, text=True
+    ).stdout
+    assert "captains-log.md" in status
+    assert "prune-tests/" not in [line[3:15] for line in status.splitlines()]

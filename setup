@@ -30,7 +30,7 @@ link_path() {
 prepare_fleet_home() {
   mkdir -p "$FLEET_HOME/academy"
   [ -d "$FLEET_HOME/.git" ] || git -C "$FLEET_HOME" init -q -b main
-  for ignored in 'fleet.db*' fleet-log-errors.log; do
+  for ignored in 'fleet.db*' fleet-log-errors.log prune-tests/; do
     grep -qxF "$ignored" "$FLEET_HOME/.gitignore" 2>/dev/null || echo "$ignored" >> "$FLEET_HOME/.gitignore"
   done
   [ -f "$FLEET_HOME/captains-log.md" ] || printf "# Captain's log\n\nYour own repos, people and real examples for the prime directives. Never committed to agentfleet.\n" > "$FLEET_HOME/captains-log.md"

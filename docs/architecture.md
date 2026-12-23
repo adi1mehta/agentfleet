@@ -15,6 +15,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Asking to dock | A pull request a ship opened, from its next report until it merges or closes |
 | Order | What the user types to a ship on the bridge; the ship takes it as work, never as approval |
 | Report | A turn's final message that isn't a question; a ship can have several unread |
+| Saved prune verdicts | `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`: why the last prune kept each test, so the next one can skip it |
 | Fleet log | `~/.agentfleet/fleet.db`, the SQLite file the hooks write and the bridge reads |
 | Pairing link | The one-time link `serve.py` prints when it starts; the browser that opens it can read conversations, answer, dismiss and send orders |
 
@@ -31,7 +32,7 @@ Each hook is registered as `python3 <hook> || true`. A missing script makes Pyth
 
 ## Names stay in the captain's log, never in the repo
 
-The repo is public, so the prime directives, skills and docs use neutral examples. The last line of `prime-directives/AGENTS.md` loads `@~/.agentfleet/captains-log.md` into Claude Code; `setup --host codex` appends the log to Codex's copy. `~/.agentfleet/` is its own git repository, which ignores `fleet.db*` and `fleet-log-errors.log`.
+The repo is public, so the prime directives, skills and docs use neutral examples. The last line of `prime-directives/AGENTS.md` loads `@~/.agentfleet/captains-log.md` into Claude Code; `setup --host codex` appends the log to Codex's copy. `~/.agentfleet/` is its own git repository, which ignores `fleet.db*`, `fleet-log-errors.log` and `prune-tests/`.
 
 ## Hooks record and remind; one feeds the bridge and two wait for you
 
@@ -99,4 +100,4 @@ AGENTFLEET_HOME=<scratch dir> python3 bridge/serve.py --port 1702
 uvx --with playwright --with pytest-cov --with pyflakes pytest tests -q
 ```
 
-Use a scratch home for `setup`, never your own. The tests in `tests/test_bridge.py` pipe hook events into `hooks/fleet-log.py`, run the two waiting hooks the way Claude Code does, call the bridge's HTTP API the way the page does, and click through the page in Chrome when `playwright` is installed. The waiting hooks find the bridge on port 1701, or on `AGENTFLEET_BRIDGE_PORT` when that's set, which the tests use to reach a bridge on a free port. The tests in `tests/test_run_mutations.py` run the prune-tests queue on a small repo they create.
+Use a scratch home for `setup`, never your own. The tests in `tests/test_bridge.py` pipe hook events into `hooks/fleet-log.py`, run the two waiting hooks the way Claude Code does, call the bridge's HTTP API the way the page does, and click through the page in Chrome when `playwright` is installed. The waiting hooks find the bridge on port 1701, or on `AGENTFLEET_BRIDGE_PORT` when that's set, which the tests use to reach a bridge on a free port. The tests in `tests/test_run_mutations.py` run the prune-tests queue on a small repo they create, with its saved verdicts in a scratch home.

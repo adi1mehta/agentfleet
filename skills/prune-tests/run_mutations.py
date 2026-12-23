@@ -7,7 +7,8 @@
 
 Usage: run_mutations.py start|status|stop|clean <queue folder>
        run_mutations.py wait <queue folder> <group>
-       run_mutations.py check <queue folder> <file listing the tests to delete>
+       run_mutations.py plan <queue folder> <file listing the candidate tests>
+       run_mutations.py check|save <queue folder> <file listing the tests to delete>
 """
 import ast
 import difflib
@@ -48,6 +49,23 @@ class InvalidBreak(Exception):
 
 def load_settings(queue):
     return {**DEFAULTS, **json.loads((queue / "queue.json").read_text())}
+
+
+def load_run_settings(queue):
+    settings = load_settings(queue)
+    if settings["coverage"] and not Path(settings["coverage"]).is_file():
+        sys.exit(f"the coverage map {settings['coverage']} doesn't exist")
+    pin = queue / "commit.json"
+    if not pin.exists():
+        found = subprocess.run(
+            ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
+            capture_output=True, text=True,
+        )
+        pin.write_text(json.dumps({"asked": settings["commit"], "commit": found.stdout.strip()}))
+    pinned = json.loads(pin.read_text())
+    if settings["commit"] not in pinned.values():
+        sys.exit(f"this queue ran on {pinned['commit']}; use a new queue folder for {settings['commit']}")
+    return {**settings, "commit": pinned["commit"]}
 
 
 def read_results(path):
@@ -389,10 +407,7 @@ def name_cases(cases, tests):
 
 def prepare_tree(queue, settings, worker):
     tree, ready = queue / "trees" / str(worker), queue / f"ready-{worker}"
-    commit = subprocess.run(
-        ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
-        capture_output=True, text=True,
-    ).stdout.strip()
+    commit = settings["commit"]
     if tree.exists():
         subprocess.run(["git", "checkout", "-q", "--force", "--detach", commit], cwd=tree, check=True)
     else:
@@ -410,7 +425,7 @@ def prepare_tree(queue, settings, worker):
 
 
 def work_queue(queue):
-    settings = load_settings(queue)
+    settings = load_run_settings(queue)
     flow_map = FlowMap(settings)
     for worker in range(settings["workers"]):
         prepare_tree(queue, settings, worker)
@@ -461,6 +476,7 @@ def is_running(queue):
 def start_queue(queue):
     if is_running(queue):
         return "already running"
+    load_run_settings(queue)
     (queue / "results").mkdir(exist_ok=True)
     with open(queue / "queue.log", "a") as log:
         subprocess.Popen(
@@ -488,9 +504,234 @@ def is_changed(entry, result):
     )
 
 
+class CommitSource:
+    """The repo's files at the commit being pruned, and a fingerprint of any function in them."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.texts, self.functions, self.definitions = {}, {}, {}
+
+    def read_file(self, path):
+        if path not in self.texts:
+            shown = subprocess.run(
+                ["git", "show", f"{self.settings['commit']}:{path}"], cwd=self.settings["repo"], capture_output=True
+            )
+            self.texts[path] = shown.stdout.decode().replace("\r\n", "\n") if shown.returncode == 0 else None
+        return self.texts[path]
+
+    def index_functions(self, path):
+        """Name -> line numbers of each function and class, with inner ones after the ones around them."""
+        if path not in self.functions:
+            index = self.functions[path] = {}
+            nodes = []
+            if path.endswith(".py"):
+                with suppress(SyntaxError):
+                    nodes = [("", ast.parse(self.read_file(path) or ""))]
+            for prefix, parent in nodes:
+                for node in ast.iter_child_nodes(parent):
+                    name = prefix
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        name = f"{prefix}.{node.name}".lstrip(".")
+                        start = min([node.lineno, *(item.lineno for item in node.decorator_list)])
+                        index.setdefault(name, set()).update(range(start, node.end_lineno + 1))
+                    nodes.append((name, node))
+        return self.functions[path]
+
+    def find_lines(self, path, name):
+        """An empty name means the whole file."""
+        if name:
+            return self.index_functions(path).get(name, set())
+        return set(range(1, len((self.read_file(path) or "").splitlines()) + 1))
+
+    def find_names(self, path, lines):
+        """The innermost function or class around each line."""
+        index = self.index_functions(path)
+        around = [[name for name in index if line in index[name]] for line in lines]
+        return sorted({min(names, key=lambda name: len(index[name])) if names else "" for names in around})
+
+    def find_definitions(self, name):
+        """The files that define a function or class of this name, wherever it has moved to."""
+        if name not in self.definitions:
+            found = subprocess.run(
+                ["git", "grep", "-lE", rf"^[[:space:]]*(async def|def|class) {name}[(:]", self.settings["commit"], "--", "*.py"],
+                cwd=self.settings["repo"], capture_output=True, text=True,
+            )
+            self.definitions[name] = [line.partition(":")[2] for line in found.stdout.splitlines()]
+        return self.definitions[name]
+
+    def get_fingerprint(self, path, name):
+        text, lines = self.read_file(path), self.find_lines(path, name)
+        if text is None or not lines:
+            return None
+        rows = text.splitlines()
+        return hash_text("\n".join(rows[line - 1] for line in sorted(lines)))
+
+    def get_test_fingerprint(self, test):
+        path, _, name = test.partition("::")
+        name = name.split("[")[0].replace("::", ".") if path.endswith(".py") else ""
+        return self.get_fingerprint(os.path.normpath(Path(self.settings["folder"], path)), name)
+
+
+def hash_text(text):
+    return hashlib.sha1(text.encode()).hexdigest()[:16]
+
+
+def get_store_path(settings):
+    def ask_git(*args):
+        return subprocess.run(["git", *args], cwd=settings["repo"], capture_output=True, text=True).stdout.strip()
+
+    if remote := ask_git("config", "--get", "remote.origin.url"):
+        parts = re.split(r"[/:]", remote.removesuffix(".git"))[-2:]
+    else:
+        # Every worktree of a repo shares this folder.
+        shared = ask_git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        parts = ["local", f"{Path(shared).parent.name}-{hash_text(shared)[:8]}"]
+    home = os.environ.get("AGENTFLEET_HOME") or Path.home() / ".agentfleet"
+    return Path(home, "prune-tests", *parts, os.path.normpath(settings["folder"]), "verdicts.json")
+
+
+def read_store(settings):
+    path = get_store_path(settings)
+    return json.loads(path.read_text() or "{}") if path.exists() else {}
+
+
+def read_listing(listing):
+    return [line.strip() for line in Path(listing).read_text().splitlines() if line.strip()]
+
+
+def strip_case(test):
+    return test.split("[")[0] if ".py::" in test else test
+
+
+def find_broken_names(source, entry):
+    """The functions a break edits. An insertion belongs to the line before it."""
+    text = source.read_file(entry["path"])
+    same = len(os.path.commonprefix([entry["old"], entry["new"]]))
+    start = text.index(entry["old"]) + same
+    end = max(start, text.index(entry["old"]) + len(entry["old"].rstrip("\n")) - 1)
+    if same == len(entry["old"]):
+        start = end = start - 1
+    return source.find_names(entry["path"], range(text.count("\n", 0, start) + 1, text.count("\n", 0, end) + 2))
+
+
+def fingerprint_code(source, path, names):
+    return [source.get_fingerprint(path, name) for name in names]
+
+
+def fingerprint_flow(source, flow_map, row):
+    """Changes when a flow test that runs the broken functions is added, removed or edited."""
+    lines = set().union(*(source.find_lines(row["path"], name) for name in row["functions"]))
+    tests = flow_map.find_tests(row["path"], lines)[0] | set(row["also_run"])
+    return hash_text(json.dumps(sorted((get_test_name(test), source.get_test_fingerprint(test) or "") for test in tests)))
+
+
+def get_test_name(test):
+    return test.split("::")[-1]
+
+
+def locate_code(source, row):
+    """The file that has the broken functions unchanged, or None. They may have moved."""
+    paths = [row["path"]]
+    if row["functions"][-1] and None in fingerprint_code(source, row["path"], row["functions"]):
+        paths += source.find_definitions(row["functions"][-1].split(".")[-1])
+    return next((path for path in paths if fingerprint_code(source, path, row["functions"]) == row["code"]), None)
+
+
+def build_saved_break(source, tests, row, flow):
+    """The id changes with the flow tests, so an old result is never reused."""
+    entry = {key: row[key] for key in ("path", "old", "new")} | {
+        "tests": tests, "also_run": [test for test in row["also_run"] if source.get_test_fingerprint(test)],
+    }
+    return {"id": f"saved-{hash_text(json.dumps([entry, flow]))}", **entry}
+
+
+def read_plan(queue):
+    path = queue / "plan.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def plan_prune(queue, listing):
+    """A saved verdict only ever keeps a test. Any doubt sends the test to be judged."""
+    settings = load_run_settings(queue)
+    source, flow_map, saved = CommitSource(settings), FlowMap(settings), read_store(settings)
+    moved = {
+        (get_test_name(test), row["test"]): row for test, row in saved.items() if not source.get_test_fingerprint(test)
+    }
+    state, reruns = {}, {}
+    candidates = list(dict.fromkeys(map(strip_case, read_listing(listing))))
+    for test in candidates:
+        fingerprint = source.get_test_fingerprint(test)
+        row = saved.get(test) or moved.get((get_test_name(test), fingerprint))
+        state[test] = "judge"
+        if not row or not fingerprint:
+            continue
+        path = locate_code(source, row)
+        row = {**row, "path": path or row["path"]}
+        flow = fingerprint_flow(source, flow_map, row)
+        if path and fingerprint == row["test"] and flow == row["flow"]:
+            state[test] = "kept"
+        elif row["old"] and (source.read_file(row["path"]) or "").count(row["old"]) == 1:
+            key = json.dumps([row[field] for field in ("path", "old", "new", "also_run")])
+            reruns.setdefault(key, (row, flow, []))[2].append(test)
+            state[test] = "waiting"
+    path = queue / "breaks" / "saved.jsonl"
+    written = {entry["id"] for entry in read_breaks(path)} if path.exists() else set()
+    results = {result["id"]: result for result in read_results(queue / "results" / "saved.jsonl")}
+    for row, flow, tests in reruns.values():
+        entry = build_saved_break(source, tests, row, flow)
+        if entry["id"] not in written:
+            with open(path, "a") as out:
+                out.write(json.dumps(entry) + "\n")
+        if result := results.get(entry["id"]):
+            for test in tests:
+                state[test] = "kept" if result["tests"][test] == "only_here" else "judge"
+    judge = [test for test in candidates if state[test] == "judge"]
+    waiting = list(state.values()).count("waiting")
+    (queue / "judge.txt").write_text("".join(f"{test}\n" for test in judge))
+    (queue / "plan.json").write_text(json.dumps({**read_plan(queue), **state}, indent=1))
+    kept = len(state) - len(judge) - waiting
+    summary = f"{kept} kept by a saved verdict, {len(judge)} to judge in {queue / 'judge.txt'}"
+    if waiting:
+        summary += f"\n{waiting} wait for their saved break: start the queue, wait for group saved, then plan again"
+    return summary
+
+
+def save_verdicts(queue, listing):
+    """Keep one break that only this test caught. A repeated break counts by its last result."""
+    settings = load_run_settings(queue)
+    source, flow_map, deletes = CommitSource(settings), FlowMap(settings), read_listing(listing)
+    latest, unsaved = {}, []
+    # Reruns of saved breaks come first, so a fresh judgment of the same break replaces them.
+    for path in sorted((queue / "results").glob("*.jsonl"), key=lambda path: (path.stem != "saved", path.stem)):
+        for result in read_results(path):
+            for test, verdict in result["tests"].items():
+                edit = (result.get("path"), result.get("old"), result.get("new"))
+                latest.setdefault(strip_case(test), {})[edit] = (verdict, result)
+    saved = {test: row for test, row in read_store(settings).items() if test not in latest}
+    for test, results in latest.items():
+        proof = next((result for verdict, result in results.values() if verdict == "only_here"), None)
+        fingerprint = source.get_test_fingerprint(test)
+        if not proof or find_covering_id(get_test_key(test), deletes):
+            continue
+        if not fingerprint:
+            unsaved.append(test)
+            continue
+        row = {key: proof[key] for key in ("path", "old", "new")} | {"also_run": proof.get("also_run", [])}
+        row["functions"] = find_broken_names(source, row)
+        row |= {"test": fingerprint, "code": fingerprint_code(source, row["path"], row["functions"])}
+        saved[test] = row | {"flow": fingerprint_flow(source, flow_map, row)}
+    path = get_store_path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    draft = path.with_suffix(".tmp")
+    draft.write_text(json.dumps(saved, indent=1))
+    draft.replace(path)
+    note = f"\nnot saved, since their file doesn't define them: {', '.join(unsaved)}" if unsaved else ""
+    return f"{len(saved)} verdicts saved in {path}{note}"
+
+
 def check_deletes(queue, listing):
     """Two tests can each be caught by the other, so check the whole list of deletes together."""
-    deletes = [line.strip() for line in Path(listing).read_text().splitlines() if line.strip()]
+    deletes = read_listing(listing)
     problems, matched = [], set()
     for path in sorted((queue / "results").glob("*.jsonl")):
         for result in read_results(path):
@@ -500,6 +741,9 @@ def check_deletes(queue, listing):
             noticing = [*result["caught_by"], *result.get("failures", {})]
             if noticing and all(covering[test] for test in noticing):
                 problems.append(f"break {result['id']}: noticed only by tests on the list: {', '.join(noticing)}")
+    for test, state in read_plan(queue).items():
+        if state != "judge" and find_covering_id(get_test_key(test), deletes):
+            problems.append(f"{test}: not judged in this prune, so there is no fresh proof against it")
     if problems:
         sys.exit("\n".join(problems))
     unmatched = [test for test in deletes if test not in matched]
@@ -584,8 +828,9 @@ if __name__ == "__main__":
         run_worker(folder)
     elif command == "wait":
         print(wait_for_group(folder, sys.argv[3]))
-    elif command == "check":
-        print(check_deletes(folder, sys.argv[3]))
+    elif command in ("plan", "check", "save"):
+        actions = {"plan": plan_prune, "check": check_deletes, "save": save_verdicts}
+        print(actions[command](folder, sys.argv[3]))
     else:
         actions = {"start": start_queue, "status": describe_queue, "stop": stop_queue, "clean": clean_queue}
         print(actions[command](folder))
