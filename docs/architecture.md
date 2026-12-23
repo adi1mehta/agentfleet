@@ -99,4 +99,4 @@ AGENTFLEET_HOME=<scratch dir> python3 bridge/serve.py --port 1702
 uvx --with playwright --with pytest-cov --with pyflakes pytest tests -q
 ```
 
-Use a scratch home for `setup`, never your own. The tests in `tests/test_bridge.py` pipe hook events into `hooks/fleet-log.py`, run the two waiting hooks the way Claude Code does, call the bridge's HTTP API the way the page does, and click through the page in Chrome when `playwright` is installed. The waiting hooks find the bridge on port 1701, or on `AGENTFLEET_BRIDGE_PORT` when that's set, which the tests use to reach a bridge on a free port.
+Use a scratch home for `setup`, never your own. The tests in `tests/test_bridge.py` pipe hook events into `hooks/fleet-log.py`, run the two waiting hooks the way Claude Code does, call the bridge's HTTP API the way the page does, and click through the page in Chrome when `playwright` is installed. The waiting hooks find the bridge on port 1701, or on `AGENTFLEET_BRIDGE_PORT` when that's set, which the tests use to reach a bridge on a free port. The tests in `tests/test_run_mutations.py` run the prune-tests queue on a small repo they create.
