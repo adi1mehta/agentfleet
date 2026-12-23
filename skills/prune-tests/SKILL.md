@@ -29,8 +29,17 @@ the E2E suite does not?** Answer it by breaking the code, not by reading the tes
    --cov-context=test --cov-report=`. The queue uses it to run only the E2E tests
    that execute a changed line. Coverage doesn't trace subprocesses, so list the
    E2E tests that call scripts as subprocesses for the subagents.
-6. Group candidates by the source module they exercise: **at most 5 groups.**
-7. **Start the queue** (section 2), then fan out.
+6. **Set up the queue** (section 2) and list every candidate, one test id per line, in
+   a file. `run_mutations.py plan <queue> <file>` compares them with the verdicts saved
+   by earlier prunes of this repo:
+   - The test, the code it guards and the flow tests that run it are all unchanged:
+     it stays, and nobody reads it again.
+   - Something changed, but its saved break still applies: the break is queued again,
+     with no subagent. `start` the queue, `wait <queue> saved` in the background, then
+     run `plan` again. The test stays if it is still the only one that notices.
+   - Anything else, new tests included, is in `<queue>/judge.txt`.
+7. Group the tests in `judge.txt` by the source module they exercise: **at most 5
+   groups.** Start the queue, then fan out. These are the only tests to judge or delete.
 
 ## 2. The queue
 
@@ -59,6 +68,8 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
   breaks all have results; run it in the background.
 - `check <queue> <file>` takes the list of tests to delete, one id per line (a
   test, class or file), and fails if a break would be noticed by no test that stays.
+- `save <queue> <file>` takes the same list and saves the verdicts for the next prune,
+  in `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`.
 - `clean` stops it and removes its worktrees. Results stay.
 
 Try one break you know the answer to before fanning out. All queues on the machine
@@ -138,7 +149,7 @@ For each candidate test:
    deleted only on `caught_elsewhere`. Not reaching E2E is a reason to keep it.
 6. Append each row to your results file as you go, so a restart loses nothing.
 7. Don't delete anything yourself. When done, the row count must equal the number
-   of collected test functions.
+   of tests you were given.
 
 ## 4. Subagent output
 
@@ -158,7 +169,8 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    Then put every test you'll delete in one file and run `run_mutations.py check`.
    Two tests can each be caught by the other, in different groups, so keep one test
    for each break it names. It also lists tests no break covers: each must be a
-   delete from the reading checks, not a mistyped id.
+   delete from the reading checks, not a mistyped id. It refuses a test that `plan`
+   kept, since nobody judged it this time.
 3. Delete the `delete` rows, then any class or file left with no tests.
 4. Remove helpers and imports only the deleted tests used, with care:
    - An autouse fixture, or a fixture imported and used only as a parameter name,
@@ -180,7 +192,9 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    deletions by reason, overrides, the unsure tests left in, and the E2E gaps by
    area, so they can become flow tests. Publish the merged per-test tables as an
    artifact and link it; a scratchpad doesn't outlive the session.
-9. Clean up: `run_mutations.py clean <queue>`, and stop any shell or database the
+9. Take any test the review restored off the list of deletes, then run
+   `run_mutations.py save` with it. The next prune skips what is still true.
+10. Clean up: `run_mutations.py clean <queue>`, and stop any shell or database the
    prune left running.
 
 Don't write new tests in this pass. Note the gaps; filling them is a separate
