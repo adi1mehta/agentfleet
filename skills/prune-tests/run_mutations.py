@@ -51,7 +51,10 @@ def load_settings(queue):
     return {**DEFAULTS, **json.loads((queue / "queue.json").read_text())}
 
 
-def resolve_commit(settings):
+def load_run_settings(queue):
+    settings = load_settings(queue)
+    if settings["coverage"] and not Path(settings["coverage"]).is_file():
+        sys.exit(f"the coverage map {settings['coverage']} doesn't exist")
     found = subprocess.run(
         ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
         capture_output=True, text=True,
@@ -416,7 +419,7 @@ def prepare_tree(queue, settings, worker):
 
 
 def work_queue(queue):
-    settings = resolve_commit(load_settings(queue))
+    settings = load_run_settings(queue)
     flow_map = FlowMap(settings)
     for worker in range(settings["workers"]):
         prepare_tree(queue, settings, worker)
@@ -467,6 +470,7 @@ def is_running(queue):
 def start_queue(queue):
     if is_running(queue):
         return "already running"
+    load_run_settings(queue)
     (queue / "results").mkdir(exist_ok=True)
     with open(queue / "queue.log", "a") as log:
         subprocess.Popen(
@@ -642,7 +646,7 @@ def read_plan(queue):
 
 def plan_prune(queue, listing):
     """A saved verdict only ever keeps a test. Any doubt sends the test to be judged."""
-    settings = resolve_commit(load_settings(queue))
+    settings = load_run_settings(queue)
     source, flow_map, saved = CommitSource(settings), FlowMap(settings), read_store(settings)
     moved = {
         (get_test_name(test), row["test"]): row for test, row in saved.items() if not source.get_test_fingerprint(test)
@@ -688,7 +692,7 @@ def plan_prune(queue, listing):
 
 def save_verdicts(queue, listing):
     """Keep one break that only this test caught. A repeated break counts by its last result."""
-    settings = resolve_commit(load_settings(queue))
+    settings = load_run_settings(queue)
     source, flow_map, deletes = CommitSource(settings), FlowMap(settings), read_listing(listing)
     latest, unsaved = {}, []
     # Reruns of saved breaks come first, so a fresh judgment of the same break replaces them.

@@ -748,6 +748,17 @@ def test_windows_line_endings_can_be_saved(make_queue, tmp_path):
     assert plan_prune(make_queue("next"), LABEL) == []
 
 
+def test_a_missing_coverage_map_is_refused(make_queue, tmp_path):
+    queue = make_queue(coverage=str(tmp_path / "moved.coverage"))
+    listing = tmp_path / "list.txt"
+    listing.write_text(f"{REFUSED}\n")
+
+    for command in (["start"], ["plan", str(listing)], ["save", str(listing)]):
+        refused = run_script(queue, *command)
+        assert refused.returncode == 1
+        assert "moved.coverage doesn't exist" in refused.stderr
+
+
 def test_setup_keeps_saved_verdicts_out_of_the_captains_log_repo(tmp_path):
     env = {**os.environ, "HOME": str(tmp_path), "AGENTFLEET_HOME": str(tmp_path / "agentfleet")}
     subprocess.run([ROOT / "setup", "--host", "claude"], env=env, check=True, capture_output=True)
