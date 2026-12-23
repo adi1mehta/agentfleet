@@ -57,8 +57,8 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 - `run_mutations.py start <queue>` starts it, or restarts it where it stopped.
 - `status` shows what is done and left. `wait <queue> g<N>` returns when a group's
   breaks all have results; run it in the background.
-- `check <queue> <file>` takes the list of tests to delete, one id per line, and fails
-  if a break would be noticed by no test that stays.
+- `check <queue> <file>` takes the list of tests to delete, one id per line (a
+  test, class or file), and fails if a break would be noticed by no test that stays.
 - `clean` stops it and removes its worktrees. Results stay.
 
 Try one break you know the answer to before fanning out. All queues on the machine
@@ -110,7 +110,7 @@ For each candidate test:
    - `tests`: every candidate that claims this behavior. One break can serve several.
    - `also_run`: tests the map can't pick. These are the subprocess E2E tests that
      reach this code, and the kept test when you suspect a repeat.
-   - `skip`: tests already marked for deletion, so they never count as the ones that
+   - `skip`: tests or files already marked for deletion, so they never count as the ones that
      catch it.
 3. **Read the verdict** in `<queue>/results/g<N>.jsonl`:
    - `misses_break`: the test passed on broken code. Check that the edit really
@@ -156,8 +156,9 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
 2. Read the delete rows before applying them. You may override a verdict, and every
    override goes in the PR body with its reason.
    Then put every test you'll delete in one file and run `run_mutations.py check`.
-   Two tests can each be caught by the other, in different groups, so keep one of
-   each pair it names.
+   Two tests can each be caught by the other, in different groups, so keep one test
+   for each break it names. It also lists tests no break covers: each must be a
+   delete from the reading checks, not a mistyped id.
 3. Delete the `delete` rows, then any class or file left with no tests.
 4. Remove helpers and imports only the deleted tests used, with care:
    - An autouse fixture, or a fixture imported and used only as a parameter name,

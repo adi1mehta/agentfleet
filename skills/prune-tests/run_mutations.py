@@ -84,7 +84,8 @@ def read_breaks(path):
         if not isinstance(entry.get("id"), str):
             entry["id"] = f"line {number}"
         if "problem" in entry:
-            entry["tests"] = [test for test in entry.get("tests") or [] if isinstance(test, str)]
+            tests = entry.get("tests")
+            entry["tests"] = [test for test in tests if isinstance(test, str)] if isinstance(tests, list) else []
         entries.append(entry)
     return entries
 
@@ -121,10 +122,22 @@ def hold_machine_slot():
 
 
 def get_test_key(test_id):
+    if test_id.endswith(".py"):
+        return test_id.removesuffix(".py").replace("/", ".")
     path, separator, name = test_id.partition(".py::")
     if not separator:
         return test_id
     return f"{path.replace('/', '.')}.{name.split('[')[0].replace('::', '.')}"
+
+
+def find_covering_id(key, test_ids):
+    """The id that names this test, or the file, class or describe block it is in."""
+    separators = ("::", " > ") if "::" in key else (".",)
+    for test_id in test_ids:
+        prefix = get_test_key(test_id)
+        if key == prefix or key.startswith(tuple(prefix + separator for separator in separators)):
+            return test_id
+    return None
 
 
 def count_undefined_names(source):
@@ -221,6 +234,19 @@ def kill_group(pid):
         os.killpg(pid, signal.SIGKILL)
 
 
+def kill_descendants(pid):
+    """A test can start a process in its own session, which outlives its parent's group."""
+    listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
+    children = {}
+    for child, parent in (map(int, line.split()) for line in listing.splitlines()):
+        children.setdefault(parent, []).append(child)
+    found = list(children.get(pid, []))
+    for child in found:
+        found.extend(children.get(child, []))
+    for child in found:
+        kill_group(child)
+
+
 def build_env(queue, settings, worker):
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "SENTRY_DSN": ""}
     # `uv run --script` puts this script's Python first, which the repo's tests must not pick up.
@@ -240,7 +266,7 @@ def run_tests(queue, settings, worker, tests):
         files = sorted({test.split("::")[0] for test in tests})
         extra = [*files, "--reporter=junit", f"--outputFile={report}", "--maxWorkers=1"]
     else:
-        extra = [*tests, "-q", "--tb=line", "-p", "no:cacheprovider", f"--junitxml={report}"]
+        extra = [*tests, "-q", "--tb=line", "-p", "no:cacheprovider", "--rootdir=.", f"--junitxml={report}"]
     limit = settings["time_limit_seconds"]
     # Output goes to a file: a server the tests leave behind would hold a pipe open past the limit.
     with hold_machine_slot(), open(log, "w") as output:
@@ -253,6 +279,7 @@ def run_tests(queue, settings, worker, tests):
         except subprocess.TimeoutExpired:
             raise InvalidBreak(f"stopped after {limit} s without finishing") from None
         finally:
+            kill_descendants(process.pid)
             kill_group(process.pid)
             process.wait()
     cases = read_report(report)
@@ -280,7 +307,8 @@ class CleanRuns:
 
 def judge_break(entry, cases, failing, settings):
     tests = entry["tests"]
-    ignored = failing | {get_test_key(test) for test in [*settings["ignore_tests"], *entry.get("skip", [])]}
+    left_out = [*settings["ignore_tests"], *entry.get("skip", [])]
+    ignored = failing | {key for key in cases if find_covering_id(key, left_out)}
     claims = {get_test_key(test) for test in tests}
     caught_by = {
         name: message for key, (name, outcome, message) in cases.items()
@@ -307,7 +335,7 @@ def run_break(entry, queue, settings, flow_map, clean_runs, worker):
         return {**entry, "tests": dict.fromkeys(entry["tests"], "unclear"), "caught_by": {}}
     started = time.monotonic()
     tests, also_run = entry["tests"], entry.get("also_run", [])
-    result = {"id": entry["id"], "path": entry["path"], "old": entry["old"], "new": entry["new"]}
+    result = {**entry}
     tree = queue / "trees" / str(worker)
     path = (tree / entry["path"]).resolve()
     source = None
@@ -323,7 +351,8 @@ def run_break(entry, queue, settings, flow_map, clean_runs, worker):
             lines = find_changed_lines(source, broken)
             result["lines"] = sorted(lines)
             flow_tests, warning = flow_map.find_tests(entry["path"], lines)
-        flow_tests -= set(entry.get("skip", []))
+        skip = entry.get("skip", [])
+        flow_tests = {test for test in flow_tests if not find_covering_id(get_test_key(test), skip)}
         result |= {"flow_tests": len(flow_tests), "warning": warning}
         path.write_text(broken)
         # Candidates run last: one that fails may skip its cleanup and make a later test fail.
@@ -331,12 +360,10 @@ def run_break(entry, queue, settings, flow_map, clean_runs, worker):
         wanted = list(dict.fromkeys([*others, *tests]))
         cases = name_cases(run_tests(queue, settings, worker, wanted), wanted)
         path.write_text(source)
+        # A failing candidate with no other test behind it stays anyway, so it needs no second run.
         claims = {get_test_key(test) for test in tests}
-        failing = set()
-        if any(cases[key][1] == "failed" for key in claims & cases.keys()):
-            # Only another test's failure can justify a delete, so only those are worth a second run.
-            noticed = {key: case for key, case in cases.items() if key not in claims}
-            failing = clean_runs.find_failing(queue, settings, worker, noticed)
+        noticed = {key: case for key, case in cases.items() if key not in claims}
+        failing = clean_runs.find_failing(queue, settings, worker, noticed)
         result |= judge_break(entry, cases, failing, settings)
     except (InvalidBreak, SyntaxError, ElementTree.ParseError) as error:
         result |= {"tests": dict.fromkeys(tests, "unclear"), "caught_by": {}, "problem": str(error)}
@@ -348,15 +375,13 @@ def run_break(entry, queue, settings, flow_map, clean_runs, worker):
 
 def name_cases(cases, tests):
     """The cases that were asked for, by the id the test command accepts. A file asks for all its tests."""
-    names = {get_test_key(test): test.split("[")[0] if ".py::" in test else test for test in tests}
-    files = {get_test_key(f"{test}::"): test for test in tests if "::" not in test}
+    exact = {get_test_key(test): test.split("[")[0] if ".py::" in test else test for test in tests}
     named = {}
     for key, (_, outcome, message) in cases.items():
-        name = names.get(key)
-        for prefix, file in files.items():
-            if not name and key.startswith(prefix):
-                rest = key.removeprefix(prefix)
-                name = f"{file}::{rest.replace('.', '::') if file.endswith('.py') else rest}"
+        name = exact.get(key)
+        if not name and (group := find_covering_id(key, tests)):
+            rest = key.removeprefix(f"{get_test_key(group)}.").replace(".", "::")
+            name = key if "::" in key else f"{group}::{rest}"
         if name:
             named[key] = (name, outcome, message)
     return named
@@ -378,7 +403,8 @@ def prepare_tree(queue, settings, worker):
     if settings["setup"] and not (ready.exists() and ready.read_text() == commit):
         # Its own process group, so `stop` can end it.
         subprocess.run(
-            settings["setup"], shell=True, cwd=tree / settings["folder"], check=True, start_new_session=True
+            settings["setup"], shell=True, cwd=tree / settings["folder"], check=True, start_new_session=True,
+            env=build_env(queue, settings, worker),
         )
     ready.write_text(commit)
 
@@ -456,24 +482,29 @@ def stop_queue(queue):
 def is_changed(entry, result):
     if not result or "problem" in entry:
         return False
-    return [entry["old"], entry["new"], set(entry["tests"])] != [
-        result.get("old"), result.get("new"), set(result["tests"])
-    ]
+    fields = ("path", "old", "new", "also_run", "skip")
+    return set(entry["tests"]) != set(result["tests"]) or any(
+        (entry.get(field) or []) != (result.get(field) or []) for field in fields
+    )
 
 
 def check_deletes(queue, listing):
     """Two tests can each be caught by the other, so check the whole list of deletes together."""
-    deletes = {get_test_key(line) for line in Path(listing).read_text().splitlines() if line}
-    problems = []
+    deletes = [line.strip() for line in Path(listing).read_text().splitlines() if line.strip()]
+    problems, matched = [], set()
     for path in sorted((queue / "results").glob("*.jsonl")):
         for result in read_results(path):
-            survivors = [test for test in result["caught_by"] if get_test_key(test) not in deletes]
-            for test, verdict in result["tests"].items():
-                if get_test_key(test) in deletes and verdict in ("caught_elsewhere", "only_here") and not survivors:
-                    problems.append(f"{test}: break {result['id']} is noticed by no test that stays")
+            covering = {test: find_covering_id(get_test_key(test), deletes)
+                        for test in [*result["tests"], *result["caught_by"]]}
+            matched |= set(covering.values())
+            noticing = [*result["caught_by"], *result.get("failures", {})]
+            if noticing and all(covering[test] for test in noticing):
+                problems.append(f"break {result['id']}: noticed only by tests on the list: {', '.join(noticing)}")
     if problems:
         sys.exit("\n".join(problems))
-    return f"{len(deletes)} deletes: a test that stays notices every break"
+    unmatched = [test for test in deletes if test not in matched]
+    note = f"\nin no break's result, so not checked: {', '.join(unmatched)}" if unmatched else ""
+    return f"a test that stays notices every break that any test noticed{note}"
 
 
 def wait_for_group(queue, group):
@@ -531,10 +562,7 @@ def run_worker(queue):
 
     def stop(*_):
         STOPPING.set()
-        listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
-        for pid, parent in (map(int, line.split()) for line in listing.splitlines()):
-            if parent == os.getpid():
-                kill_group(pid)
+        kill_descendants(os.getpid())
         os._exit(0)
 
     def exit_on_error(error):

@@ -244,6 +244,7 @@ def test_a_malformed_line_gets_a_result_and_stops_nothing(make_queue):
     (queue / "breaks" / "g1.jsonl").write_text(
         '{"id": "bad", \n{"id": "bare"}\n{"id": ["x"]}\n'
         '{"id": "null", "path": "app/price.py", "old": "a", "new": "b", "tests": null}\n'
+        '{"id": "true", "path": "app/price.py", "old": "a", "new": "b", "tests": true}\n'
     )
 
     results = run_breaks(queue, [{"id": "good", "old": "price = price * 10", "new": "price = 1", "tests": [test]}])
@@ -253,6 +254,7 @@ def test_a_malformed_line_gets_a_result_and_stops_nothing(make_queue):
     assert "old" in results["bare"]["problem"]
     assert "id" in results["line 3"]["problem"]
     assert "tests" in results["null"]["problem"]
+    assert "tests" in results["true"]["problem"]
 
 
 def test_wait_refuses_to_report_breaks_that_never_ran(make_queue):
@@ -268,6 +270,8 @@ def test_wait_refuses_to_report_breaks_that_never_ran(make_queue):
     path = queue / "breaks" / "g1.jsonl"
     kept = path.read_text()
     path.write_text(kept.replace("price = 1", "price = 3", 1))
+    assert "changed after it ran: a" in run_script(queue, "wait", "g1").stderr
+    path.write_text(kept.replace("app/price.py", "app/other.py", 1))
     assert "changed after it ran: a" in run_script(queue, "wait", "g1").stderr
     path.write_text(kept)
     write_breaks(queue, [{**entry, "new": "price = 2"}])
@@ -354,8 +358,82 @@ def test_check_refuses_deletes_that_leave_a_break_unnoticed(make_queue, tmp_path
     one = run_script(queue, "check", str(deletes))
 
     assert both.returncode == 1
-    assert f"{first}: break a" in both.stderr
+    assert "break a: noticed only by tests on the list" in both.stderr
     assert one.returncode == 0, one.stderr
+
+    for whole_file in (UNIT_FILE, f"{first} \n{second} "):
+        deletes.write_text(f"{whole_file}\n")
+        assert run_script(queue, "check", str(deletes)).returncode == 1
+    deletes.write_text("tests/test_typo.py::test_x\n")
+    assert "tests/test_typo.py::test_x" in run_script(queue, "check", str(deletes)).stdout
+
+
+def test_check_counts_breaks_their_own_candidate_missed(make_queue, tmp_path):
+    queue = make_queue(flow_tests=[])
+    blind, noticing = f"{UNIT_FILE}::test_yearly_is_dearer", f"{UNIT_FILE}::test_yearly_costs_ten_months"
+    results = run_breaks(queue, [
+        {"id": "a", "old": "price * 10", "new": "price * 9", "tests": [blind], "also_run": [noticing]},
+    ])
+    assert results["a"]["tests"] == {blind: "misses_break"}
+    deletes = tmp_path / "deletes.txt"
+    deletes.write_text(f"{blind}\n{noticing}\n")
+
+    assert run_script(queue, "check", str(deletes)).returncode == 1
+
+
+def test_a_whole_file_can_be_skipped_or_ignored(make_queue):
+    test = f"{UNIT_FILE}::test_yearly_costs_ten_months"
+    edit = {"old": "price = price * 10", "new": "price = 1", "tests": [test], "also_run": ["tests/test_flow.py"]}
+
+    skipped = run_breaks(make_queue(), [{**edit, "id": "a", "skip": ["tests/test_flow.py"]}])
+    ignored = run_breaks(make_queue("ignoring", ignore_tests=["tests/test_flow.py"]), [{**edit, "id": "a"}])
+
+    assert skipped["a"]["tests"] == ignored["a"]["tests"] == {test: "only_here"}
+
+
+def test_a_folder_below_the_pytest_config_gives_verdicts(make_queue, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "back").mkdir()
+    for name in ("app", "tests", "conftest.py"):
+        run_git(repo, "mv", name, f"back/{name}")
+    (repo / "pytest.ini").write_text("[pytest]\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "move")
+    test = f"{UNIT_FILE}::test_label_is_capitalized"
+
+    results = run_breaks(make_queue(folder="back", coverage=None), [
+        {"id": "a", "path": "back/app/price.py", "old": "plan.title()", "new": "plan", "tests": [test]},
+    ])
+
+    assert results["a"]["tests"] == {test: "only_here"}
+
+
+def test_setup_runs_outside_the_scripts_own_environment(make_queue, tmp_path, monkeypatch):
+    monkeypatch.setenv("VIRTUAL_ENV", "/the/scripts/own")
+    seen = tmp_path / "seen"
+    test = f"{UNIT_FILE}::test_label_is_capitalized"
+    queue = make_queue(workers=1, setup=f'echo "[$VIRTUAL_ENV] $NAME" > {seen}', env={"NAME": "db_{worker}"})
+
+    run_breaks(queue, [{"id": "a", "old": "plan.title()", "new": "plan", "tests": [test]}])
+
+    assert seen.read_text() == "[] db_0\n"
+
+
+def test_a_detached_process_is_stopped_at_the_time_limit(make_queue, tmp_path):
+    repo, pid_file = tmp_path / "repo", tmp_path / "pid"
+    (repo / "tests" / "test_server.py").write_text(
+        "import subprocess, time\n\n\ndef test_server():\n"
+        "    child = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
+        f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n    time.sleep(60)\n"
+    )
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "server")
+    run_breaks(make_queue(time_limit_seconds=4), [
+        {"id": "a", "old": "plan.title()", "new": "plan", "tests": ["tests/test_server.py::test_server"]},
+    ])
+
+    listing = subprocess.run(["ps", "-o", "stat=", "-p", pid_file.read_text()], capture_output=True, text=True)
+    assert listing.stdout.strip() in ("", "Z")
 
 
 def test_a_new_commit_is_what_gets_tested(make_queue, tmp_path):
