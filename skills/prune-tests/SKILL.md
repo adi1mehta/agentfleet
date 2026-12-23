@@ -47,9 +47,9 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 | `repo`, `commit` | the repo's path, and the commit to test |
 | `command` | the test command from inside a worktree, such as `[".venv/bin/python", "-m", "pytest"]`. Never `uv run --with`: it needs the network on every run |
 | `setup` | shell command run once per worktree, such as `uv sync --frozen` |
-| `env` | variables for each run. `{worker}` becomes the worker's number, for tests that each need their own database. `SENTRY_DSN` is already blank; blank any other error reporter here, or the broken code reports to the real one |
+| `env` | variables for each run. `{worker}` becomes the worker's number and `{queue}` a name unique to this queue, for tests that need their own database (`prune_{queue}_{worker}`). `SENTRY_DSN` is already blank; blank any other error reporter here, or the broken code reports to the real one |
 | `coverage`, `flow_tests` | the map's path, and the list of E2E test ids |
-| `ignore_tests` | tests that already fail without any break |
+| `ignore_tests` | tests to leave out, such as flaky ones. A flow or `also_run` test that fails on unbroken code is spotted without being listed |
 | `workers` | worktrees to use, 5 by default |
 | `time_limit_seconds` | limit for one run, 300 by default. Raise it if the E2E tests behind one line take longer |
 | `runner`, `folder` | `"vitest"` for UI tests, and the folder to run them from, such as `ui`. There is no map for these: name the E2E tests in `also_run` |
@@ -57,6 +57,8 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 - `run_mutations.py start <queue>` starts it, or restarts it where it stopped.
 - `status` shows what is done and left. `wait <queue> g<N>` returns when a group's
   breaks all have results; run it in the background.
+- `check <queue> <file>` takes the list of tests to delete, one id per line, and fails
+  if a break would be noticed by no test that stays.
 - `clean` stops it and removes its worktrees. Results stay.
 
 Try one break you know the answer to before fanning out. All queues on the machine
@@ -153,6 +155,9 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    isn't.
 2. Read the delete rows before applying them. You may override a verdict, and every
    override goes in the PR body with its reason.
+   Then put every test you'll delete in one file and run `run_mutations.py check`.
+   Two tests can each be caught by the other, in different groups, so keep one of
+   each pair it names.
 3. Delete the `delete` rows, then any class or file left with no tests.
 4. Remove helpers and imports only the deleted tests used, with care:
    - An autouse fixture, or a fixture imported and used only as a parameter name,

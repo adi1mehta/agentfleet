@@ -5,11 +5,14 @@
 # ///
 """Break code one edit at a time and record which tests notice. SKILL.md describes the files.
 
-Usage: run_mutations.py start|wait|status|stop|clean <queue folder> [group]
+Usage: run_mutations.py start|status|stop|clean <queue folder>
+       run_mutations.py wait <queue folder> <group>
+       run_mutations.py check <queue folder> <file listing the tests to delete>
 """
 import ast
 import difflib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -26,7 +29,10 @@ import coverage
 from pyflakes import checker, messages
 
 SLOTS = Path.home() / ".cache" / "prune-tests"
-CRASH = re.compile(r"(NameError|UnboundLocalError|ImportError|ModuleNotFoundError|SyntaxError|IndentationError)\b")
+CRASH = re.compile(
+    r"(failed on (setup|teardown) with [\"'])?"
+    r"(NameError|UnboundLocalError|ImportError|ModuleNotFoundError|SyntaxError|IndentationError)\b"
+)
 DEFAULTS = {
     "workers": 5, "runner": "pytest", "folder": ".", "setup": None, "env": {}, "coverage": None,
     "flow_tests": [], "ignore_tests": [], "time_limit_seconds": 300,
@@ -48,6 +54,15 @@ def read_results(path):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+def find_wrong_fields(entry):
+    wrong = [key for key in ("id", "path", "old", "new") if not isinstance(entry.get(key), str)]
+    for key in ("tests", "also_run", "skip"):
+        value = entry.get(key, None if key == "tests" else [])
+        if not isinstance(value, list) or not all(isinstance(test, str) for test in value):
+            wrong.append(key)
+    return wrong or ([] if entry["tests"] else ["tests"])
+
+
 def read_breaks(path):
     """Subagents write these by hand, so a bad line becomes a break that reports its problem."""
     *lines, last = path.read_text().split("\n")
@@ -64,10 +79,13 @@ def read_breaks(path):
                 # No newline yet: still being written.
                 continue
             entry = {"problem": f"line {number} is not valid JSON: {error}"}
-        missing = [key for key in ("path", "old", "new", "tests") if key not in entry]
-        if missing and "problem" not in entry:
-            entry["problem"] = f"line {number} has no {', '.join(missing)}"
-        entries.append({"id": f"line {number}", "tests": [], **entry})
+        if "problem" not in entry and (wrong := find_wrong_fields(entry)):
+            entry["problem"] = f"line {number} has a missing or wrong {', '.join(wrong)}"
+        if not isinstance(entry.get("id"), str):
+            entry["id"] = f"line {number}"
+        if "problem" in entry:
+            entry["tests"] = [test for test in entry.get("tests") or [] if isinstance(test, str)]
+        entries.append(entry)
     return entries
 
 
@@ -118,10 +136,14 @@ def apply_edit(entry, source):
     if source.count(entry["old"]) != 1:
         raise InvalidBreak(f"the old text occurs {source.count(entry['old'])} times, not once")
     broken = source.replace(entry["old"], entry["new"])
+    if broken == source:
+        raise InvalidBreak("the edit changes nothing")
     if entry["path"].endswith(".py"):
         try:
             if count_undefined_names(broken) > count_undefined_names(source):
                 raise InvalidBreak("the edit uses a name that doesn't exist")
+            if ast.dump(ast.parse(broken)) == ast.dump(ast.parse(source)):
+                raise InvalidBreak("the edit changes nothing")
         except SyntaxError as error:
             raise InvalidBreak(f"the edit is a syntax error: {error}") from error
     return broken
@@ -194,49 +216,83 @@ def read_report(report):
     return cases
 
 
-def run_tests(settings, tree, worker, tests, report):
-    report.unlink(missing_ok=True)
+def kill_group(pid):
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+def build_env(queue, settings, worker):
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "SENTRY_DSN": ""}
-    env |= {key: value.replace("{worker}", str(worker)) for key, value in settings["env"].items()}
+    # `uv run --script` puts this script's Python first, which the repo's tests must not pick up.
+    env.pop("VIRTUAL_ENV", None)
+    own = str(Path(sys.executable).parent)
+    env["PATH"] = os.pathsep.join(part for part in env.get("PATH", "").split(os.pathsep) if part != own)
+    name = hashlib.sha1(str(queue).encode()).hexdigest()[:8]
+    for key, value in settings["env"].items():
+        env[key] = value.replace("{worker}", str(worker)).replace("{queue}", name)
+    return env
+
+
+def run_tests(queue, settings, worker, tests):
+    report, log = queue / f"report-{worker}.xml", queue / f"output-{worker}.log"
+    report.unlink(missing_ok=True)
     if settings["runner"] == "vitest":
         files = sorted({test.split("::")[0] for test in tests})
         extra = [*files, "--reporter=junit", f"--outputFile={report}", "--maxWorkers=1"]
     else:
         extra = [*tests, "-q", "--tb=line", "-p", "no:cacheprovider", f"--junitxml={report}"]
     limit = settings["time_limit_seconds"]
-    with hold_machine_slot():
+    # Output goes to a file: a server the tests leave behind would hold a pipe open past the limit.
+    with hold_machine_slot(), open(log, "w") as output:
         process = subprocess.Popen(
-            [*settings["command"], *extra], cwd=tree / settings["folder"], env=env, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+            [*settings["command"], *extra], cwd=queue / "trees" / str(worker) / settings["folder"],
+            env=build_env(queue, settings, worker), stdout=output, stderr=output, start_new_session=True,
         )
         try:
-            output, _ = process.communicate(timeout=limit)
+            process.wait(timeout=limit)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
             raise InvalidBreak(f"stopped after {limit} s without finishing") from None
+        finally:
+            kill_group(process.pid)
+            process.wait()
     cases = read_report(report)
     if not cases:
-        raise InvalidBreak(f"no test ran: {output[-600:]}")
+        raise InvalidBreak(f"no test ran: {log.read_text(errors='replace')[-600:]}")
     return cases
 
 
-def judge_break(entry, tests, flow_tests, cases, settings):
-    ignored = {get_test_key(test) for test in [*settings["ignore_tests"], *entry.get("skip", [])]}
+class CleanRuns:
+    """What each test does on unbroken code. Only a test that passes there can show a break."""
+
+    def __init__(self):
+        self.passes = {}
+
+    def find_failing(self, queue, settings, worker, cases):
+        failed = {key: name for key, (name, outcome, _) in cases.items() if outcome == "failed"}
+        unknown = [name for key, name in failed.items() if key not in self.passes]
+        if unknown:
+            clean = run_tests(queue, settings, worker, unknown)
+            for key in failed:
+                if key not in self.passes:
+                    self.passes[key] = clean.get(key, ("", "missing", ""))[1] == "passed"
+        return {key for key in failed if not self.passes[key]}
+
+
+def judge_break(entry, cases, failing, settings):
+    tests = entry["tests"]
+    ignored = failing | {get_test_key(test) for test in [*settings["ignore_tests"], *entry.get("skip", [])]}
     claims = {get_test_key(test) for test in tests}
-    others = {get_test_key(test): test for test in [*flow_tests, *entry.get("also_run", [])]}
-    caught_by = {}
-    for key, (name, outcome, message) in cases.items():
-        named = others.get(key) or (name if key.split("::")[0] in others else None)
-        if named and outcome == "failed" and key not in claims | ignored and not CRASH.match(message):
-            caught_by[named] = message
+    caught_by = {
+        name: message for key, (name, outcome, message) in cases.items()
+        if outcome == "failed" and key not in claims | ignored and not CRASH.match(message)
+    }
     verdicts, reasons, problem = {}, {}, None
     for test in tests:
         key = get_test_key(test)
         _, outcome, message = cases.get(key, (test, "missing", ""))
         if key in ignored or outcome in ("missing", "skipped"):
             verdicts[test] = "unclear"
-            problem = f"{test} was {'on the ignore list' if key in ignored else outcome}"
+            problem = f"{test} {'is ignored or skipped' if key in ignored else f'was {outcome}'}"
         elif outcome == "passed":
             verdicts[test] = "misses_break"
         elif CRASH.match(message):
@@ -246,12 +302,13 @@ def judge_break(entry, tests, flow_tests, cases, settings):
     return {"tests": verdicts, "failures": reasons, "caught_by": caught_by, "problem": problem}
 
 
-def run_break(entry, settings, flow_map, tree, worker, report):
+def run_break(entry, queue, settings, flow_map, clean_runs, worker):
     if "problem" in entry:
         return {**entry, "tests": dict.fromkeys(entry["tests"], "unclear"), "caught_by": {}}
     started = time.monotonic()
-    tests = entry["tests"]
+    tests, also_run = entry["tests"], entry.get("also_run", [])
     result = {"id": entry["id"], "path": entry["path"], "old": entry["old"], "new": entry["new"]}
+    tree = queue / "trees" / str(worker)
     path = (tree / entry["path"]).resolve()
     source = None
     try:
@@ -269,9 +326,18 @@ def run_break(entry, settings, flow_map, tree, worker, report):
         flow_tests -= set(entry.get("skip", []))
         result |= {"flow_tests": len(flow_tests), "warning": warning}
         path.write_text(broken)
-        wanted = list(dict.fromkeys([*tests, *entry.get("also_run", []), *sorted(flow_tests)]))
-        cases = run_tests(settings, tree, worker, wanted, report)
-        result |= judge_break(entry, tests, flow_tests, cases, settings)
+        # Candidates run last: one that fails may skip its cleanup and make a later test fail.
+        others = [test for test in [*also_run, *sorted(flow_tests)] if test not in tests]
+        wanted = list(dict.fromkeys([*others, *tests]))
+        cases = name_cases(run_tests(queue, settings, worker, wanted), wanted)
+        path.write_text(source)
+        claims = {get_test_key(test) for test in tests}
+        failing = set()
+        if any(cases[key][1] == "failed" for key in claims & cases.keys()):
+            # Only another test's failure can justify a delete, so only those are worth a second run.
+            noticed = {key: case for key, case in cases.items() if key not in claims}
+            failing = clean_runs.find_failing(queue, settings, worker, noticed)
+        result |= judge_break(entry, cases, failing, settings)
     except (InvalidBreak, SyntaxError, ElementTree.ParseError) as error:
         result |= {"tests": dict.fromkeys(tests, "unclear"), "caught_by": {}, "problem": str(error)}
     finally:
@@ -280,26 +346,49 @@ def run_break(entry, settings, flow_map, tree, worker, report):
     return {**result, "seconds": round(time.monotonic() - started, 1)}
 
 
+def name_cases(cases, tests):
+    """The cases that were asked for, by the id the test command accepts. A file asks for all its tests."""
+    names = {get_test_key(test): test.split("[")[0] if ".py::" in test else test for test in tests}
+    files = {get_test_key(f"{test}::"): test for test in tests if "::" not in test}
+    named = {}
+    for key, (_, outcome, message) in cases.items():
+        name = names.get(key)
+        for prefix, file in files.items():
+            if not name and key.startswith(prefix):
+                rest = key.removeprefix(prefix)
+                name = f"{file}::{rest.replace('.', '::') if file.endswith('.py') else rest}"
+        if name:
+            named[key] = (name, outcome, message)
+    return named
+
+
 def prepare_tree(queue, settings, worker):
     tree, ready = queue / "trees" / str(worker), queue / f"ready-{worker}"
+    commit = subprocess.run(
+        ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
+        capture_output=True, text=True,
+    ).stdout.strip()
     if tree.exists():
-        subprocess.run(["git", "checkout", "-q", "--", "."], cwd=tree, check=True)
+        subprocess.run(["git", "checkout", "-q", "--force", "--detach", commit], cwd=tree, check=True)
     else:
         ready.unlink(missing_ok=True)
         subprocess.run(
-            ["git", "worktree", "add", "-q", "--detach", str(tree), settings["commit"]], cwd=settings["repo"],
-            check=True,
+            ["git", "worktree", "add", "-q", "--detach", str(tree), commit], cwd=settings["repo"], check=True
         )
-    if settings["setup"] and not ready.exists():
-        subprocess.run(settings["setup"], shell=True, cwd=tree / settings["folder"], check=True)
-    ready.touch()
-    return tree
+    if settings["setup"] and not (ready.exists() and ready.read_text() == commit):
+        # Its own process group, so `stop` can end it.
+        subprocess.run(
+            settings["setup"], shell=True, cwd=tree / settings["folder"], check=True, start_new_session=True
+        )
+    ready.write_text(commit)
 
 
 def work_queue(queue):
     settings = load_settings(queue)
     flow_map = FlowMap(settings)
-    trees = [prepare_tree(queue, settings, worker) for worker in range(settings["workers"])]
+    for worker in range(settings["workers"]):
+        prepare_tree(queue, settings, worker)
+    clean_runs = CleanRuns()
     lock, running = threading.Lock(), set()
 
     def take_break():
@@ -318,10 +407,10 @@ def work_queue(queue):
                 continue
             group, entry = taken
             try:
-                result = run_break(entry, settings, flow_map, trees[worker], worker, queue / f"report-{worker}.xml")
+                result = run_break(entry, queue, settings, flow_map, clean_runs, worker)
             except Exception as error:
-                result = {"id": entry.get("id"), "tests": dict.fromkeys(entry.get("tests", []), "unclear"),
-                          "caught_by": {}, "problem": f"{type(error).__name__}: {error}"}
+                result = {**entry, "tests": dict.fromkeys(entry["tests"], "unclear"), "caught_by": {},
+                          "problem": f"{type(error).__name__}: {error}"}
             if STOPPING.is_set():
                 return
             with lock:
@@ -364,6 +453,29 @@ def stop_queue(queue):
     return "stopped"
 
 
+def is_changed(entry, result):
+    if not result or "problem" in entry:
+        return False
+    return [entry["old"], entry["new"], set(entry["tests"])] != [
+        result.get("old"), result.get("new"), set(result["tests"])
+    ]
+
+
+def check_deletes(queue, listing):
+    """Two tests can each be caught by the other, so check the whole list of deletes together."""
+    deletes = {get_test_key(line) for line in Path(listing).read_text().splitlines() if line}
+    problems = []
+    for path in sorted((queue / "results").glob("*.jsonl")):
+        for result in read_results(path):
+            survivors = [test for test in result["caught_by"] if get_test_key(test) not in deletes]
+            for test, verdict in result["tests"].items():
+                if get_test_key(test) in deletes and verdict in ("caught_elsewhere", "only_here") and not survivors:
+                    problems.append(f"{test}: break {result['id']} is noticed by no test that stays")
+    if problems:
+        sys.exit("\n".join(problems))
+    return f"{len(deletes)} deletes: a test that stays notices every break"
+
+
 def wait_for_group(queue, group):
     path = queue / "breaks" / f"{group}.jsonl"
     if not path.exists():
@@ -375,6 +487,9 @@ def wait_for_group(queue, group):
     ids = [entry["id"] for entry in read_breaks(path)]
     if repeated := sorted({name for name in ids if ids.count(name) > 1}):
         sys.exit(f"used twice: {', '.join(repeated)}. Only the first ran; give each retry a new id")
+    results = {result["id"]: result for result in read_results(queue / "results" / path.name)}
+    if changed := [entry["id"] for entry in read_breaks(path) if is_changed(entry, results.get(entry["id"]))]:
+        sys.exit(f"changed after it ran: {', '.join(changed)}. Give each retry a new id")
     stopped_checks = 0
     while left := [entry["id"] for name, entry in list_pending(queue) if name == group]:
         stopped_checks = 0 if is_running(queue) else stopped_checks + 1
@@ -419,11 +534,15 @@ def run_worker(queue):
         listing = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout
         for pid, parent in (map(int, line.split()) for line in listing.splitlines()):
             if parent == os.getpid():
-                with suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pid, signal.SIGKILL)
+                kill_group(pid)
         os._exit(0)
 
+    def exit_on_error(error):
+        threading.__excepthook__(error)
+        stop()
+
     signal.signal(signal.SIGTERM, stop)
+    threading.excepthook = exit_on_error
     work_queue(queue)
     while True:
         signal.pause()
@@ -437,6 +556,8 @@ if __name__ == "__main__":
         run_worker(folder)
     elif command == "wait":
         print(wait_for_group(folder, sys.argv[3]))
+    elif command == "check":
+        print(check_deletes(folder, sys.argv[3]))
     else:
         actions = {"start": start_queue, "status": describe_queue, "stop": stop_queue, "clean": clean_queue}
         print(actions[command](folder))

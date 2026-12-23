@@ -184,12 +184,13 @@ def test_a_break_that_proves_nothing_is_unclear(make_queue):
     results = run_breaks(make_queue(), [
         {"id": "absent", "old": "not in the file", "new": "x", "tests": [test]},
         {"id": "syntax", "old": "price = seats * 10", "new": "price = (", "tests": [test]},
+        {"id": "same", "old": "price * 10", "new": "(price * 10)", "tests": [test]},
         {"id": "undefined", "old": "price = price * 10", "new": "price = get_missing()", "tests": [test]},
         {"id": "unknown", "old": "price = price * 10", "new": "price = 1", "tests": [f"{UNIT_FILE}::test_absent"]},
     ])
 
     assert {name: set(result["tests"].values()) for name, result in results.items()} == {
-        "absent": {"unclear"}, "syntax": {"unclear"}, "undefined": {"unclear"}, "unknown": {"unclear"},
+        "absent": {"unclear"}, "syntax": {"unclear"}, "undefined": {"unclear"}, "same": {"unclear"}, "unknown": {"unclear"},
     }
     assert all(result["problem"] for result in results.values())
 
@@ -240,13 +241,18 @@ def test_a_break_cannot_edit_outside_its_worktree(make_queue, tmp_path):
 def test_a_malformed_line_gets_a_result_and_stops_nothing(make_queue):
     queue = make_queue()
     test = f"{UNIT_FILE}::test_yearly_costs_ten_months"
-    (queue / "breaks" / "g1.jsonl").write_text('{"id": "bad", \n{"id": "bare"}\n')
+    (queue / "breaks" / "g1.jsonl").write_text(
+        '{"id": "bad", \n{"id": "bare"}\n{"id": ["x"]}\n'
+        '{"id": "null", "path": "app/price.py", "old": "a", "new": "b", "tests": null}\n'
+    )
 
     results = run_breaks(queue, [{"id": "good", "old": "price = price * 10", "new": "price = 1", "tests": [test]}])
 
     assert results["good"]["tests"] == {test: "caught_elsewhere"}
     assert "not valid JSON" in results["line 1"]["problem"]
     assert "old" in results["bare"]["problem"]
+    assert "id" in results["line 3"]["problem"]
+    assert "tests" in results["null"]["problem"]
 
 
 def test_wait_refuses_to_report_breaks_that_never_ran(make_queue):
@@ -259,6 +265,11 @@ def test_wait_refuses_to_report_breaks_that_never_ran(make_queue):
     assert run_script(queue, "wait", "g1").returncode == 0
     assert "no newline" in read_results(queue)
 
+    path = queue / "breaks" / "g1.jsonl"
+    kept = path.read_text()
+    path.write_text(kept.replace("price = 1", "price = 3", 1))
+    assert "changed after it ran: a" in run_script(queue, "wait", "g1").stderr
+    path.write_text(kept)
     write_breaks(queue, [{**entry, "new": "price = 2"}])
 
     assert "used twice: a" in run_script(queue, "wait", "g1").stderr
@@ -272,7 +283,9 @@ def test_a_break_cut_off_by_stop_runs_again(make_queue, tmp_path):
     slow = f"price = price * 10; open({str(marker)!r}, 'w'); time.sleep(2)"
     write_breaks(queue, [{"id": "slow", "old": "price = price * 10", "new": slow, "tests": [test]}])
     run_script(queue, "start")
+    deadline = time.monotonic() + 20
     while not marker.exists():
+        assert time.monotonic() < deadline, (queue / "queue.log").read_text()
         time.sleep(0.05)
     run_script(queue, "stop")
     assert not (queue / "results" / "g1.jsonl").exists()
@@ -291,6 +304,87 @@ def test_a_line_added_at_the_end_of_a_function_finds_its_flow_tests(make_queue):
     ])
 
     assert results["added"]["tests"] == {test: "caught_elsewhere"}
+
+
+def test_a_test_that_fails_without_the_break_catches_nothing(make_queue, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "tests" / "test_env.py").write_text("def test_needs_a_server():\n    assert False\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "env")
+    test = f"{UNIT_FILE}::test_zero_seats_are_refused"
+    edit = {"old": "if seats < 1:", "new": "if False:"}
+
+    results = run_breaks(make_queue(), [{**edit, "id": "a", "tests": [test], "also_run": ["tests/test_env.py"]}])
+
+    assert results["a"]["tests"] == {test: "only_here"}
+    assert results["a"]["caught_by"] == {}
+
+
+def test_a_candidate_cannot_make_a_flow_test_fail(make_queue, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "tests" / "test_leak.py").write_text(
+        "from app import price\n\n\ndef test_refusal():\n    price.LEAK = True\n"
+        "    try:\n        price.get_price(0, 'x')\n    except ValueError:\n        del price.LEAK\n        return\n"
+        "    raise AssertionError\n\n\n"
+        "def test_other():\n    assert not hasattr(price, 'LEAK')\n"
+    )
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "leak")
+    results = run_breaks(make_queue(), [
+        {"id": "a", "old": "if seats < 1:", "new": "if False:", "tests": ["tests/test_leak.py::test_refusal"],
+         "also_run": ["tests/test_leak.py::test_other"]},
+    ])
+
+    assert results["a"]["tests"] == {"tests/test_leak.py::test_refusal": "only_here"}
+
+
+def test_check_refuses_deletes_that_leave_a_break_unnoticed(make_queue, tmp_path):
+    queue = make_queue(flow_tests=[])
+    first, second = f"{UNIT_FILE}::test_yearly_costs_ten_months", f"{UNIT_FILE}::test_yearly_is_dearer"
+    edit = {"old": "price = price * 10", "new": "pass"}
+    run_breaks(queue, [
+        {**edit, "id": "a", "tests": [first], "also_run": [second]},
+        {**edit, "id": "b", "tests": [second], "also_run": [first]},
+    ])
+    deletes = tmp_path / "deletes.txt"
+
+    deletes.write_text(f"{first}\n{second}\n")
+    both = run_script(queue, "check", str(deletes))
+    deletes.write_text(f"{first}\n")
+    one = run_script(queue, "check", str(deletes))
+
+    assert both.returncode == 1
+    assert f"{first}: break a" in both.stderr
+    assert one.returncode == 0, one.stderr
+
+
+def test_a_new_commit_is_what_gets_tested(make_queue, tmp_path):
+    queue = make_queue(workers=1)
+    test = f"{UNIT_FILE}::test_label_is_capitalized"
+    run_breaks(queue, [{"id": "a", "old": "plan.title()", "new": "plan", "tests": [test]}])
+    run_script(queue, "stop")
+    path = tmp_path / "repo" / "app" / "price.py"
+    path.write_text(APP.replace("plan.title()", "plan.capitalize()"))
+    run_git(tmp_path / "repo", "commit", "-qam", "next")
+
+    results = run_breaks(queue, [{"id": "b", "old": "plan.capitalize()", "new": "plan", "tests": [test]}])
+
+    assert results["b"]["tests"] == {test: "only_here"}
+
+
+def test_a_process_a_test_leaves_behind_is_stopped(make_queue, tmp_path):
+    repo, pid_file = tmp_path / "repo", tmp_path / "pid"
+    (repo / "tests" / "test_server.py").write_text(
+        "import subprocess\n\n\ndef test_server():\n    child = subprocess.Popen(['sleep', '60'])\n"
+        f"    open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+    )
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "server")
+    run_breaks(make_queue(), [{"id": "a", "old": "plan.title()", "new": "plan",
+                              "tests": ["tests/test_server.py::test_server"]}])
+
+    listing = subprocess.run(["ps", "-o", "stat=", "-p", pid_file.read_text()], capture_output=True, text=True)
+    assert listing.stdout.strip() in ("", "Z")
 
 
 def test_a_failed_setup_runs_again_on_restart(make_queue, tmp_path):
