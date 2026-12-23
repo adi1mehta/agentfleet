@@ -69,7 +69,8 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 - `check <queue> <file>` takes the list of tests to delete, one id per line (a
   test, class or file), and fails if a break would be noticed by no test that stays.
 - `save <queue> <file>` takes the same list and saves the verdicts for the next prune,
-  in `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`.
+  in `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`, or under `prune-tests/local/`
+  for a repo with no remote.
 - `clean` stops it and removes its worktrees. Results stay.
 
 Try one break you know the answer to before fanning out. All queues on the machine

@@ -51,6 +51,14 @@ def load_settings(queue):
     return {**DEFAULTS, **json.loads((queue / "queue.json").read_text())}
 
 
+def resolve_commit(settings):
+    found = subprocess.run(
+        ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
+        capture_output=True, text=True,
+    )
+    return {**settings, "commit": found.stdout.strip()}
+
+
 def read_results(path):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
@@ -336,7 +344,7 @@ def run_break(entry, queue, settings, flow_map, clean_runs, worker):
         return {**entry, "tests": dict.fromkeys(entry["tests"], "unclear"), "caught_by": {}}
     started = time.monotonic()
     tests, also_run = entry["tests"], entry.get("also_run", [])
-    result = {**entry}
+    result = {**entry, "commit": settings["commit"]}
     tree = queue / "trees" / str(worker)
     path = (tree / entry["path"]).resolve()
     source = None
@@ -390,10 +398,7 @@ def name_cases(cases, tests):
 
 def prepare_tree(queue, settings, worker):
     tree, ready = queue / "trees" / str(worker), queue / f"ready-{worker}"
-    commit = subprocess.run(
-        ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
-        capture_output=True, text=True,
-    ).stdout.strip()
+    commit = settings["commit"]
     if tree.exists():
         subprocess.run(["git", "checkout", "-q", "--force", "--detach", commit], cwd=tree, check=True)
     else:
@@ -411,7 +416,7 @@ def prepare_tree(queue, settings, worker):
 
 
 def work_queue(queue):
-    settings = load_settings(queue)
+    settings = resolve_commit(load_settings(queue))
     flow_map = FlowMap(settings)
     for worker in range(settings["workers"]):
         prepare_tree(queue, settings, worker)
@@ -501,14 +506,17 @@ class CommitSource:
             shown = subprocess.run(
                 ["git", "show", f"{self.settings['commit']}:{path}"], cwd=self.settings["repo"], capture_output=True
             )
-            self.texts[path] = shown.stdout.decode() if shown.returncode == 0 else None
+            self.texts[path] = shown.stdout.decode().replace("\r\n", "\n") if shown.returncode == 0 else None
         return self.texts[path]
 
     def index_functions(self, path):
         """Name -> line numbers of each function and class, with inner ones after the ones around them."""
         if path not in self.functions:
             index = self.functions[path] = {}
-            nodes = [("", ast.parse(self.read_file(path) or ""))] if path.endswith(".py") else []
+            nodes = []
+            if path.endswith(".py"):
+                with suppress(SyntaxError):
+                    nodes = [("", ast.parse(self.read_file(path) or ""))]
             for prefix, parent in nodes:
                 for node in ast.iter_child_nodes(parent):
                     name = prefix
@@ -559,17 +567,22 @@ def hash_text(text):
 
 
 def get_store_path(settings):
-    remote = subprocess.run(
-        ["git", "config", "--get", "remote.origin.url"], cwd=settings["repo"], capture_output=True, text=True
-    ).stdout.strip()
-    parts = re.split(r"[/:]", remote.removesuffix(".git"))[-2:] if remote else [Path(settings["repo"]).name]
+    def ask_git(*args):
+        return subprocess.run(["git", *args], cwd=settings["repo"], capture_output=True, text=True).stdout.strip()
+
+    if remote := ask_git("config", "--get", "remote.origin.url"):
+        parts = re.split(r"[/:]", remote.removesuffix(".git"))[-2:]
+    else:
+        # Every worktree of a repo shares this folder.
+        shared = ask_git("rev-parse", "--path-format=absolute", "--git-common-dir")
+        parts = ["local", f"{Path(shared).parent.name}-{hash_text(shared)[:8]}"]
     home = os.environ.get("AGENTFLEET_HOME") or Path.home() / ".agentfleet"
-    return Path(home, "prune-tests", *parts, "verdicts.json")
+    return Path(home, "prune-tests", *parts, os.path.normpath(settings["folder"]), "verdicts.json")
 
 
 def read_store(settings):
     path = get_store_path(settings)
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(path.read_text() or "{}") if path.exists() else {}
 
 
 def read_listing(listing):
@@ -609,58 +622,65 @@ def get_test_name(test):
 def locate_code(source, row):
     """The file that has the broken functions unchanged, or None. They may have moved."""
     paths = [row["path"]]
-    if row["functions"][-1]:
+    if row["functions"][-1] and None in fingerprint_code(source, row["path"], row["functions"]):
         paths += source.find_definitions(row["functions"][-1].split(".")[-1])
     return next((path for path in paths if fingerprint_code(source, path, row["functions"]) == row["code"]), None)
 
 
-def build_saved_break(source, tests, row):
+def build_saved_break(source, tests, row, flow):
+    """The id changes with the commit and the flow tests, so an old result is never reused."""
     entry = {key: row[key] for key in ("path", "old", "new")} | {
         "tests": tests, "also_run": [test for test in row["also_run"] if source.get_test_fingerprint(test)],
     }
-    return {"id": f"saved-{hash_text(json.dumps(entry))}", **entry}
+    return {"id": f"saved-{hash_text(json.dumps([entry, source.settings['commit'], flow]))}", **entry}
+
+
+def read_plan(queue):
+    path = queue / "plan.json"
+    return json.loads(path.read_text()) if path.exists() else {}
 
 
 def plan_prune(queue, listing):
     """A saved verdict only ever keeps a test. Any doubt sends the test to be judged."""
-    settings = load_settings(queue)
+    settings = resolve_commit(load_settings(queue))
     source, flow_map, saved = CommitSource(settings), FlowMap(settings), read_store(settings)
-    moved = {(get_test_name(test), row["test"]): row for test, row in saved.items()}
-    judge, kept, reruns = [], [], {}
+    moved = {
+        (get_test_name(test), row["test"]): row for test, row in saved.items() if not source.get_test_fingerprint(test)
+    }
+    state, reruns = {}, {}
     candidates = list(dict.fromkeys(map(strip_case, read_listing(listing))))
     for test in candidates:
         fingerprint = source.get_test_fingerprint(test)
         row = saved.get(test) or moved.get((get_test_name(test), fingerprint))
+        state[test] = "judge"
         if not row or not fingerprint:
-            judge.append(test)
             continue
         path = locate_code(source, row)
         row = {**row, "path": path or row["path"]}
-        if path and fingerprint == row["test"] and fingerprint_flow(source, flow_map, row) == row["flow"]:
-            kept.append(test)
+        flow = fingerprint_flow(source, flow_map, row)
+        if path and fingerprint == row["test"] and flow == row["flow"]:
+            state[test] = "kept"
         elif row["old"] and (source.read_file(row["path"]) or "").count(row["old"]) == 1:
             key = json.dumps([row[field] for field in ("path", "old", "new", "also_run")])
-            reruns.setdefault(key, (row, []))[1].append(test)
-        else:
-            judge.append(test)
+            reruns.setdefault(key, (row, flow, []))[2].append(test)
+            state[test] = "waiting"
     path = queue / "breaks" / "saved.jsonl"
     written = {entry["id"] for entry in read_breaks(path)} if path.exists() else set()
     results = {result["id"]: result for result in read_results(queue / "results" / "saved.jsonl")}
-    waiting = 0
-    for row, tests in reruns.values():
-        entry = build_saved_break(source, tests, row)
+    for row, flow, tests in reruns.values():
+        entry = build_saved_break(source, tests, row, flow)
         if entry["id"] not in written:
             with open(path, "a") as out:
                 out.write(json.dumps(entry) + "\n")
         if result := results.get(entry["id"]):
             for test in tests:
-                (kept if result["tests"][test] == "only_here" else judge).append(test)
-        else:
-            waiting += len(tests)
-    judge.sort(key=candidates.index)
+                state[test] = "kept" if result["tests"][test] == "only_here" else "judge"
+    judge = [test for test in candidates if state[test] == "judge"]
+    waiting = list(state.values()).count("waiting")
     (queue / "judge.txt").write_text("".join(f"{test}\n" for test in judge))
-    (queue / "kept.txt").write_text("".join(f"{test}\n" for test in kept))
-    summary = f"{len(kept)} kept by a saved verdict, {len(judge)} to judge in {queue / 'judge.txt'}"
+    (queue / "plan.json").write_text(json.dumps({**read_plan(queue), **state}, indent=1))
+    kept = len(state) - len(judge) - waiting
+    summary = f"{kept} kept by a saved verdict, {len(judge)} to judge in {queue / 'judge.txt'}"
     if waiting:
         summary += f"\n{waiting} wait for their saved break: start the queue, wait for group saved, then plan again"
     return summary
@@ -668,12 +688,14 @@ def plan_prune(queue, listing):
 
 def save_verdicts(queue, listing):
     """Keep one break that only this test caught. A repeated break counts by its last result."""
-    settings = load_settings(queue)
+    settings = resolve_commit(load_settings(queue))
     source, flow_map, deletes = CommitSource(settings), FlowMap(settings), read_listing(listing)
-    latest = {}
+    latest, unsaved = {}, []
     # Reruns of saved breaks come first, so a fresh judgment of the same break replaces them.
     for path in sorted((queue / "results").glob("*.jsonl"), key=lambda path: (path.stem != "saved", path.stem)):
         for result in read_results(path):
+            if result.get("commit") != settings["commit"]:
+                continue
             for test, verdict in result["tests"].items():
                 edit = (result.get("path"), result.get("old"), result.get("new"))
                 latest.setdefault(strip_case(test), {})[edit] = (verdict, result)
@@ -681,7 +703,10 @@ def save_verdicts(queue, listing):
     for test, results in latest.items():
         proof = next((result for verdict, result in results.values() if verdict == "only_here"), None)
         fingerprint = source.get_test_fingerprint(test)
-        if not proof or not fingerprint or find_covering_id(get_test_key(test), deletes):
+        if not proof or find_covering_id(get_test_key(test), deletes):
+            continue
+        if not fingerprint:
+            unsaved.append(test)
             continue
         row = {key: proof[key] for key in ("path", "old", "new")} | {"also_run": proof.get("also_run", [])}
         row["functions"] = find_broken_names(source, row)
@@ -692,7 +717,8 @@ def save_verdicts(queue, listing):
     draft = path.with_suffix(".tmp")
     draft.write_text(json.dumps(saved, indent=1))
     draft.replace(path)
-    return f"{len(saved)} verdicts saved in {path}"
+    note = f"\nnot saved, since their file doesn't define them: {', '.join(unsaved)}" if unsaved else ""
+    return f"{len(saved)} verdicts saved in {path}{note}"
 
 
 def check_deletes(queue, listing):
@@ -707,10 +733,9 @@ def check_deletes(queue, listing):
             noticing = [*result["caught_by"], *result.get("failures", {})]
             if noticing and all(covering[test] for test in noticing):
                 problems.append(f"break {result['id']}: noticed only by tests on the list: {', '.join(noticing)}")
-    kept = queue / "kept.txt"
-    for test in read_listing(kept) if kept.exists() else []:
-        if find_covering_id(get_test_key(test), deletes):
-            problems.append(f"{test}: kept by a saved verdict, so it was never judged in this prune")
+    for test, state in read_plan(queue).items():
+        if state != "judge" and find_covering_id(get_test_key(test), deletes):
+            problems.append(f"{test}: not judged in this prune, so there is no fresh proof against it")
     if problems:
         sys.exit("\n".join(problems))
     unmatched = [test for test in deletes if test not in matched]
