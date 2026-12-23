@@ -1,6 +1,6 @@
 ---
 name: prune-tests
-description: Delete unit tests that would not catch a real bug the E2E/flow suite misses. Proves each verdict by breaking the code and seeing which tests notice, fanned out across parallel subagents in separate worktrees. Use when asked to cut low-signal, tautological or redundant tests.
+description: Delete unit tests that would not catch a real bug the E2E/flow suite misses. Proves each verdict by breaking the code and seeing which tests notice, with parallel subagents writing the breaks and one background queue running them. Use when asked to cut low-signal, tautological or redundant tests.
 ---
 
 # Prune tests
@@ -24,42 +24,65 @@ the E2E suite does not?** Answer it by breaking the code, not by reading the tes
    fixed per-test costs dominate (an engine or server built per test, a serial
    run), fixing those is the first PR; offer it before pruning, which may then not
    be needed.
-5. **Build an E2E coverage map once,** so no subagent runs the full E2E suite per
-   mutation. Run the E2E suite with per-test coverage contexts
-   (`pytest --cov=<src> --cov-context=test`), and write a helper that takes
-   `file line[,line]` and runs only the E2E tests that execute those lines. If none
-   do, the helper reports green without running anything, except for module-level
-   lines: they run at import with no test context, so warn instead. Coverage doesn't trace
-   subprocesses, so list the E2E tests that call scripts as subprocesses; they
-   always run for mutations in code those scripts reach.
+5. **Build an E2E coverage map once,** at the commit the queue will use:
+   `COVERAGE_FILE=<scratchpad>/flow.coverage pytest <E2E files> --cov=<src>
+   --cov-context=test --cov-report=`. The queue uses it to run only the E2E tests
+   that execute a changed line. Coverage doesn't trace subprocesses, so list the
+   E2E tests that call scripts as subprocesses for the subagents.
 6. Group candidates by the source module they exercise: **at most 5 groups.**
+7. **Start the queue** (section 2), then fan out.
 
-## 2. Fan out
+## 2. The queue
 
-Launch one subagent per group, all in one message, each with
-`isolation: "worktree"`. Give each one its test files, the source modules, the
-coverage-map helper, the subprocess E2E list, the instructions in section 3, and a
-results path outside its worktree: `<scratchpad>/results/g<N>.md`. Its worktree
-branches from the default branch, not `develop`: tell it to start with
-`git checkout --detach origin/develop` and confirm the commit matches yours.
+`run_mutations.py`, next to this file, is the only thing that edits code. It makes
+its own worktrees, runs every break in the background, limits each run's time and
+puts the code back. It keeps going if a subagent or your session dies, and needs no
+network once it has started. Don't write another runner; if it can't do something,
+fix it here.
 
-**Resource limits:** the subagents share one machine, and contention slowed a
-full E2E run from 80 seconds to 12 minutes. So keep total live shells at 15 to 20.
-- Subagents never start subagents or forks.
-- One test command at a time, in the foreground, with at most `-n 2` workers.
-- No polling or wait loops. A loop like `until ! pgrep -f X` matches its own
-  command line and never exits.
+Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 
-**If an agent dies** (network drop, usage limit), resume it. If its worktree is
-gone, a resumed agent can't make a new one, so launch a fresh agent in a new
-worktree, pointed at its results file to pick up where it stopped. Never let two
-groups mutate in the same tree.
+| Key | Meaning |
+|---|---|
+| `repo`, `commit` | the repo's path, and the commit to test |
+| `command` | the test command from inside a worktree, such as `[".venv/bin/python", "-m", "pytest"]`. Never `uv run --with`: it needs the network on every run |
+| `setup` | shell command run once per worktree, such as `uv sync --frozen` |
+| `env` | variables for each run. `{worker}` becomes the worker's number and `{queue}` a name unique to this queue, for tests that need their own database (`prune_{queue}_{worker}`). `SENTRY_DSN` is already blank; blank any other error reporter here, or the broken code reports to the real one |
+| `coverage`, `flow_tests` | the map's path, and the list of E2E test ids |
+| `ignore_tests` | tests to leave out, such as flaky ones. A flow or `also_run` test that fails on unbroken code is spotted without being listed |
+| `workers` | worktrees to use, 5 by default |
+| `time_limit_seconds` | limit for one run, 300 by default. Raise it if the E2E tests behind one line take longer |
+| `runner`, `folder` | `"vitest"` for UI tests, and the folder to run them from, such as `ui`. There is no map for these: name the E2E tests in `also_run` |
 
-## 3. Instructions for each subagent
+- `run_mutations.py start <queue>` starts it, or restarts it where it stopped.
+- `status` shows what is done and left. `wait <queue> g<N>` returns when a group's
+  breaks all have results; run it in the background.
+- `check <queue> <file>` takes the list of tests to delete, one id per line (a
+  test, class or file), and fails if a break would be noticed by no test that stays.
+- `clean` stops it and removes its worktrees. Results stay.
 
-Set `PYTHONDONTWRITEBYTECODE=1` and run pytest with `-p no:cacheprovider`. A stale
-`.pyc` from before a revert gives a wrong verdict. Blank `SENTRY_DSN` and any other
-error reporter, or the mutated code reports to the real one.
+Try one break you know the answer to before fanning out. All queues on the machine
+share one limit of half its cores, so a second prune slows both down but overloads
+nothing.
+
+## 3. Fan out
+
+Launch one subagent per group, all in one message. Give each its test files, the
+source modules, the queue folder, the subprocess E2E list, the instructions below,
+and a results path, `<scratchpad>/results/g<N>.md`. They read code in your worktree
+and edit nothing in it.
+
+- Subagents never start subagents or forks, and never run tests themselves: every
+  run goes through the queue.
+- No polling or wait loops, only the queue's `wait`.
+
+**If an agent dies** (network drop, usage limit), its breaks still run. Resume it, or
+launch a fresh one pointed at its breaks, its queue results and its results file.
+
+### Instructions for each subagent
+
+First read all your tests and write all your breaks, then wait for the results once,
+so the queue is never idle while you read.
 
 For each candidate test:
 
@@ -67,7 +90,7 @@ For each candidate test:
    - The expected values are literals copied from the code under test.
    - It asserts state the code under test wrote, and no other part of the system
      reads that state. If a later step reads it, treat the state as a contract and
-     run the mutation check instead.
+     break the code instead.
    - It asserts logging, a metric call, a default value, an import, or that a
      function was called.
    - It guards a decision rather than a behavior: a removed check stays absent,
@@ -75,25 +98,44 @@ For each candidate test:
    - It tests a data migration that has already run in every environment. Mark
      it, and the lead confirms it ran (the prod `django_migrations` row, or ask)
      before deleting.
-2. **Mutation check.** Make the smallest edit that breaks the behavior **the
-   test's name claims**: flip a condition, drop a `not`, return early, change a
-   default. A generic condition flip that ignores the claim is weaker evidence;
-   mark the row if you used one. Then run:
-   - (a) the test itself, and
-   - (b) the E2E tests the coverage-map helper selects for the mutated lines, plus
-     the subprocess E2E tests if the mutated code is reachable from them.
-3. Classify:
-   - **(a) green** → the test doesn't cover what it claims. Delete.
-   - **(a) red, (b) red** → E2E already catches it. Delete.
-   - **(a) red, (b) green** → the test catches something E2E misses. Keep, and
-     write one sentence on the user-visible bug it catches. Also report it as an
-     E2E gap.
-   - **Can't tell** (the mutation is equivalent to the original, or the test can't
-     run here) → unsure. Unsure tests stay.
-4. A test of a security check (escaping, secret masking, auth, path handling) is
-   deleted only when (b) goes red. Not reaching E2E is a reason to keep it.
-5. Revert with `git checkout -- <file>` before the next mutation. Use one mutation
-   for several tests that claim the same behavior.
+2. **Write a break.** The smallest edit that breaks the behavior **the test's name
+   claims**: flip a condition, drop a `not`, return early, change a default. A
+   generic condition flip that ignores the claim is weaker evidence; mark the row if
+   you used one. Append one JSON line to `<queue>/breaks/g<N>.jsonl`:
+
+   `{"id": "a1", "path": "app/x.py", "old": "if seats < 1:", "new": "if False:",
+   "tests": ["tests/test_x.py::test_name"], "also_run": []}`
+
+   - `path` is relative to the repo, and `old` must occur exactly once in that file. Use a new `id` for every retry.
+   - `tests`: every candidate that claims this behavior. One break can serve several.
+   - `also_run`: tests the map can't pick. These are the subprocess E2E tests that
+     reach this code, and the kept test when you suspect a repeat.
+   - `skip`: tests or files already marked for deletion, so they never count as the ones that
+     catch it.
+3. **Read the verdict** in `<queue>/results/g<N>.jsonl`:
+   - `misses_break`: the test passed on broken code. Check that the edit really
+     breaks the claim, then delete.
+   - `caught_elsewhere`: a test in `caught_by` failed too. Check that its message
+     shows it failed for the same reason, then compare the two tests (step 4)
+     before deleting.
+   - `only_here`: nothing else noticed. Keep, write one sentence on the user-visible
+     bug it catches, and report it as an E2E gap. If `warning` says the map can't
+     name every test, retry with likely E2E tests in `also_run`.
+   - `unclear`: `problem` says why. Fix the edit and retry. If it stays unclear (the
+     edit changes nothing, or the test can't run here), the verdict is unsure, and
+     unsure tests stay. If the run hit the time limit, retry with one test per break.
+4. **Before deleting on `caught_elsewhere`, compare the test with the one that caught
+   the break,** whether that is an E2E test or a kept unit test. List what this test
+   covers that the other doesn't: another input, class, suffix, person, org or field.
+   If there is nothing, delete. If there is something, break exactly that, once per
+   difference, with the other test in `also_run`. Delete only if every such break is
+   caught too. A break in code both share proves nothing.
+   - The other test tries a token on one relay class, and this one on another: remove
+     the check from this one's class only.
+   - The other test covers "no org", and this one "a different org": make the code
+     accept any org.
+5. A test of a security check (escaping, secret masking, auth, path handling) is
+   deleted only on `caught_elsewhere`. Not reaching E2E is a reason to keep it.
 6. Append each row to your results file as you go, so a restart loses nothing.
 7. Don't delete anything yourself. When done, the row count must equal the number
    of collected test functions.
@@ -102,7 +144,7 @@ For each candidate test:
 
 One row per test:
 
-| test (file::name) | verdict (delete/keep/unsure) | reason | mutation made (file:line, what) |
+| test (file::name) | verdict (delete/keep/unsure) | reason | break ids and what each changed |
 
 Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End with
 `rows: N, collected: M`.
@@ -113,6 +155,10 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    isn't.
 2. Read the delete rows before applying them. You may override a verdict, and every
    override goes in the PR body with its reason.
+   Then put every test you'll delete in one file and run `run_mutations.py check`.
+   Two tests can each be caught by the other, in different groups, so keep one test
+   for each break it names. It also lists tests no break covers: each must be a
+   delete from the reading checks, not a mistyped id.
 3. Delete the `delete` rows, then any class or file left with no tests.
 4. Remove helpers and imports only the deleted tests used, with care:
    - An autouse fixture, or a fixture imported and used only as a parameter name,
@@ -125,16 +171,17 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    is new against `develop`. A name-matching script misses an import whose name
    also appears in a string or comment.
 6. Run the full suite: green apart from the baseline's environmental failures.
-7. Spot-check: re-apply three mutations behind "E2E catches it" deletes against the
-   remaining suite. Each must go red. If one stays green, restore what was deleted
+7. Spot-check: re-apply three breaks behind "E2E catches it" deletes against the
+   remaining suite. Each must fail a test. If one doesn't, restore what was deleted
    for it.
-8. Commit, `/review`, and raise the PR against `develop`. The body gives counts
-   before and after, deletions by reason, overrides, the unsure tests left in, and
-   the E2E gaps by area, so they can become flow tests. Publish the merged
-   per-test tables as an artifact and link it; a scratchpad doesn't outlive the
-   session.
-9. Clean up: remove the agent worktrees after copying their results files, and
-   stop any shell, pytest run or wait loop the fan-out left running.
+8. Commit and `/review`. The reviewer reads every deleted test next to the one
+   that caught its break, and breaks what only the deleted one covered. Restore what it finds, then
+   raise the PR against `develop`. The body gives counts before and after,
+   deletions by reason, overrides, the unsure tests left in, and the E2E gaps by
+   area, so they can become flow tests. Publish the merged per-test tables as an
+   artifact and link it; a scratchpad doesn't outlive the session.
+9. Clean up: `run_mutations.py clean <queue>`, and stop any shell or database the
+   prune left running.
 
 Don't write new tests in this pass. Note the gaps; filling them is a separate
 change.
