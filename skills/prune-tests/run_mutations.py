@@ -80,9 +80,10 @@ def hold_machine_slot():
 
 
 def get_test_key(test_id):
-    test_id = test_id.split("[")[0]
     path, separator, name = test_id.partition(".py::")
-    return f"{path.replace('/', '.')}.{name.replace('::', '.')}" if separator else test_id
+    if not separator:
+        return test_id
+    return f"{path.replace('/', '.')}.{name.split('[')[0].replace('::', '.')}"
 
 
 def count_undefined_names(source):
@@ -279,7 +280,7 @@ def work_queue(queue):
                     return group, entry
         return None
 
-    def work(worker):
+    def work_breaks(worker):
         while True:
             taken = take_break()
             if not taken:
@@ -295,7 +296,7 @@ def work_queue(queue):
                 with open(queue / "results" / f"{group}.jsonl", "a") as out:
                     out.write(json.dumps(result) + "\n")
 
-    threads = [threading.Thread(target=work, args=(worker,)) for worker in range(settings["workers"])]
+    threads = [threading.Thread(target=work_breaks, args=(worker,)) for worker in range(settings["workers"])]
     for thread in threads:
         thread.start()
 

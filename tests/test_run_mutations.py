@@ -260,7 +260,7 @@ for arg; do case "$arg" in --outputFile=*) out=${arg#*=};; esac; done
 fail=""; grep -q 'return 1' ui/seats.ts 2>/dev/null || grep -q 'return 1' seats.ts || fail='<failure message="expected 2 to be 1"/>'
 cat > "$out" <<X
 <testsuites><testsuite name="seats.test.ts">
-<testcase classname="seats.test.ts" name="seats &gt; counts one">$fail</testcase>
+<testcase classname="seats.test.ts" name="seats &gt; counts one [free]">$fail</testcase>
 <testcase classname="page.test.ts" name="page &gt; shows the count">$fail</testcase>
 </testsuite></testsuites>
 X
@@ -276,7 +276,7 @@ def test_vitest_tests_are_judged_by_file_and_title(make_queue, tmp_path):
     fake = tmp_path / "vitest"
     fake.write_text(VITEST)
     fake.chmod(0o755)
-    test = "seats.test.ts::seats > counts one"
+    test = "seats.test.ts::seats > counts one [free]"
 
     results = run_breaks(make_queue(runner="vitest", command=[str(fake), "run"], folder="ui", coverage=None), [
         {"id": "count", "path": "ui/seats.ts", "old": "return 1", "new": "return 2", "tests": [test],
