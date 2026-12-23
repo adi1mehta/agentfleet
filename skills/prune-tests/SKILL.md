@@ -53,7 +53,7 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 
 | Key | Meaning |
 |---|---|
-| `repo`, `commit` | the repo's path, and the commit to test |
+| `repo`, `commit` | the repo's path, and the commit to test. A queue stays on the commit it first ran on; for another commit, use a new queue folder |
 | `command` | the test command from inside a worktree, such as `[".venv/bin/python", "-m", "pytest"]`. Never `uv run --with`: it needs the network on every run |
 | `setup` | shell command run once per worktree, such as `uv sync --frozen` |
 | `env` | variables for each run. `{worker}` becomes the worker's number and `{queue}` a name unique to this queue, for tests that need their own database (`prune_{queue}_{worker}`). `SENTRY_DSN` is already blank; blank any other error reporter here, or the broken code reports to the real one |
@@ -70,7 +70,8 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
   test, class or file), and fails if a break would be noticed by no test that stays.
 - `save <queue> <file>` takes the same list and saves the verdicts for the next prune,
   in `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`, or under `prune-tests/local/`
-  for a repo with no remote.
+  for a repo with no remote. With a `folder` setting, the file is in that folder's own
+  subfolder.
 - `clean` stops it and removes its worktrees. Results stay.
 
 Try one break you know the answer to before fanning out. All queues on the machine
@@ -171,7 +172,7 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    Two tests can each be caught by the other, in different groups, so keep one test
    for each break it names. It also lists tests no break covers: each must be a
    delete from the reading checks, not a mistyped id. It refuses a test that `plan`
-   kept, since nobody judged it this time.
+   kept or left waiting for its saved break, since nobody judged it this time.
 3. Delete the `delete` rows, then any class or file left with no tests.
 4. Remove helpers and imports only the deleted tests used, with care:
    - An autouse fixture, or a fixture imported and used only as a parameter name,

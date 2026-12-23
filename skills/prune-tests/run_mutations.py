@@ -55,11 +55,17 @@ def load_run_settings(queue):
     settings = load_settings(queue)
     if settings["coverage"] and not Path(settings["coverage"]).is_file():
         sys.exit(f"the coverage map {settings['coverage']} doesn't exist")
-    found = subprocess.run(
-        ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
-        capture_output=True, text=True,
-    )
-    return {**settings, "commit": found.stdout.strip()}
+    pin = queue / "commit.json"
+    if not pin.exists():
+        found = subprocess.run(
+            ["git", "rev-parse", f"{settings['commit']}^{{commit}}"], cwd=settings["repo"], check=True,
+            capture_output=True, text=True,
+        )
+        pin.write_text(json.dumps({"asked": settings["commit"], "commit": found.stdout.strip()}))
+    pinned = json.loads(pin.read_text())
+    if settings["commit"] not in pinned.values():
+        sys.exit(f"this queue ran on {pinned['commit']}; use a new queue folder for {settings['commit']}")
+    return {**settings, "commit": pinned["commit"]}
 
 
 def read_results(path):
@@ -347,7 +353,7 @@ def run_break(entry, queue, settings, flow_map, clean_runs, worker):
         return {**entry, "tests": dict.fromkeys(entry["tests"], "unclear"), "caught_by": {}}
     started = time.monotonic()
     tests, also_run = entry["tests"], entry.get("also_run", [])
-    result = {**entry, "commit": settings["commit"]}
+    result = {**entry}
     tree = queue / "trees" / str(worker)
     path = (tree / entry["path"]).resolve()
     source = None
@@ -632,11 +638,11 @@ def locate_code(source, row):
 
 
 def build_saved_break(source, tests, row, flow):
-    """The id changes with the commit and the flow tests, so an old result is never reused."""
+    """The id changes with the flow tests, so an old result is never reused."""
     entry = {key: row[key] for key in ("path", "old", "new")} | {
         "tests": tests, "also_run": [test for test in row["also_run"] if source.get_test_fingerprint(test)],
     }
-    return {"id": f"saved-{hash_text(json.dumps([entry, source.settings['commit'], flow]))}", **entry}
+    return {"id": f"saved-{hash_text(json.dumps([entry, flow]))}", **entry}
 
 
 def read_plan(queue):
@@ -698,8 +704,6 @@ def save_verdicts(queue, listing):
     # Reruns of saved breaks come first, so a fresh judgment of the same break replaces them.
     for path in sorted((queue / "results").glob("*.jsonl"), key=lambda path: (path.stem != "saved", path.stem)):
         for result in read_results(path):
-            if result.get("commit") != settings["commit"]:
-                continue
             for test, verdict in result["tests"].items():
                 edit = (result.get("path"), result.get("old"), result.get("new"))
                 latest.setdefault(strip_case(test), {})[edit] = (verdict, result)

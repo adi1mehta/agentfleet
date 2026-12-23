@@ -136,6 +136,7 @@ def save_verdicts(queue, *deletes):
     listing.write_text("".join(f"{test}\n" for test in deletes))
     saved = run_script(queue, "save", str(listing))
     assert saved.returncode == 0, saved.stderr
+    return saved.stdout
 
 
 @pytest.fixture
@@ -476,20 +477,6 @@ def test_a_detached_process_is_stopped_at_the_time_limit(make_queue, tmp_path):
     assert listing.stdout.strip() in ("", "Z")
 
 
-def test_a_new_commit_is_what_gets_tested(make_queue, tmp_path):
-    queue = make_queue(workers=1)
-    test = f"{UNIT_FILE}::test_label_is_capitalized"
-    run_breaks(queue, [{"id": "a", "old": "plan.title()", "new": "plan", "tests": [test]}])
-    run_script(queue, "stop")
-    path = tmp_path / "repo" / "app" / "price.py"
-    path.write_text(APP.replace("plan.title()", "plan.capitalize()"))
-    run_git(tmp_path / "repo", "commit", "-qam", "next")
-
-    results = run_breaks(queue, [{"id": "b", "old": "plan.capitalize()", "new": "plan", "tests": [test]}])
-
-    assert results["b"]["tests"] == {test: "only_here"}
-
-
 def test_a_process_a_test_leaves_behind_is_stopped(make_queue, tmp_path):
     repo, pid_file = tmp_path / "repo", tmp_path / "pid"
     (repo / "tests" / "test_server.py").write_text(
@@ -703,20 +690,29 @@ def test_a_copy_of_the_code_or_test_does_not_carry_the_verdict(pruned, tmp_path)
     ]
 
 
-def test_a_new_commit_does_not_reuse_old_reruns(pruned, tmp_path):
+def test_a_queue_stays_on_the_commit_it_first_ran_on(pruned, make_queue, tmp_path):
     repo = tmp_path / "repo"
     change_repo(repo, UNIT_FILE, "def test_label_is_capitalized():\n", "def test_label_is_capitalized():\n    assert 1\n")
     plan_prune(pruned, LABEL)
     run_saved_breaks(pruned)
-    assert plan_prune(pruned, LABEL) == []
-    run_script(pruned, "stop")
     change_repo(repo, UNIT_FILE, "    assert 1\n", "    return\n")
 
-    save_verdicts(pruned)
     assert plan_prune(pruned, LABEL) == []
-    run_saved_breaks(pruned)
+    assert "2 verdicts saved" in save_verdicts(pruned)
+    later = make_queue("later")
+    plan_prune(later, LABEL)
+    run_saved_breaks(later)
+    assert plan_prune(later, LABEL) == [LABEL]
 
-    assert plan_prune(pruned, LABEL) == [LABEL]
+
+def test_a_queue_refuses_a_different_commit(pruned, tmp_path):
+    plan_prune(pruned, LABEL)
+    settings = json.loads((pruned / "queue.json").read_text())
+    (pruned / "queue.json").write_text(json.dumps({**settings, "commit": "HEAD~0"}))
+
+    refused = run_script(pruned, "start")
+    assert refused.returncode == 1
+    assert "use a new queue folder" in refused.stderr
 
 
 def test_folders_and_worktrees_find_their_own_verdicts(pruned, make_queue, tmp_path):
