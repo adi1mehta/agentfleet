@@ -48,6 +48,11 @@ CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 {quote}
 
 If it isn't right, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
+MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
+CLOSED_NOTICE = (
+    "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
+    "Otherwise ask the user why it was closed, and clean up to match:"
+)
 
 
 def read_running_sessions():
@@ -112,26 +117,27 @@ def refresh_pull_requests(db, new_only):
         pull_request = read_pull_request(row["url"])
         with db:
             if pull_request.get("state") in ("MERGED", "CLOSED"):
-                fleet_log.close_pull_request(db, row)
+                fleet_log.close_pull_request(db, row, pull_request["state"].lower())
             elif pull_request.get("title"):
                 fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
 
 
-def refresh_fleet(new_pull_requests_only):
+def refresh_fleet(orders, new_pull_requests_only):
     db = fleet_log.open_log()
     with db:
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
+    orders.note_notices({row["session_id"] for row in fleet_log.list_untold(db) if not row["returned"]})
     db.close()
 
 
-def poll_forever():
+def poll_forever(orders):
     last_pr_check = time.time()
     while True:
         time.sleep(SHIP_POLL_SECONDS)
         due = time.time() - last_pr_check >= PR_POLL_SECONDS
         try:
-            refresh_fleet(new_pull_requests_only=not due)
+            refresh_fleet(orders, new_pull_requests_only=not due)
         except Exception:
             traceback.print_exc()
         if due:
@@ -223,6 +229,15 @@ class AnswerDesk:
         return 200
 
 
+def write_notice(rows):
+    sections = [
+        "\n".join([heading, *dict.fromkeys(row["url"] for row in rows if row["outcome"] == outcome)])
+        for outcome, heading in (("merged", MERGED_NOTICE), ("closed", CLOSED_NOTICE))
+        if any(row["outcome"] == outcome for row in rows)
+    ]
+    return "\n\n".join(sections)
+
+
 def write_check_order(step):
     text = f"{step['title']}\nHow: {step['options']['how']}\nAfter it: {step['options']['check']}"
     quote = "\n".join(f"> {line}" for line in text.splitlines())
@@ -234,7 +249,8 @@ class OrderDesk:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.orders, self.asked_at = [], {}
+        # The ships with a notice waiting in the fleet log, so a waiting hook opens the log only for them.
+        self.orders, self.asked_at, self.notice_sessions = [], {}, set()
 
     def note_listener(self, session_id):
         with self.lock:
@@ -267,6 +283,18 @@ class OrderDesk:
     def list_orders(self):
         with self.lock:
             return list(self.orders)
+
+    def note_notices(self, session_ids):
+        with self.lock:
+            self.notice_sessions = set(session_ids)
+
+    def check_notice(self, session_id):
+        with self.lock:
+            return session_id in self.notice_sessions
+
+    def forget_notice(self, session_id):
+        with self.lock:
+            self.notice_sessions.discard(session_id)
 
     def find_next_order(self, session_id, since=0):
         return next((order for order in self.list_orders() if order["session_id"] == session_id and order["sent_at"] >= since), None)
@@ -318,7 +346,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         # Read the orders before the messages, so a step whose check is taken in between stays off the list.
         queued = self.server.orders.list_orders()
         state = fleet_log.read_fleet(db)
-        orders = [fleet_log.describe_order(db, order) for order in queued]
+        orders = [fleet_log.describe_order(db, order) for order in queued] + fleet_log.list_notices(db)
         db.close()
         state["messages"] = [message for message in state["messages"] if message["id"] not in {order["step_id"] for order in queued}]
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
@@ -400,8 +428,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return
         desk = self.server.orders
         desk.note_listener(session_id)
-        order = None
-        if desk.find_next_order(session_id):
+        reply = {}
+        if desk.find_next_order(session_id) or desk.check_notice(session_id):
             db = fleet_log.open_log()
             with db:
                 # Wait for the log before taking the order, so you can take it back until it goes.
@@ -409,10 +437,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 desk.drop_outdated_checks(fleet_log.list_open_steps(db))
                 if fleet_log.check_between_turns(db, session_id):
                     order = desk.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
-                if order:
-                    fleet_log.record_order(db, session_id, order)
+                    if order:
+                        fleet_log.record_order(db, session_id, order)
+                        reply = {"order": order["text"]}
+                    elif notice := fleet_log.take_notice(db, session_id):
+                        desk.forget_notice(session_id)
+                        reply = {"order": write_notice(notice), "notice": True}
             db.close()
-        self.send_json(200, {"order": order["text"]} if order else {})
+        self.send_json(200, reply)
 
     def queue_order(self, session_id, text):
         if not (isinstance(text, str) and text.strip()):
@@ -426,6 +458,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         return 200
 
     def cancel_order(self, session_id, order_id):
+        if isinstance(order_id, str) and re.fullmatch(r"notice(-\d{1,18})+", order_id):
+            db = fleet_log.open_log()
+            with db:
+                told = fleet_log.mark_notices_told(db, session_id, [int(entry_id) for entry_id in order_id.split("-")[1:]])
+            db.close()
+            return 200 if told else 409
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
 
     def finish_step(self, step_id):
@@ -499,10 +537,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=1701)
     port = parser.parse_args().port
-    refresh_fleet(new_pull_requests_only=False)
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
     server.desk, server.orders, server.start_id = AnswerDesk(), OrderDesk(), secrets.token_hex(8)
-    threading.Thread(target=poll_forever, daemon=True).start()
+    refresh_fleet(server.orders, new_pull_requests_only=False)
+    threading.Thread(target=poll_forever, args=(server.orders,), daemon=True).start()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
     server.serve_forever()
