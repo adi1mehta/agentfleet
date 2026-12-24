@@ -1674,6 +1674,16 @@ def test_a_ship_that_left_before_the_merge_is_not_told_when_resumed(fleet):
         assert (bridge.read_fleet()["orders"], resumed.poll()) == ([], None)
 
 
+def test_a_ship_that_vanished_without_ending_is_not_told(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    open_pull_request(fleet, 42)
+    start_orders_hook_before_bridge(fleet).kill()
+    fleet.set_running_sessions()
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["orders"] == []
+
+
 def test_a_ship_with_no_hook_waiting_for_orders_is_not_told_later(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     open_pull_request(fleet, 42)

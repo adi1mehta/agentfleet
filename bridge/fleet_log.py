@@ -286,10 +286,13 @@ def close_pull_request(db, pull_request, state):
         report["id"] for report in reports
         if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])
     ]
-    clear_messages(db, [pull_request["id"], *mentions])
-    ship = read_ship(db, session_id)
-    told_at = None if ship and ship["orders_hook"] else time.time()
-    db.execute("UPDATE entries SET outcome = ?, told_at = ? WHERE id = ?", (state, told_at, pull_request["id"]))
+    clear_messages(db, mentions)
+    ship, now = read_ship(db, session_id), time.time()
+    # You may have dismissed it while GitHub was asked, and then its ship isn't told.
+    db.execute(
+        "UPDATE entries SET resolved_at = ?, outcome = ?, told_at = ? WHERE id = ? AND resolved_at IS NULL",
+        (now, state, None if ship and ship["orders_hook"] else now, pull_request["id"]),
+    )
 
 
 def list_untold_pull_requests(db, session_id=None):
