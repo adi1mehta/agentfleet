@@ -25,6 +25,12 @@ const listShipMessages = session => fleet.messages.filter(message => checkShipMe
 const MACHINE_PLACE = "/";
 const describePlace = repo => repo === MACHINE_PLACE ? "on this machine" : `at ${repo}`;
 const listNames = names => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
+// A reply on a step goes to the ship you zoomed to if it waits on the step, else to its writer, else to any waiting ship that takes orders.
+const findStepShip = step => {
+  const listening = step.waiters.filter(waiter => waiter.listening);
+  const ship = step.waiters.find(waiter => waiter.session_id === view.session) || listening.find(waiter => waiter.session_id === step.session_id) || listening[0];
+  return ship?.session_id || step.session_id;
+};
 const checkWaiting = message => fleet.messages.some(({ id }) => id === message.id);
 
 function countKinds(messages) {
@@ -320,7 +326,7 @@ function drawEmptyReader(card) {
 }
 
 function drawReader() {
-  const { open, talking } = view, session = talking || open?.session_id;
+  const { open, talking } = view, session = talking || (open?.kind === "step" ? findStepShip(open) : open?.session_id);
   const color = talking || !open ? "line" : findKind(open);
   document.querySelector("main").toggleAttribute("data-talking", Boolean(talking));
   findElement("reader").style.setProperty("--kind", `var(--${color})`);

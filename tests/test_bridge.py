@@ -3421,6 +3421,43 @@ def test_a_reply_typed_on_a_step_names_the_step(fleet, open_page):
         expect_text(page.locator("#card"), "Revoke the test API key")
 
 
+def test_a_reply_on_a_step_goes_to_the_ship_you_zoomed_to(fleet, open_page):
+    start_two_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.run_command("step", "join", step_id, session="s2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        fleet.start_orders_hook()
+        waiting = fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        page.locator("#scene").get_by_role("button", name="Show only api").click()
+        page.locator("#scene").get_by_role("button", name="Show only search").click()
+        page.locator(".row-title", has_text="Revoke the test API key").click()
+        box = page.get_by_role("textbox", name="Orders for search")
+        box.fill("Revoked it")
+        box.press("Enter")
+        assert f'About step {step_id}, "Revoke the test API key":\n\nRevoked it\n' in fleet.read_order(waiting)
+
+
+def test_a_reply_on_a_step_its_writer_left_goes_to_a_ship_still_waiting(fleet, open_page):
+    start_two_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.run_command("step", "join", step_id, session="s2")
+    fleet.run_command("step", "leave", step_id, "Search covers it")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        fleet.start_orders_hook()
+        waiting = fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        page.locator(".row-title", has_text="Revoke the test API key").click()
+        box = page.get_by_role("textbox", name="Orders for search")
+        box.fill("Revoked it")
+        box.press("Enter")
+        assert f'About step {step_id}, "Revoke the test API key":\n\nRevoked it\n' in fleet.read_order(waiting)
+
+
 def test_a_check_stays_queued_and_out_of_the_order_box_when_the_bridge_restarts(fleet, open_page):
     start_two_ships(fleet, "busy")
     fleet.file_step()

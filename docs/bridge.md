@@ -125,7 +125,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 
 ## Sending orders
 
-The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or that you zoomed to. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. An order sent while a step is open starts with the step it answers, `About step 12, "Revoke the test API key":`, since the ship may have filed it long before. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, the same in every tab and after a reload.
+The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or that you zoomed to. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. An order sent while a step is open starts with the step it answers, `About step 12, "Revoke the test API key":`, since the ship may have filed it long before. It goes to the ship you zoomed to if that ship waits on the step, else to the session that wrote the step's text, else to any waiting ship that takes orders. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, the same in every tab and after a reload.
 
 | You see | It means |
 |---|---|
