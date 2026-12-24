@@ -61,8 +61,8 @@ function drawAllPlanets(scene) {
   const machine = fleet.messages.filter(message => findRepo(message) === MACHINE_PLACE);
   if (!machine.length) return;
   const picture = drawPlace([0, 0], { id: "starbase", name: "This machine" }, countKinds(machine), () => zoomTo(MACHINE_PLACE), scene);
-  // The top left corner stays clear of the planets, however many there are.
-  Object.assign(picture.parentElement.style, { left: "60px", top: "52px" });
+  // The top left corner, below the tabs, stays clear of the planets, however many there are.
+  Object.assign(picture.parentElement.style, { left: "60px", top: "104px" });
   makeElement("span", { class: "starbase", "aria-hidden": "true" }, picture);
 }
 

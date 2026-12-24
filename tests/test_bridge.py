@@ -3337,6 +3337,7 @@ def test_a_step_card_names_its_waiting_ships_and_a_machine_step_waits_at_the_sta
         wait_for_titles(page, "Sign in to the deploy tool")
         expect_text(page.locator("#trail"), "This machine")
         expect_text(page.locator("#reader-heading"), "on this machine")
+        page.get_by_role("searchbox", name="Search this machine").wait_for()
         page.locator("#card").get_by_role("button", name="Done", exact=True).click()
         expect_text(page.locator("#undo-bar"), "Done. search checks it.")
         page.locator("#scene").get_by_role("button", name=re.compile("^Show only This machine")).wait_for(state="detached")

@@ -257,7 +257,7 @@ function drawInbox() {
     redrawElement("rows", [view.planet, view.session, fleet.ships], drawShipList);
     return;
   }
-  const search = findElement("search"), place = findShip(view.session)?.name || view.planet || "all planets";
+  const search = findElement("search"), place = findShip(view.session)?.name || (view.planet === MACHINE_PLACE ? "this machine" : view.planet) || "all planets";
   search.placeholder = `Search ${place}`;
   search.setAttribute("aria-label", `Search ${place}`);
   redrawElement("tabs", [view.tab, countKinds(fleet.messages.filter(matchZoom))], drawTabs);
