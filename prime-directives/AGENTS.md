@@ -188,11 +188,17 @@ Existing code is not evidence of the standard.
   decision from me; otherwise mention it to me. One that would grow the diff by
   more than about half is probably its own PR.
 
-**When I say "merged":** remove the worktree, branch and test databases; pull
-`develop`; move the issue to Dev Done, and the runbook row if there is one; then
-name the next agreed item and wait for my go (fail: "wait dont just start the next
-issue! let me merge stuff"). Other sessions' branches and worktrees are theirs to
-clean. **When I say "released":** move the release's issues to Done.
+**When I say "merged",** or the bridge tells you a pull request of yours merged:
+remove the worktree, branch and test databases; pull `develop`; move the issue to
+Dev Done, and the runbook row if there is one; then name the next agreed item and
+wait for my go (fail: "wait dont just start the next issue! let me merge stuff").
+Other sessions' branches and worktrees are theirs to clean. **When one closes
+without merging,** ask me why in the picker, unless you closed it, and clean up to
+match: replaced by another PR, remove its worktree and branch; the approach is
+dropped, also move the issue back to where it was before work started; dropped
+with its issue, also cancel the issue and drop its TODOs; closed by mistake or to
+reopen, keep everything. **When I say "released":** move the release's issues to
+Done.
 
 ## Captain's log
 

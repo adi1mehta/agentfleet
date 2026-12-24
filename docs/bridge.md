@@ -61,6 +61,7 @@ Above a message or a conversation, the reader has a button for each pull request
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
 | A step, with how to do it and what you should see after | A session that runs `agentfleet step`, also while the bridge is off | You press Done or Dismiss, or a session closes it with `agentfleet step close`. Reading it, your prompts, its session's exit and a restart of the bridge leave it |
 | A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link. When the output kept no link, as with `\| tail -1`, the hook asks `gh pr view` for the open pull request of the command's `--head` branch in its `--repo`, if GitHub made it in the last 10 minutes. It asks from the folder of the last `cd` before `gh pr create` in the command, or else from the session's folder, so it finds a pull request a ship opened in another repo. Its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
+| "From the bridge" above a ship's order box, with the links of its pull requests that merged or closed | The check that finds a pull request merged or closed, for the session that opened it, when a hook of that session waits for orders | The ship takes it when its turn ends, after any order you typed; you press ×; or, when the session exits or an API error ends its turn first, it moves under the list as "Not taken" until you dismiss it |
 | How a pull request stands, its size and description | `gh pr view`, with its title and then about once a minute | Each check replaces it; a check that fails keeps the last answer |
 | A page link above a ship's messages | `PostToolUse` on a Claude tool that creates or changes a page: `Artifact`, or an MCP tool ending in `publish_files`, `publish_version`, `edit_version` or `create_from_type`, whose result has the page's link, title and version. Only `https://claude.ai/` links show | Never; it shows while its ship is on the map. A change moves the page to the front, also one whose result leaves out the title because others wrote part of the page |
 | A report | `Stop`: a final message with no question, or one that goes back to the ship because it leaves you a step; or `StopFailure`: the API error that ended the turn | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits |
@@ -101,7 +102,7 @@ It opens at the latest message, or at the first line of a finished reply that is
 | Small gray text | A note the ship wrote between tool calls |
 | "14 steps" | That many tool calls; their input and output are not shown |
 | A filled block under a gray question | Your answer to a picker, given here or in the terminal |
-| "A background task finished", "Another session sent a message" | What started the turn when it wasn't you |
+| "A background task finished", "Another session sent a message", "The bridge said a pull request merged or closed" | What started the turn when it wasn't you |
 
 The text comes from the session's transcript, which Claude Code keeps under `~/.claude/projects/`. When the bridge can't find or read it, the conversation shows the ship's last report instead. A record in a form it doesn't know is left out.
 
@@ -122,17 +123,19 @@ The box at the bottom of the reader sends orders to the ship you are looking at:
 | "Orders for checkout" | The ship is between turns. It takes the order within about a second, goes under way and shows the order as its last |
 | "Orders for checkout, once its turn ends" | The ship is working, or waits on your answer. Orders wait above the box, marked "Queued", and go one per turn in the order you sent them |
 | × on a queued order | It goes back in the box, unless the ship has just taken it |
+| "From the bridge" above the box | A pull request of this ship merged or closed, and the bridge tells the ship when its turn ends. × drops it, and the ship isn't told |
 | "Reply in the terminal" | No hook of this ship waits for orders: it doesn't run in a terminal, or it was open when `setup` registered `wait-for-bridge-orders.py` and has had no prompt since. The box comes back after your next prompt there, and text you had typed shows above this line until then |
 
 - **An order is work, never your approval.** The session reads it as an order typed on the bridge that approves nothing, and Claude Code labels it the same way. So before something that needs your yes, such as deleting a folder, the ship hails you with a picker, also when your order was only "yes".
 - **An order clears what it answers:** the ship's question and the reports that were there when you sent it. A report that arrives while the order waits stays unread.
+- **The bridge tells a ship when its pull request merges or closes.** One notice lists every link since the ship was last told, merged apart from closed. It says nobody typed it, and asks the ship to do its steps for a merge, or for a close to ask you why unless it closed the pull request itself. Unlike an order, it leaves the ship's question, reports and last order as they are, and it waits through a restart of the bridge.
 - **Esc ends a turn too.** When you interrupt a ship in the terminal, its next queued order starts within about five seconds. Take it back first if you don't want that.
 - **An order that can't run any more shows under the list** as "Not taken by checkout". That happens when its session exits or you clear it, when `claude agents` leaves the session out even once while it runs, and when an API error, such as a usage limit, ends the turn it waited for. It never runs by itself after that, also when you resume the session. "Take back" puts it in the ship's box; once the ship is gone the button is "Dismiss".
 - **A question left in a reply comes back as a picker.** When a turn would end on one, the ship is told to ask it again with `AskUserQuestion`, and stays under way until it does. A ship that finds no question in its reply says so, and the list shows that reply with what it added.
 
 ## Restarting the bridge keeps ships in reach
 
-The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone.
+The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone. Notices are kept in the fleet log, so they wait for their ships; a pull request that merged while the bridge was off is noticed at the next start.
 
 ## Known limits
 
@@ -148,6 +151,7 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **Two repos whose folders have the same name are one planet,** so a step with the same title in both is one step, with the text of the last one filed.
 - **A command run together with others can need your approval,** for example `agentfleet steps; echo "$?"`. By itself it never does.
 - **A pull request leaves the list with its ship.** It comes back if you resume the session, and so do the ship's pages.
+- **A ship is told about its pull request only if a hook of it waits for orders when the bridge sees it merge or close.** A session that has exited, or runs in an editor, isn't told, also once you resume it or a hook starts later. Only the session that opened the pull request is told.
 - **Only pages made with Claude's own tools show above a ship's messages,** not a file it wrote or a page it put on another site.
 - **A command that opens a pull request without printing its link, and without `--head`,** is looked up on the branch checked out in the session's folder, so one opened from another folder is missed.
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.
