@@ -13,6 +13,7 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import briefings
 import fleet_log
 import transcript
 
@@ -37,11 +38,13 @@ PR_FIELDS = "state,title,body,isDraft,mergeable,mergeStateStatus,additions,delet
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
 RUNNING_CHECKS = ("", "PENDING", "EXPECTED")
 SHIP_POLL_SECONDS = 5
+BRIEFING_POLL_SECONDS = 2
 PR_POLL_SECONDS = 60
 WAIT_SECONDS = 5
 MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\d{1,15}))?$")
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
+BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 
@@ -81,7 +84,7 @@ def refresh_ships(db):
     db.execute("BEGIN IMMEDIATE")
     seen = fleet_log.list_updated_ships(db, since=asked_at)
     for session in sessions:
-        if session["sessionId"] in seen:
+        if session["sessionId"] in seen or briefings.check_own_session(session.get("cwd")):
             continue
         seen.add(session["sessionId"])
         fleet_log.save_ship(
@@ -92,6 +95,54 @@ def refresh_ships(db):
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
         if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
+
+
+class BriefingDesk:
+    """Which ship's briefing is being written, and the ships you opened that want theirs now."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.wanted = set()
+        self.updating = None
+
+    def ask_update(self, session_id):
+        with self.lock:
+            self.wanted.add(session_id)
+        self.wake.set()
+
+    def list_updating(self):
+        with self.lock:
+            return {self.updating} - {None}
+
+    def take_wanted(self):
+        with self.lock:
+            wanted, self.wanted = self.wanted, set()
+            return wanted
+
+    def mark_updating(self, session_id):
+        with self.lock:
+            self.updating = session_id
+
+
+def brief_forever(desk):
+    """Write the briefings that are due, one model call at a time."""
+    while True:
+        try:
+            wanted = desk.take_wanted()
+            db = fleet_log.open_log()
+            due = briefings.find_due_ships(db, time.time(), wanted)
+            db.close()
+            for session_id in due:
+                desk.mark_updating(session_id)
+                try:
+                    briefings.update_briefing(session_id)
+                finally:
+                    desk.mark_updating(None)
+        except Exception:
+            traceback.print_exc()
+        desk.wake.wait(BRIEFING_POLL_SECONDS)
+        desk.wake.clear()
 
 
 def read_pull_request(url):
@@ -356,11 +407,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state = fleet_log.read_fleet(db)
         orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
         orders += fleet_log.list_notices(db) + [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
+        state["briefings"] = briefings.list_briefings(db, time.time(), self.server.briefings.list_updating())
         db.close()
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], orders=[])
+            state.update(messages=[], orders=[], briefings=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
@@ -411,6 +463,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
+        elif BRIEFING_PATH.match(self.path):
+            self.server.briefings.ask_update(BRIEFING_PATH.match(self.path).group(1))
+            self.send_body(202, "text/plain", b"asked")
+        elif self.path == "/api/today":
+            self.send_json(200, briefings.write_day_summary())
         elif self.path == "/api/entries/resolve":
             self.change_entries(body.get("ids"), fleet_log.clear_messages)
         elif self.path == "/api/entries/restore":
@@ -552,8 +609,9 @@ def main():
     orders = OrderDesk()
     refresh_fleet(orders, new_pull_requests_only=False)
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
-    server.desk, server.orders, server.start_id = AnswerDesk(), orders, secrets.token_hex(8)
+    server.desk, server.orders, server.briefings, server.start_id = AnswerDesk(), orders, BriefingDesk(), secrets.token_hex(8)
     threading.Thread(target=poll_forever, args=(orders,), daemon=True).start()
+    threading.Thread(target=brief_forever, args=(server.briefings,), daemon=True).start()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
     server.serve_forever()

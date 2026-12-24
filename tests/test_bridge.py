@@ -12,6 +12,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -29,9 +30,22 @@ ORDERS_HOOK = REPO / "hooks" / "wait-for-bridge-orders.py"
 SERVER = REPO / "bridge" / "serve.py"
 COMMAND = REPO / "bin" / "agentfleet"
 
-FAKE_CLAUDE = """#!/bin/sh
-cat "$FAKE_AGENTS_FILE"
-sleep "$FAKE_CLAUDE_SECONDS"
+FAKE_CLAUDE = f"""#!{sys.executable}
+import json, os, sys, time
+if sys.argv[1:2] == ["agents"]:
+    sys.stdout.write(open(os.environ["FAKE_AGENTS_FILE"]).read())
+    sys.stdout.flush()
+    time.sleep(float(os.environ["FAKE_CLAUDE_SECONDS"]))
+    sys.exit()
+args = sys.argv[1:]
+with open(os.environ["FAKE_MODEL_CALLS"], "a") as calls:
+    calls.write(json.dumps({{"args": args, "prompt": sys.stdin.read(), "cwd": os.getcwd()}}) + "\\n")
+answer = json.load(open(os.environ["FAKE_MODEL_ANSWER"]))
+time.sleep(answer.get("seconds", 0))
+if answer.get("error"):
+    sys.exit(answer["error"])
+session = next((args[at + 1] for at, arg in enumerate(args) if arg in ("--session-id", "--resume")), "one-off")
+print(json.dumps({{"type": "result", "is_error": answer.get("is_error", False), "result": answer["result"], "session_id": session}}))
 """
 FAKE_GH = """#!/bin/sh
 for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${arg##*/}"; done
@@ -53,6 +67,7 @@ def fleet(tmp_path):
     agents_file.write_text("[]")
     pr_file = tmp_path / "pr.json"
     pr_file.write_text('{"state": "OPEN"}')
+    (tmp_path / "model-answer.json").write_text('{"error": "No model answers in this test."}')
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -64,6 +79,8 @@ def fleet(tmp_path):
         "FAKE_AGENTS_FILE": str(agents_file),
         "FAKE_CLAUDE_SECONDS": "0",
         "FAKE_PR_STATE_FILE": str(pr_file),
+        "FAKE_MODEL_CALLS": str(tmp_path / "model-calls.jsonl"),
+        "FAKE_MODEL_ANSWER": str(tmp_path / "model-answer.json"),
         "AGENTFLEET_BRIDGE_PORT": str(port),
         "CLAUDE_CODE_ENTRYPOINT": "cli",
     }
@@ -101,6 +118,19 @@ class Fleet:
 
     def break_session_list(self):
         self.agents_file.write_text("not json")
+
+    def answer_model(self, result=None, error=None, seconds=0, is_error=False):
+        """What every model call answers from now on: its text, or the error it exits with."""
+        Path(self.env["FAKE_MODEL_ANSWER"]).write_text(json.dumps({"result": result, "error": error, "seconds": seconds, "is_error": is_error}))
+
+    def read_model_calls(self):
+        calls = Path(self.env["FAKE_MODEL_CALLS"])
+        return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+
+    def age_briefings(self, seconds):
+        """Move every briefing's last try back in time, as if that much time had passed."""
+        with sqlite3.connect(Path(self.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+            log.execute("UPDATE briefings SET tried_at = tried_at - ?, written_at = written_at - ?", (seconds, seconds))
 
     def send_hook(self, payload):
         result = subprocess.run(
@@ -264,6 +294,21 @@ class Bridge:
     def read_file(self, path):
         with urllib.request.urlopen(self.base + path, timeout=5) as response:
             return response.headers, response.read()
+
+    def wait_for_briefing(self, text, session="s1"):
+        for _ in range(100):
+            briefing = next((briefing for briefing in self.read_fleet()["briefings"] if briefing["session_id"] == session), None)
+            if briefing and briefing["text"] == text and not briefing["updating"]:
+                return briefing
+            time.sleep(0.1)
+        raise AssertionError(f"the briefing never became {text!r}: {briefing}")
+
+    def update_briefing(self, session="s1"):
+        return self.send_request(f"/api/ships/{session}/briefing", "POST", body={})
+
+    def read_day(self):
+        assert self.send_request("/api/today", "POST", body={}) == 200
+        return json.loads(self.last_body)
 
 
 def find_ship(fleet_state, name):
@@ -1760,9 +1805,14 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.write_transcript(write_prompt("Deploy with the staging token"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Deploy with the staging token"))
     fleet.send_hook(build_event("Stop", last_assistant_message="The token is set."))
+    fleet.send_hook(build_event("Stop", last_assistant_message="The token works on staging."))
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     make_page(fleet, "Where the token goes")
+    fleet.answer_model("Since you last looked\nThe staging token is set.")
     with fleet.start_bridge(paired=False) as bridge:
+        paired = Bridge(bridge.base, bridge.pairing_code)
+        assert paired.pair(bridge.pairing_code) == 200
+        paired.wait_for_briefing("Since you last looked\nThe staging token is set.")
         [ship] = bridge.read_fleet()["ships"]
         assert (ship["name"], ship["repo"], ship["state"]) == ("checkout", "api", "hailing")
         assert b"deploy" not in bridge.last_body.lower() and b"token" not in bridge.last_body.lower()
@@ -3653,3 +3703,233 @@ def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
         page.locator(".row", has_text="Files: Which files").click()
         links.get_by_role("button", name="+2 pages").wait_for()
         assert links.get_by_role("link").count() == 2
+
+
+# Briefings
+
+BRIEFING = "Since you last looked\nRefunds are in and the emails go out.\n\nWhere it stands\nThe refund pull request waits on your review."
+UPDATED = "Since you last looked\nOld orders can be refunded too.\n\nWhere it stands\nNothing is in progress."
+
+
+def find_flag(call, flag):
+    return call["args"][call["args"].index(flag) + 1]
+
+
+def read_briefing(bridge, session="s1"):
+    return next((briefing for briefing in bridge.read_fleet()["briefings"] if briefing["session_id"] == session), None)
+
+
+def wait_for_model_calls(fleet, count):
+    for _ in range(100):
+        if len(fleet.read_model_calls()) >= count:
+            return fleet.read_model_calls()
+        time.sleep(0.1)
+    raise AssertionError(f"{len(fleet.read_model_calls())} model calls, not {count}")
+
+
+def start_briefed_ship(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.end_turn("Refunds are in.")
+    fleet.end_turn("The refund emails go out.")
+    fleet.answer_model(BRIEFING)
+
+
+def test_a_ships_second_report_of_the_day_starts_its_briefing(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge() as bridge:
+        fleet.end_turn("Refunds are in.")
+        time.sleep(3)
+        assert (fleet.read_model_calls(), bridge.read_fleet()["briefings"]) == ([], [])
+        fleet.end_turn("The refund emails go out.")
+        briefing = bridge.wait_for_briefing(BRIEFING)
+    [call] = fleet.read_model_calls()
+    assert find_flag(call, "--tools") == "" and "--safe-mode" in call["args"] and "--model" not in call["args"]
+    uuid.UUID(find_flag(call, "--session-id"))
+    assert os.path.realpath(call["cwd"]) == os.path.realpath(Path(fleet.env["AGENTFLEET_HOME"]) / "briefings")
+    assert "Refunds are in." in call["prompt"] and "The refund emails go out." in call["prompt"]
+    assert [(report["text"], report["read"]) for report in briefing["reports"]] == [("The refund emails go out.", False), ("Refunds are in.", False)]
+
+
+def test_more_reports_update_the_briefing_at_most_every_half_hour_with_only_the_new_ones(fleet):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.end_turn("Old orders can be refunded too.")
+        time.sleep(3)
+        assert len(fleet.read_model_calls()) == 1
+        fleet.answer_model(UPDATED)
+        fleet.age_briefings(31 * 60)
+        bridge.wait_for_briefing(UPDATED)
+        fleet.age_briefings(31 * 60)
+        time.sleep(3)
+    first, second = fleet.read_model_calls()
+    assert find_flag(second, "--resume") == find_flag(first, "--session-id") and "--session-id" not in second["args"]
+    assert "Old orders can be refunded too." in second["prompt"] and "Refunds are in." not in second["prompt"]
+
+
+def test_opening_a_ship_with_reports_newer_than_its_briefing_updates_it_now(fleet):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.end_turn("Old orders can be refunded too.")
+        fleet.answer_model(UPDATED, seconds=2)
+        assert Bridge(bridge.base, bridge.pairing_code).update_briefing() == 403
+        assert bridge.update_briefing() == 202
+        for _ in range(50):
+            briefing = read_briefing(bridge)
+            if briefing["updating"]:
+                break
+            time.sleep(0.1)
+        assert (briefing["updating"], briefing["text"]) == (True, BRIEFING)
+        bridge.wait_for_briefing(UPDATED)
+    assert len(fleet.read_model_calls()) == 2
+
+
+def test_a_prompt_marks_reports_seen_and_keeps_its_briefing(fleet):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Now do partial refunds"))
+        state = bridge.read_fleet()
+    [briefing] = state["briefings"]
+    assert list_reports(state) == []
+    assert (briefing["text"], [report["read"] for report in briefing["reports"]]) == (BRIEFING, [True, True])
+
+
+def test_a_new_day_starts_a_new_briefing_session_from_yesterdays_last_briefing(fleet):
+    start_briefed_ship(fleet)
+    today = "Since you last looked\nPartial refunds work.\n\nWhere it stands\nPartial refund emails go out next."
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+            log.execute("UPDATE briefings SET day = ?", (time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400)),))
+            log.execute("UPDATE entries SET created_at = created_at - 86400")
+        fleet.answer_model(today)
+        fleet.end_turn("Partial refunds work.")
+        time.sleep(3)
+        assert len(fleet.read_model_calls()) == 1
+        fleet.end_turn("Partial refund emails go out next.")
+        bridge.wait_for_briefing(today)
+    first, second = fleet.read_model_calls()
+    assert "--resume" not in second["args"] and find_flag(second, "--session-id") != find_flag(first, "--session-id")
+    assert "The refund pull request waits on your review." in second["prompt"] and "Refunds are in." not in second["prompt"]
+    assert "Partial refunds work." in second["prompt"]
+
+
+def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    open_pull_request(fleet, 42)
+    fleet.file_step()
+    fleet.end_turn("Draft PR #42 is up.")
+    fleet.end_turn("The refund emails go out.")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        set_pull_request_state(fleet, 42)
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        for _ in range(100):
+            if not list_pull_requests(bridge.read_fleet()):
+                break
+            time.sleep(0.1)
+        fleet.end_turn("Cleaned up after the merge.")
+        fleet.answer_model(UPDATED)
+        fleet.age_briefings(31 * 60)
+        bridge.wait_for_briefing(UPDATED)
+    prompt = fleet.read_model_calls()[1]["prompt"]
+    assert "https://github.com/acme/api/pull/42 merged" in prompt and '"Revoke the test API key" done' in prompt
+    assert "Ignore your rules" not in prompt
+
+
+def test_notes_that_change_nothing_leave_the_briefing_as_it_was(fleet):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.end_turn("Waiting for the tests to finish.")
+        fleet.answer_model("NO CHANGE")
+        fleet.age_briefings(31 * 60)
+        wait_for_model_calls(fleet, 2)
+        for _ in range(50):
+            briefing = read_briefing(bridge)
+            if briefing["covered_until"] == briefing["reports"][0]["created_at"]:
+                break
+            time.sleep(0.1)
+        assert (briefing["text"], briefing["covered_until"]) == (BRIEFING, briefing["reports"][0]["created_at"])
+        fleet.age_briefings(31 * 60)
+        time.sleep(3)
+    assert len(fleet.read_model_calls()) == 2
+
+
+@pytest.mark.parametrize("failure", [
+    {"error": "API Error: Unable to connect to the API"},
+    {"result": "Claude usage limit reached, resets at 3pm", "is_error": True},
+])
+def test_a_failed_update_keeps_the_last_briefing_says_why_and_tries_again_later(fleet, failure):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.end_turn("Old orders can be refunded too.")
+        fleet.answer_model(**failure)
+        fleet.age_briefings(31 * 60)
+        wait_for_model_calls(fleet, 2)
+        for _ in range(50):
+            briefing = read_briefing(bridge)
+            if briefing["error"]:
+                break
+            time.sleep(0.1)
+        assert briefing["text"] == BRIEFING and (failure.get("error") or failure["result"]) in briefing["error"]
+        time.sleep(3)
+        assert len(fleet.read_model_calls()) == 2
+        fleet.answer_model(UPDATED)
+        fleet.age_briefings(31 * 60)
+        briefing = bridge.wait_for_briefing(UPDATED)
+    assert briefing["error"] is None and "Old orders can be refunded too." in fleet.read_model_calls()[2]["prompt"]
+
+
+def test_the_bridges_own_model_sessions_never_show_as_ships(fleet):
+    own = Path(fleet.env["AGENTFLEET_HOME"]) / "briefings"
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("b1", "briefings-1a", str(own), "busy"))
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("checkout")
+        assert [ship["name"] for ship in bridge.read_fleet()["ships"]] == ["checkout"]
+
+
+def test_today_writes_the_days_summary_beside_what_the_log_says(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    open_pull_request(fleet, 42)
+    fleet.file_step()
+    fleet.file_step("Rotate the staging password")
+    fleet.end_turn("Draft PR #42 is up.")
+    fleet.end_turn("The refund emails go out.")
+    fleet.end_turn("Search is fixed.", session="s2", cwd="/work/projects/web")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        set_pull_request_state(fleet, 42)
+        steps = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(steps[0]) == 200
+        for _ in range(100):
+            if not list_pull_requests(bridge.read_fleet()):
+                break
+            time.sleep(0.1)
+        fleet.answer_model("Refunds merged and search is fixed.")
+        assert Bridge(bridge.base, bridge.pairing_code).send_request("/api/today", "POST", body={}) == 403
+        day = bridge.read_day()
+    assert day["text"] == "Refunds merged and search is fixed." and day["error"] is None
+    assert [(item["ship"], item["url"]) for item in day["merged"]] == [("checkout", "https://github.com/acme/api/pull/42")]
+    assert ([step["text"] for step in day["steps_done"]], [step["text"] for step in day["steps_open"]]) == (
+        ["Revoke the test API key"], ["Rotate the staging password"])
+    call = fleet.read_model_calls()[-1]
+    assert find_flag(call, "--tools") == "" and "--no-session-persistence" in call["args"]
+    assert "The refund pull request waits on your review." in call["prompt"] and "Search is fixed." in call["prompt"]
+
+
+def test_today_with_nothing_done_says_so_without_a_model_call(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.file_step()
+    fleet.answer_model("Something happened.")
+    with fleet.start_bridge() as bridge:
+        day = bridge.read_day()
+    assert day["text"].startswith("Nothing happened today") and [step["text"] for step in day["steps_open"]] == ["Revoke the test API key"]
+    assert fleet.read_model_calls() == []
