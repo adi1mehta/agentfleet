@@ -6,10 +6,10 @@ const KINDS = {
   report: { group: "Reports in", tab: "Reports", describe: count => `${count} ${count === 1 ? "report" : "reports"}` },
 };
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
-const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null, screen: null, allPagesOf: null };
+const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null, screen: null, allPagesOf: null, day: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [] };
+let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [], briefings: [] };
 let lastClear = null;
 let shownMessage;
 let refreshCount = 0;
@@ -93,19 +93,41 @@ function leaveShip(nextSession) {
 function openMessage(message) {
   leaveShip(message.session_id);
   lastClear = null;
-  Object.assign(view, { open: message, talking: null });
-  if (message.kind === "report") showReport(message, true);
+  Object.assign(view, { open: message, talking: null, day: null });
+  if (message.kind === "report") openReports(message);
   drawBridge();
   const reader = findElement("reader"), report = reader.querySelector(`[data-report="${message.id}"]`);
   if (matchMedia("(max-width: 900px)").matches) reader.scrollIntoView();
   else if (view.session && report) reader.scrollTop += report.getBoundingClientRect().top - reader.getBoundingClientRect().top;
 }
 
+/** Opens a ship's reports: the one you picked, or its briefing, which counts them all as seen and keeps them folded under it. */
+function openReports(report) {
+  if (view.session || !findBriefing(report.session_id)) {
+    showReport(report, true);
+    return;
+  }
+  for (const item of listShipMessages(report.session_id).filter(({ kind }) => kind === "report")) openedReports.set(item.id, item);
+  refreshBriefing(report.session_id);
+}
+
+async function openDay() {
+  leaveShip(null);
+  const day = { loading: true };
+  Object.assign(view, { open: null, talking: null, day });
+  drawBridge();
+  const response = await callBridge("/api/today", {}).catch(() => null);
+  if (view.day !== day) return;
+  view.day = response?.ok ? await response.json() : { error: "The bridge didn't answer", merged: [], closed: [], steps_done: [], steps_open: [] };
+  drawBridge();
+}
+
 function zoomTo(planet = null, session = null) {
   const { open } = view, staysInView = !view.session && open && findRepo(open) === planet;
   leaveShip(session || (staysInView ? open.session_id : null));
   startZoom(planet, session);
-  Object.assign(view, { planet, session, words: "", talking: null, tab: "all", screen: null });
+  Object.assign(view, { planet, session, words: "", talking: null, tab: "all", screen: null, day: null });
+  if (session) refreshBriefing(session);
   findElement("search").value = "";
   findElement("rows").scrollTop = 0;
   if (view.open && !(matchZoom(view.open) && checkWaiting(view.open))) view.open = null;
@@ -124,6 +146,7 @@ function pickTab(tab) {
 
 /** Opens what waits first when nothing is open. A report never opens by itself, since opening it is what marks it read. */
 function openFirstMessage(rows = listRows()) {
+  if (view.day) return;
   view.open ||= rows.find(({ message }) => message.kind !== "report" && checkWaiting(message))?.message || null;
 }
 
@@ -222,8 +245,10 @@ function drawRow({ message, earlier }, container) {
   makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
   const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
   const text = makeElement("span", { class: "row-text" }, title);
-  makeElement("b", { text: message.title }, text);
-  if (message.preview) text.append(` ${message.preview}`);
+  const briefing = message.kind === "report" && !view.session && findBriefing(message.session_id);
+  makeElement("b", { text: briefing ? "Briefing" : message.title }, text);
+  const preview = briefing ? briefing.preview : message.preview;
+  if (preview) text.append(` ${preview}`);
   makeAge(message.created_at, title);
   const source = makeElement("div", { class: "row-source" }, row);
   if (!view.session) drawRowSource(message, source);
@@ -321,6 +346,12 @@ function drawEmptyReader(card) {
   makeElement("h2", { text: title }, message);
   for (const text of lines.filter(Boolean)) makeElement("p", { class: "hint", text }, message);
   if (!fleet.paired || !findShip(view.session)) return;
+  const briefing = findBriefing(view.session);
+  if (briefing) {
+    drawBriefing(briefing, message);
+    const list = makeElement("div", { class: "reports" }, message);
+    for (const report of briefing.reports) drawReport(report, list);
+  }
   const actions = makeElement("div", { class: "actions" }, message);
   makeButton("Open the conversation", () => openConversation(view.session), { "data-field": "talk" }, actions);
 }
@@ -345,8 +376,10 @@ function drawReader() {
   }
   pauseClicks("card", [open?.id, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
-  const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, notices[open.id], sentAnswers.get(open.id)] : [describeEmptyReader(), view.session];
-  redrawElement("card", content, card => open ? drawMessage(open, card) : drawEmptyReader(card));
+  const briefing = findBriefing(open?.kind === "report" ? open.session_id : view.session);
+  const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, briefing, notices[open.id], sentAnswers.get(open.id)]
+    : view.day ? [view.day, countKinds(fleet.messages)] : [describeEmptyReader(), view.session, briefing, briefing && [...shownReports]];
+  redrawElement("card", content, card => open ? drawMessage(open, card) : view.day ? drawDay(view.day, card) : drawEmptyReader(card));
 }
 
 // Refresh
@@ -357,6 +390,8 @@ function drawBridge() {
   const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} at ${fleet.planets.length} ${fleet.planets.length === 1 ? "planet" : "planets"}.`;
   document.title = hails ? `(${hails}) Bridge` : "Bridge";
   findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
+  findElement("today").hidden = !fleet.paired;
+  findElement("today").setAttribute("aria-pressed", String(Boolean(view.day)));
   drawViewscreen();
   drawMap();
   drawInbox();
@@ -405,5 +440,6 @@ findElement("search").addEventListener("input", event => {
   drawBridge();
 });
 findElement("scroll").addEventListener("scroll", loadEarlierLines);
+findElement("today").addEventListener("click", openDay);
 window.addEventListener("hashchange", pairBrowser);
 pairBrowser().finally(refreshForever);

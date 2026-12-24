@@ -80,7 +80,6 @@ def read_briefing(db, session_id, day):
 
 
 def list_day_reports(db, session_id, since):
-    """The ship's reports since then, oldest first, read or not; an API error is no report."""
     return db.execute(
         "SELECT * FROM entries WHERE session_id = ? AND kind = 'report' AND created_at >= ? AND json_extract(options, '$.error') IS NULL"
         " ORDER BY created_at, id", (session_id, since),
@@ -123,7 +122,7 @@ def list_log_facts(db, session_id, since):
     return facts
 
 
-def describe_unseen(reports):
+def describe_unseen_reports(reports):
     unseen = [str(report["id"]) for report in reports if report["resolved_at"] is None]
     return f"The person hasn't seen reports {', '.join(unseen)} yet." if unseen else "The person has seen every report."
 
@@ -152,7 +151,7 @@ def write_briefing_prompt(db, session_id, now):
         ask = "Write the briefing."
     if facts:
         parts.append("From the fleet log:\n" + "\n".join(f"- {fact}" for fact in facts))
-    parts += [describe_unseen(reports), ask]
+    parts += [describe_unseen_reports(reports), ask]
     return "\n\n".join(parts), flags, reports[-1]["created_at"]
 
 

@@ -120,7 +120,6 @@ class Fleet:
         self.agents_file.write_text("not json")
 
     def answer_model(self, result=None, error=None, seconds=0, is_error=False):
-        """What every model call answers from now on: its text, or the error it exits with."""
         Path(self.env["FAKE_MODEL_ANSWER"]).write_text(json.dumps({"result": result, "error": error, "seconds": seconds, "is_error": is_error}))
 
     def read_model_calls(self):
@@ -128,7 +127,6 @@ class Fleet:
         return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
 
     def age_briefings(self, seconds):
-        """Move every briefing's last try back in time, as if that much time had passed."""
         with sqlite3.connect(Path(self.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
             log.execute("UPDATE briefings SET tried_at = tried_at - ?, written_at = written_at - ?", (seconds, seconds))
 
@@ -3933,3 +3931,54 @@ def test_today_with_nothing_done_says_so_without_a_model_call(fleet):
         day = bridge.read_day()
     assert day["text"].startswith("Nothing happened today") and [step["text"] for step in day["steps_open"]] == ["Revoke the test API key"]
     assert fleet.read_model_calls() == []
+
+
+def test_opening_a_briefing_counts_its_reports_seen_and_keeps_them_folded_under_it(fleet, open_page):
+    start_briefed_ship(fleet)
+    fleet.file_step()
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_briefing(BRIEFING)
+        row = page.locator(".row", has_text="Briefing")
+        expect_text(row, "Refunds are in and the emails go out.")
+        fleet.end_turn("Old orders can be refunded too.")
+        fleet.answer_model(UPDATED, seconds=2)
+        expect_text(row, "+2 earlier")
+        row.locator(".row-title").click()
+        card = page.locator("#card")
+        expect_text(card, "Updating with 1 new report.")
+        expect_text(card, "Nothing is in progress.")
+        assert "Updating" not in card.inner_text() and "3 since you looked" in card.inner_text()
+        assert (card.locator("[data-report]").count(), card.locator(".reports .said").count()) == (3, 0)
+
+        card.get_by_role("button", name="Revoke the test API key").click()
+        page.locator("#card").get_by_role("button", name="Dismiss").click()
+        page.locator(".row", has_text="Briefing").get_by_role("button", name="Show only checkout").click()
+        expect_text(card, "Nothing is in progress.")
+        assert len(read_report_texts(bridge)) == 3
+        page.get_by_role("button", name="All planets").click()
+        for _ in range(50):
+            if not read_report_texts(bridge):
+                break
+            page.wait_for_timeout(100)
+        assert read_report_texts(bridge) == []
+
+        page.locator("#scene").get_by_role("button", name="Show only api").click()
+        page.locator("#scene").get_by_role("button", name="Show only checkout").click()
+        expect_text(card, "Briefing of 3 reports today")
+        assert "since you looked" not in card.inner_text()
+        card.get_by_role("button", name="Refunds are in.").click()
+        assert card.locator(".reports .said").all_inner_texts() == ["Refunds are in."]
+
+
+def test_today_shows_the_days_summary_beside_the_log(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.end_turn("Refunds are in.")
+    fleet.file_step()
+    fleet.answer_model("Refunds are in, and the test key still needs revoking.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        page.get_by_role("button", name="Today", exact=True).click()
+        card = page.locator("#card")
+        expect_text(card, "Refunds are in, and the test key still needs revoking.")
+        assert "Steps still open\nRevoke the test API key, at api" in card.inner_text() and "Waiting on you now: 1 step, 1 report." in card.inner_text()

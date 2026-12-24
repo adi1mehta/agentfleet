@@ -111,34 +111,34 @@ class BriefingDesk:
             self.wanted.add(session_id)
         self.wake.set()
 
-    def list_updating(self):
+    def list_updating_ships(self):
         with self.lock:
             return {self.updating} - {None}
 
-    def take_wanted(self):
+    def take_wanted_ships(self):
         with self.lock:
             wanted, self.wanted = self.wanted, set()
             return wanted
 
-    def mark_updating(self, session_id):
+    def mark_updating_ship(self, session_id):
         with self.lock:
             self.updating = session_id
 
 
-def brief_forever(desk):
+def write_briefings_forever(desk):
     """Write the briefings that are due, one model call at a time."""
     while True:
         try:
-            wanted = desk.take_wanted()
+            wanted = desk.take_wanted_ships()
             db = fleet_log.open_log()
             due = briefings.find_due_ships(db, time.time(), wanted)
             db.close()
             for session_id in due:
-                desk.mark_updating(session_id)
+                desk.mark_updating_ship(session_id)
                 try:
                     briefings.update_briefing(session_id)
                 finally:
-                    desk.mark_updating(None)
+                    desk.mark_updating_ship(None)
         except Exception:
             traceback.print_exc()
         desk.wake.wait(BRIEFING_POLL_SECONDS)
@@ -407,7 +407,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state = fleet_log.read_fleet(db)
         orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
         orders += fleet_log.list_notices(db) + [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
-        state["briefings"] = briefings.list_briefings(db, time.time(), self.server.briefings.list_updating())
+        state["briefings"] = briefings.list_briefings(db, time.time(), self.server.briefings.list_updating_ships())
         db.close()
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
@@ -611,7 +611,7 @@ def main():
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
     server.desk, server.orders, server.briefings, server.start_id = AnswerDesk(), orders, BriefingDesk(), secrets.token_hex(8)
     threading.Thread(target=poll_forever, args=(orders,), daemon=True).start()
-    threading.Thread(target=brief_forever, args=(server.briefings,), daemon=True).start()
+    threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
     server.serve_forever()
