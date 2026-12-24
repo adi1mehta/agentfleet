@@ -19,7 +19,12 @@ let refreshCount = 0;
 const findKind = message => ({ pr: "dock", report: "report", step: "step" })[message.kind] || "hail";
 const findShip = session => fleet.ships.find(ship => ship.session_id === session);
 const findRepo = message => message.repo || findShip(message.session_id)?.repo;
-const listShipMessages = session => fleet.messages.filter(message => message.session_id === session);
+// A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
+const checkShipMessage = (message, session) => message.kind === "step" ? message.waiters.some(waiter => waiter.session_id === session) : message.session_id === session;
+const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
+const MACHINE_PLACE = "/";
+const describePlace = repo => repo === MACHINE_PLACE ? "on this machine" : `at ${repo}`;
+const listNames = names => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
 const checkWaiting = message => fleet.messages.some(({ id }) => id === message.id);
 
 function countKinds(messages) {
@@ -29,12 +34,12 @@ function countKinds(messages) {
 const describeCounts = counts => counts.map(([kind, count]) => KINDS[kind].describe(count)).join(", ");
 
 function matchZoom(message) {
-  return view.session ? message.session_id === view.session : !view.planet || findRepo(message) === view.planet;
+  return view.session ? checkShipMessage(message, view.session) : !view.planet || findRepo(message) === view.planet;
 }
 
 function matchWords(message) {
   const ship = findShip(message.session_id);
-  const details = message.kind === "step" ? Object.values(message.options) : [message.options?.body];
+  const details = message.kind === "step" ? [...Object.values(message.options), ...message.waiters.map(waiter => waiter.ship)] : [message.options?.body];
   const text = [message.title, message.text, ...details, message.url, message.ship || ship?.name, findRepo(message)].join(" ").toLowerCase();
   return view.words.toLowerCase().split(/\s+/).every(word => text.includes(word));
 }
@@ -140,8 +145,10 @@ async function finishStep(step) {
     await refreshBridge();
     return;
   }
-  const { checked_by: ship } = await response.json();
-  dropMessages([step.id], `Done. ${ship ? `${ship} checks it${findShip(step.session_id)?.in_turn ? " once its turn ends" : ""}.` : "Nobody checks it."}`, rows, open);
+  const { checked_by: ships } = await response.json();
+  const busy = step.waiters.filter(waiter => ships.includes(waiter.ship)).every(waiter => findShip(waiter.session_id)?.in_turn);
+  const when = busy ? (ships.length === 1 ? " once its turn ends" : " once their turns end") : "";
+  dropMessages([step.id], `Done. ${ships.length ? `${listNames(ships)} ${ships.length === 1 ? "checks" : "check"} it${when}.` : "Nobody checks it."}`, rows, open);
 }
 
 /** Takes messages off the page at once, with a way to undo it, and opens the next one. */
@@ -201,7 +208,7 @@ function drawRowSource(message, source) {
   } else makeElement("span", { text: `${name}, has left` }, source);
   if (!view.planet && fleet.planets.some(planet => planet.name === repo)) {
     makeButton(`at ${repo}`, () => zoomTo(repo), { "aria-label": `Show only ${repo}`, "data-field": `planet ${message.id}` }, source);
-  } else if (!view.planet) makeElement("span", { text: `at ${repo}` }, source);
+  } else if (!view.planet) makeElement("span", { text: describePlace(repo) }, source);
 }
 
 function drawRow({ message, earlier }, container) {
@@ -278,7 +285,7 @@ function drawReaderHeading(heading) {
     button.append(name);
   } else makeElement("b", { text: name }, heading);
   if (repo) {
-    const place = makeElement("span", { text: `at ${repo}, ${view.talking ? STATES[ship.state].toLowerCase() : ""}` }, heading);
+    const place = makeElement("span", { text: `${describePlace(repo)}, ${view.talking ? STATES[ship.state].toLowerCase() : ""}` }, heading);
     if (!view.talking) makeAge(view.open.created_at, place, { "data-past": "" });
   }
   if (view.talking) {
@@ -297,9 +304,9 @@ function describeEmptyReader() {
   if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
   if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];
   if (!listRows().length && fleet.messages.some(matchZoom)) return ["Nothing to open here", "The tab or the search hides the messages waiting on you.", orders];
-  if (reports) return [KINDS.report.describe(reports) + (ship ? ` from ${ship.name}` : view.planet ? ` from ${view.planet}` : ""), "Pick one in the list to read it.", orders];
+  if (reports) return [KINDS.report.describe(reports) + (ship ? ` from ${ship.name}` : view.planet ? ` ${describePlace(view.planet)}` : ""), "Pick one in the list to read it.", orders];
   if (ship) return [`${ship.name} needs nothing from you`, orders];
-  return [view.planet ? `Nothing waits on you at ${view.planet}` : "Nothing waits on you", "The next message shows up in the list."];
+  return [view.planet ? `Nothing waits on you ${describePlace(view.planet)}` : "Nothing waits on you", "The next message shows up in the list."];
 }
 
 function drawEmptyReader(card) {

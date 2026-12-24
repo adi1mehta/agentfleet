@@ -58,6 +58,12 @@ function drawAllPlanets(scene) {
       drawShip(ship, picture, { left: `calc(50% + ${Math.round(Math.cos(angle) * 72 - 19)}px)`, top: `calc(50% + ${Math.round(Math.sin(angle) * 40 - 9)}px)` });
     });
   });
+  const machine = fleet.messages.filter(message => findRepo(message) === MACHINE_PLACE);
+  if (!machine.length) return;
+  const picture = drawPlace([0, 0], { id: "starbase", name: "This machine" }, countKinds(machine), () => zoomTo(MACHINE_PLACE), scene);
+  // The top left corner stays clear of the planets, however many there are.
+  Object.assign(picture.parentElement.style, { left: "60px", top: "52px" });
+  makeElement("span", { class: "starbase", "aria-hidden": "true" }, picture);
 }
 
 function drawPlanetShips(scene, planet) {
@@ -91,7 +97,8 @@ function drawShipCloseUp(scene, planet, ship) {
 
 function drawTrail(nav) {
   const ship = findShip(view.session);
-  const steps = [["All planets"], view.planet && [view.planet, view.planet], ship && [ship.name, view.planet, view.session]].filter(Boolean);
+  const place = view.planet === MACHINE_PLACE ? "This machine" : view.planet;
+  const steps = [["All planets"], view.planet && [place, view.planet], ship && [ship.name, view.planet, view.session]].filter(Boolean);
   steps.forEach(([label, ...place], index) => {
     const here = index === steps.length - 1;
     makeButton(label, () => here || zoomTo(...place), { "aria-current": here && "true", "data-field": `step ${index}` }, nav);
@@ -103,7 +110,8 @@ function drawMap() {
   const ships = fleet.ships.map(({ session_id, name, repo, state, orders }) => [session_id, name, repo, state, orders, countKinds(listShipMessages(session_id))]);
   findElement("map").toggleAttribute("data-flying", ship?.state === "underway");
   redrawElement("trail", [view.planet, ship?.name], drawTrail);
-  redrawElement("scene", [view.planet, view.session, fleet.planets, ships], container => {
+  const machine = countKinds(fleet.messages.filter(message => findRepo(message) === MACHINE_PLACE));
+  redrawElement("scene", [view.planet, view.session, fleet.planets, ships, machine], container => {
     const scene = makeElement("div", { class: "scene" }, container);
     if (zoomMove) {
       scene.dataset.zoom = zoomMove.way;

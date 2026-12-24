@@ -21,7 +21,7 @@ PAGE_FILES = (
     "index.html", "bridge.css", "page.js", "map.js", "messages.js", "viewscreen.js", "conversation.js", "orders.js", "bridge.js",
     "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
-    "art/sky.png", "art/planets.png", "art/ships.png", "art/icons.png",
+    "art/sky.png", "art/planets.png", "art/ships.png", "art/icons.png", "art/starbase.png",
 )
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -48,6 +48,15 @@ CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 {quote}
 
 If it isn't right, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
+CLOSED_STEP_NOTICE = """A session closed a step you were waiting on. Sessions wrote the step and the reason, quoted:
+
+{quote}
+
+Why it was closed:
+
+{reason}
+
+Check for yourself that it's settled. If it isn't, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
@@ -127,7 +136,7 @@ def refresh_fleet(orders, new_pull_requests_only):
     with db:
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
-    orders.note_notices({row["session_id"] for row in fleet_log.list_untold_pull_requests(db) if not row["returned"]})
+    orders.note_notices(fleet_log.list_notice_sessions(db))
     db.close()
 
 
@@ -238,10 +247,24 @@ def write_notice(rows):
     return "\n\n".join(sections)
 
 
-def write_check_order(step):
-    text = f"{step['title']}\nHow: {step['options']['how']}\nAfter it: {step['options']['check']}"
-    quote = "\n".join(f"> {line}" for line in text.splitlines())
-    return CHECK_ORDER.format(quote=quote)
+def quote_lines(text):
+    return "\n".join(f"> {line}" for line in text.splitlines())
+
+
+def write_step_message(step):
+    """The check you asked for by pressing Done, or the reason a session closed the step."""
+    options = json.loads(step["options"])
+    quote = quote_lines(f"{step['title']}\nHow: {options['how']}\nAfter it: {options['check']}")
+    if step["outcome"] == "done":
+        return CHECK_ORDER.format(quote=quote)
+    return CLOSED_STEP_NOTICE.format(quote=quote, reason=quote_lines(step["outcome"].removeprefix("closed: ")))
+
+
+def describe_step_order(step):
+    return {
+        "id": f"step-{step['step_id']}-{step['session_id']}", "session_id": step["session_id"], "step_id": step["step_id"],
+        "notice": step["outcome"] != "done", "ship": step["ship"], "returned": bool(step["returned"]), "text": write_step_message(step),
+    }
 
 
 class OrderDesk:
@@ -249,7 +272,7 @@ class OrderDesk:
 
     def __init__(self):
         self.lock = threading.Lock()
-        # The ships with a notice waiting in the fleet log, so a waiting hook opens the log only for them.
+        # The ships with a notice or a check waiting in the fleet log, so a waiting hook opens the log only for them.
         self.orders, self.asked_at, self.notice_sessions = [], {}, set()
 
     def note_listener(self, session_id):
@@ -260,25 +283,9 @@ class OrderDesk:
         with self.lock:
             return time.time() - self.asked_at.get(session_id, 0) < WAIT_SECONDS
 
-    def add_order(self, session_id, text, step_id=None):
+    def add_order(self, session_id, text, about=None):
         with self.lock:
-            self.orders.append({"id": secrets.token_hex(8), "session_id": session_id, "step_id": step_id, "text": text, "sent_at": time.time()})
-
-    def remove_step_orders(self, step_ids):
-        with self.lock:
-            self.orders = [order for order in self.orders if order["step_id"] not in step_ids]
-
-    def list_step_ids(self):
-        return {order["step_id"] for order in self.list_orders()}
-
-    def drop_outdated_checks(self, steps):
-        """Drop the check of a step that a session closed, or filed again with other words, since you did what the old ones said."""
-        current = {(step["id"], step["session_id"], write_check_order(step)) for step in steps}
-        with self.lock:
-            self.orders = [
-                order for order in self.orders
-                if order["step_id"] is None or (order["step_id"], order["session_id"], order["text"]) in current
-            ]
+            self.orders.append({"id": secrets.token_hex(8), "session_id": session_id, "text": text, "about": about, "sent_at": time.time()})
 
     def list_orders(self):
         with self.lock:
@@ -287,6 +294,10 @@ class OrderDesk:
     def note_notices(self, session_ids):
         with self.lock:
             self.notice_sessions = set(session_ids)
+
+    def add_notices(self, session_ids):
+        with self.lock:
+            self.notice_sessions |= set(session_ids)
 
     def check_notice(self, session_id):
         with self.lock:
@@ -342,13 +353,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def send_fleet(self):
         db = fleet_log.open_log()
-        self.server.orders.drop_outdated_checks(fleet_log.list_open_steps(db))
-        # Read the orders before the messages, so a step whose check is taken in between stays off the list.
-        queued = self.server.orders.list_orders()
         state = fleet_log.read_fleet(db)
-        orders = [fleet_log.describe_order(db, order) for order in queued] + fleet_log.list_notices(db)
+        orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
+        orders += fleet_log.list_notices(db) + [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
         db.close()
-        state["messages"] = [message for message in state["messages"] if message["id"] not in {order["step_id"] for order in queued}]
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
@@ -399,14 +407,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
         elif ORDERS_PATH.match(self.path):
             session_id, cancel = ORDERS_PATH.match(self.path).groups()
-            status = self.cancel_order(session_id, body.get("id")) if cancel else self.queue_order(session_id, body.get("text"))
+            status = self.cancel_order(session_id, body.get("id")) if cancel else self.queue_order(session_id, body.get("text"), body.get("step_id"))
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
         elif self.path == "/api/entries/resolve":
             self.change_entries(body.get("ids"), fleet_log.clear_messages)
         elif self.path == "/api/entries/restore":
-            self.change_entries(body.get("ids"), self.restore_entries)
+            self.change_entries(body.get("ids"), fleet_log.restore_messages)
         else:
             self.send_body(404, "text/plain", b"not found")
 
@@ -434,27 +442,31 @@ class BridgeHandler(BaseHTTPRequestHandler):
             with db:
                 # Wait for the log before taking the order, so you can take it back until it goes.
                 db.execute("BEGIN IMMEDIATE")
-                desk.drop_outdated_checks(fleet_log.list_open_steps(db))
                 if fleet_log.check_between_turns(db, session_id):
                     order = desk.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
                     if order:
                         fleet_log.record_order(db, session_id, order)
-                        reply = {"order": order["text"]}
+                        reply = {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
                     elif notice := fleet_log.take_notice(db, session_id):
+                        reply = {"order": write_notice(notice), "notice": "pull_request"}
+                    elif step := fleet_log.take_step_message(db, session_id):
+                        reply = {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
+                    else:
                         desk.forget_notice(session_id)
-                        reply = {"order": write_notice(notice), "notice": True}
             db.close()
         self.send_json(200, reply)
 
-    def queue_order(self, session_id, text):
-        if not (isinstance(text, str) and text.strip()):
+    def queue_order(self, session_id, text, step_id=None):
+        """Queue an order you typed; one typed on a step's card names the step, since the ship may have filed it long ago."""
+        if not (isinstance(text, str) and text.strip() and (step_id is None or type(step_id) is int and 0 < step_id < 2 ** 63)):
             return 400
         db = fleet_log.open_log()
         running = fleet_log.check_ship_running(db, session_id)
+        step = step_id and fleet_log.find_open_step(db, step_id)
         db.close()
         if not (running and self.server.orders.check_listening(session_id)):
             return 409
-        self.server.orders.add_order(session_id, text.strip())
+        self.server.orders.add_order(session_id, text.strip(), f'About step {step_id}, "{step["text"]}":' if step else None)
         return 200
 
     def cancel_order(self, session_id, order_id):
@@ -464,31 +476,30 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 told = fleet_log.mark_notices_told(db, session_id, [int(entry_id) for entry_id in order_id.split("-")[1:]])
             db.close()
             return 200 if told else 409
+        if isinstance(order_id, str) and (step := re.fullmatch(r"step-(\d{1,18})-[\w-]+", order_id)):
+            db = fleet_log.open_log()
+            with db:
+                told = fleet_log.mark_step_told(db, session_id, int(step.group(1)))
+            db.close()
+            return 200 if told else 409
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
 
     def finish_step(self, step_id):
-        """Have a step's ship check it, which settles the step once the ship takes the order; with no ship to ask, settle it now."""
-        desk = self.server.orders
+        """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""
         db = fleet_log.open_log()
         with db:
             # Two clicks at once, or a session closing the step, wait for each other here.
             db.execute("BEGIN IMMEDIATE")
             step = fleet_log.find_open_step(db, step_id)
-            asked = bool(step and step["running"] and desk.check_listening(step["session_id"]))
-            open_still = step and not (asked and step_id in desk.list_step_ids())
-            if open_still and asked:
-                desk.add_order(step["session_id"], write_check_order(step), step_id)
-            elif open_still:
+            if step:
                 fleet_log.settle_step(db, step_id, "done")
+                checking = [row for row in fleet_log.list_untold_steps(db) if row["step_id"] == step_id]
         db.close()
-        if open_still:
-            self.send_json(200, {"checked_by": step["ship"] if asked else None})
-        else:
+        if not step:
             self.send_body(409, "text/plain", b"not open")
-
-    def restore_entries(self, db, ids):
-        self.server.orders.remove_step_orders(ids)
-        fleet_log.restore_messages(db, ids)
+            return
+        self.server.orders.add_notices(row["session_id"] for row in checking)
+        self.send_json(200, {"checked_by": [row["ship"] for row in checking]})
 
     def check_key(self):
         return self.server.desk.check_key(self.headers.get("X-Bridge-Key"))

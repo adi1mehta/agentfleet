@@ -79,16 +79,28 @@ function drawStepText(title, text, card) {
 }
 
 function drawStep(card, actions, step, waiting) {
-  const ship = findShip(step.session_id);
   makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
   drawStepText("How", step.options.how, card);
   drawStepText("What you should see after", step.options.check, card);
   if (!waiting) return;
-  const check = ship?.listening ? `When you press Done, ${ship.name} gets an order to check it.`
-    : ship ? `${ship.name} can't take orders right now, so nobody checks it when you press Done.`
-    : "This ship has left, so nobody checks it when you press Done.";
-  makeElement("p", { class: "hint", text: check }, card);
+  const line = makeElement("p", { class: "waiters" }, card);
+  line.append("Waiting: ");
+  step.waiters.forEach((waiter, index) => {
+    if (index) line.append(", ");
+    makeElement("span", { text: waiter.running ? waiter.ship : `${waiter.ship} (left)`, "data-left": !waiter.running && "" }, line);
+  });
+  makeElement("p", { class: "hint", text: describeChecks(step.waiters) }, card);
   makeButton("Done", () => finishStep(step), { class: "primary", "data-field": `done ${step.id}` }, actions);
+}
+
+function describeChecks(waiters) {
+  const names = test => waiters.filter(test).map(waiter => waiter.ship), checking = names(waiter => waiter.listening);
+  const busy = names(waiter => waiter.running && !waiter.listening), left = names(waiter => !waiter.running);
+  return [
+    checking.length ? `When you press Done, ${listNames(checking)} ${checking.length === 1 ? "gets an order" : "get orders"} to check it.` : "Nobody checks it when you press Done.",
+    busy.length && `${listNames(busy)} can't take orders right now.`,
+    left.length && `${listNames(left)} ${left.length === 1 ? "has" : "have"} left.`,
+  ].filter(Boolean).join(" ");
 }
 
 // Reports

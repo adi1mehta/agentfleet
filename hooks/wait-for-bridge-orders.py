@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait for an order you send a ship from the bridge, or a notice the bridge sends, and wake its session with it.
+"""Wait for an order you send a ship from the bridge, a check of a step you did, or a notice the bridge sends, and wake its session with it.
 
 Claude Code runs this in the background from the start of a session and from each prompt. When it exits with
 code 2, Claude Code starts a turn with what it printed to stderr. It stops when a later one takes over or the
@@ -51,7 +51,8 @@ def main():
         fleet_log.log_error()
         return
     if reply:
-        introduction = transcript.NOTICE_INTRODUCTION if reply.get("notice") else transcript.ORDER_INTRODUCTION
+        notices = {"pull_request": transcript.NOTICE_INTRODUCTION, "step": transcript.STEP_NOTICE_INTRODUCTION}
+        introduction = notices.get(reply.get("notice"), transcript.ORDER_INTRODUCTION)
         print(f"{introduction}\n\n{reply['order']}", file=sys.stderr)
         sys.exit(2)
 
