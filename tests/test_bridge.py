@@ -4253,7 +4253,12 @@ def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_en
         assert page.locator(".row").count() == 2
         card.get_by_role("button", name="End mission").click()
         page.locator("#trail").get_by_text("The mission Account pages").wait_for(state="detached")
-        assert bridge.read_fleet()["missions"] == [] and page.get_by_role("button", name="Show only the mission Account pages").count() == 0
+        buttons = page.get_by_role("button", name="Show only the mission Account pages")
+        for _ in range(60):
+            if not buttons.count():
+                break
+            page.wait_for_timeout(100)
+        assert bridge.read_fleet()["missions"] == [] and buttons.count() == 0 and "The mission" not in page.locator("#trail").inner_text()
         assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The infra secret is set."]
 
 
@@ -4267,6 +4272,8 @@ def test_a_ship_on_a_mission_marks_only_its_own_reports_read_and_leads_to_the_mi
         scene = page.locator("#scene")
         scene.get_by_role("button", name="Show only api").click()
         scene.get_by_role("button", name="Show only accounts-api").click()
+        expect_text(page.locator("#card"), "accounts-api: The accounts endpoint is in.")
+        assert "The account page plan is ready." not in page.locator("#card").inner_text()
         page.locator(".row", has_text="The accounts endpoint is in.").locator(".row-title").click()
         expect_text(page.locator("#card"), "1 of 2 reports open")
         page.locator("#card").get_by_role("button", name="Mark all 2 read").click()
@@ -4276,3 +4283,17 @@ def test_a_ship_on_a_mission_marks_only_its_own_reports_read_and_leads_to_the_mi
         scene.get_by_role("button", name="Show only the mission Account pages").click()
         expect_text(page.locator("#trail"), "The mission Account pages")
         assert page.locator("#card").get_by_role("button", name="End mission").count() == 1
+
+
+def test_a_missions_row_keeps_the_reports_of_a_ship_that_exited(fleet, open_page):
+    start_mission_reports(fleet)
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        fleet.send_hook(build_event("SessionEnd", session="s2"))
+        expect_text(page.locator("body"), "2 ships at 2 planets")
+        page.locator(".row", has_text="Briefing").locator(".row-title").click()
+        expect_text(page.locator("#card"), "The account page plan is ready.")
+        assert "The accounts endpoint is in." in page.locator("#card").inner_text()

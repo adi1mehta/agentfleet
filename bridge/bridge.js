@@ -373,7 +373,7 @@ function drawEmptyReader(card) {
   if (briefing) {
     drawBriefing(briefing, message);
     const list = makeElement("div", { class: "reports" }, message);
-    for (const report of briefing.reports) drawReport(report, list);
+    for (const report of listBriefingReports(briefing)) drawReport(report, list);
   }
   const actions = makeElement("div", { class: "actions" }, message);
   if (mission) makeButton("End mission", () => endMission(mission), { "data-field": "end-mission" }, actions);

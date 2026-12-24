@@ -107,11 +107,10 @@ function describeChecks(waiters) {
 
 function drawReports(card, actions, report, waiting) {
   const briefing = findBriefing(report.session_id), group = findReportGroup(report.session_id);
-  // Zoomed to a ship, only its own reports count, though it shares its mission's briefing.
-  const matchReportScope = ({ session_id }) => (view.session ? session_id === report.session_id : findReportGroup(session_id) === group);
+  const matchReportScope = ({ session_id }) => (view.session ? session_id === view.session : findReportGroup(session_id) === group);
   const open = fleet.messages.filter(message => message.kind === "report" && matchReportScope(message));
   const known = [...open, ...openedReports.values()].filter(matchReportScope);
-  const reports = [...new Map([...(briefing?.reports || []).filter(matchReportScope), ...known].map(item => [item.id, item])).values()].sort((a, b) => b.id - a.id);
+  const reports = [...new Map([...(briefing ? listBriefingReports(briefing) : []), ...known].map(item => [item.id, item])).values()].sort((a, b) => b.id - a.id);
   const listed = view.session ? reports.filter(({ id }) => shownReports.has(id)) : reports;
   if (briefing) drawBriefing(briefing, card);
   if (reports.length === 1) makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
@@ -161,6 +160,8 @@ const findBriefing = session => {
   return mission ? findMissionBriefing(mission) : fleet.briefings.find(briefing => briefing.session_id === session);
 };
 const listNewReports = briefing => briefing.reports.filter(({ created_at }) => created_at > briefing.covered_until);
+// Zoomed to a ship on a mission, the mission's briefing lists only that ship's reports; a ship that exited keeps its reports in the mission's.
+const listBriefingReports = briefing => briefing.reports.filter(({ session_id }) => !view.session || session_id === view.session);
 const formatClock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const askedBriefings = new Map();
 
