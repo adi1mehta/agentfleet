@@ -51,7 +51,7 @@ Under it is every report of the day, folded, one click each. Opening the briefin
 | You open the briefing, or zoom to its ship, while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
 | The new reports change nothing you need, such as notes that the ship waits for its tests | The briefing stays as it was |
 | A pull request of the ship merges or closes, or a step it waits on is done or closed | The next update gets it from the fleet log |
-| A new day starts | Today's briefing starts from yesterday's last one, so open work carries over |
+| A new day starts | Today's briefing starts from yesterday's last one, so open work carries over; until a ship has two reports today, its reports show as themselves |
 | The model call fails, offline or at your plan's limit | The last briefing stays with "Not updated since 10:30" and why; it's tried again 30 minutes later, or when you open it |
 
 The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each ship has one model session a day, resumed with only its new reports. A briefing knows only what the reports and the log say, and may repeat words a report quotes, such as a pull request description; it goes only to the paired page.
