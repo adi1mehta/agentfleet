@@ -180,7 +180,7 @@ class Fleet:
             threading.Thread(target=lambda: [lines.put(line) for line in process.stdout], daemon=True).start()
             printed = ""
             while "#pair=" not in printed:
-                printed += lines.get(timeout=10)
+                printed += lines.get(timeout=30)
             bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0])
             bridge.stop = lambda: (process.terminate(), process.wait(timeout=5))
             if paired:
@@ -1597,6 +1597,17 @@ def test_a_notice_waits_for_its_ships_turn_also_across_a_restart(fleet):
         fleet.end_turn("Refunds are in.")
         assert "https://github.com/acme/api/pull/42" in fleet.read_order(waiting)
         assert bridge.read_fleet()["orders"] == []
+
+
+def test_a_slow_first_check_still_tells_the_ship(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    open_pull_request(fleet, 42)
+    waiting = start_orders_hook_before_bridge(fleet)
+    set_pull_request_state(fleet, 42)
+    # Longer than a hook waits for the bridge's answer.
+    fleet.env["FAKE_CLAUDE_SECONDS"] = "11"
+    with fleet.start_bridge():
+        assert "https://github.com/acme/api/pull/42" in (fleet.read_order(waiting) or "")
 
 
 def test_a_notice_you_take_back_never_reaches_the_ship(fleet):

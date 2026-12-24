@@ -537,10 +537,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=1701)
     port = parser.parse_args().port
+    # Hooks find no bridge until the first check is done, so none waits past its timeout for a notice it then loses.
+    orders = OrderDesk()
+    refresh_fleet(orders, new_pull_requests_only=False)
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
-    server.desk, server.orders, server.start_id = AnswerDesk(), OrderDesk(), secrets.token_hex(8)
-    refresh_fleet(server.orders, new_pull_requests_only=False)
-    threading.Thread(target=poll_forever, args=(server.orders,), daemon=True).start()
+    server.desk, server.orders, server.start_id = AnswerDesk(), orders, secrets.token_hex(8)
+    threading.Thread(target=poll_forever, args=(orders,), daemon=True).start()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
     server.serve_forever()
