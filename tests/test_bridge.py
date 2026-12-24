@@ -4218,6 +4218,7 @@ def test_the_leads_line_waits_for_its_turn_and_you_can_take_it_back(fleet):
 def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_end_it(fleet, open_page):
     start_mission_reports(fleet)
     fleet.end_turn("The infra secret is set.", session="s3")
+    fleet.file_step(session="s2")
     fleet.answer_model(BRIEFING)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
@@ -4225,17 +4226,19 @@ def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_en
         bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
         row = page.locator(".row", has_text="Briefing")
         expect_text(row, "+2 earlier")
-        assert [text.split("\n")[0] for text in page.locator(".row").all_inner_texts()] == ["The infra secret is set.", "Briefing Refunds are in and the emails go out."]
+        assert [text.split("\n")[0] for text in page.locator(".row").all_inner_texts()][1:] == ["The infra secret is set.", "Briefing Refunds are in and the emails go out."]
         row.get_by_role("button", name="Show only accounts-api").click()
         expect_text(page.locator("#scene"), "on the mission Account pages")
         page.get_by_role("button", name="All planets").click()
 
+        page.locator(".row", has_text="Briefing").locator(".row-title").click()
         page.locator(".row", has_text="Briefing").get_by_role("button", name="Show only the mission Account pages").click()
         expect_text(page.locator("#trail"), "The mission Account pages")
         card = page.locator("#card")
         expect_text(card, "Refunds are in and the emails go out.")
-        assert "Led by lead, with lead and accounts-api." in card.inner_text() and page.locator(".row").count() == 1
+        assert "Led by lead, with lead and accounts-api." in card.inner_text() and "Revoke the test API key" in card.inner_text()
+        assert page.locator(".row").count() == 2
         card.get_by_role("button", name="End mission").click()
-        page.locator(".row").nth(2).wait_for()
+        page.locator("#trail").get_by_text("The mission Account pages").wait_for(state="detached")
         assert bridge.read_fleet()["missions"] == [] and page.get_by_role("button", name="Show only the mission Account pages").count() == 0
-        assert "The mission" not in page.locator("#trail").inner_text()
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The infra secret is set."]

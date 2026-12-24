@@ -134,6 +134,8 @@ function zoomTo(planet = null, session = null, mission = null) {
   leaveShip(mission ? `mission ${mission}` : findReportGroup(session || (staysInView ? open.session_id : null)));
   if (!mission) startZoom(planet, session);
   Object.assign(view, { planet, session, mission, words: "", talking: null, tab: "all", screen: null, day: null });
+  // Zoomed to a mission, the reader shows the mission, its briefing and End mission until you pick a message.
+  if (mission) view.open = null;
   if (session) refreshBriefing(session);
   findElement("search").value = "";
   findElement("rows").scrollTop = 0;
@@ -151,9 +153,9 @@ function pickTab(tab) {
   drawBridge();
 }
 
-/** Opens what waits first when nothing is open. A report never opens by itself, since opening it is what marks it read. */
+/** Opens what waits first when nothing is open, unless you zoomed to a mission. A report never opens by itself, since opening it is what marks it read. */
 function openFirstMessage(rows = listRows()) {
-  if (view.day) return;
+  if (view.day || view.mission) return;
   view.open ||= rows.find(({ message }) => message.kind !== "report" && checkWaiting(message))?.message || null;
 }
 
