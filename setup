@@ -84,7 +84,7 @@ for event, matcher, script, timeout in wanted:
     groups.append(group)
     added.append(f"{script} on {event}")
 allowed = settings.setdefault("permissions", {}).setdefault("allow", [])
-for rule in ("Bash(agentfleet step:*)", "Bash(agentfleet steps)"):
+for rule in ("Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)"):
     if rule not in allowed:
         allowed.append(rule)
         added.append(f"permission for {rule[5:-1]}")

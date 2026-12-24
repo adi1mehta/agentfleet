@@ -168,7 +168,7 @@ def record_event(db, event):
         fleet_log.clear_prompts(db, session)
         fleet_log.clear_api_errors(db, session)
         if not WAKING_PROMPT.match(event.get("prompt", "")):
-            fleet_log.save_ship(db, session, mission=fleet_log.read_first_line(event.get("prompt", ""))[:200])
+            fleet_log.save_ship(db, session, last_order=fleet_log.read_first_line(event.get("prompt", ""))[:200])
             fleet_log.resolve_entries(db, session, ("question", "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])

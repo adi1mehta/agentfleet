@@ -46,6 +46,7 @@ ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
+MISSION_END_PATH = re.compile(r"^/api/missions/(\d{1,15})/end$")
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 
 {quote}
@@ -412,7 +413,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], orders=[], briefings=[])
+            state.update(messages=[], orders=[], briefings=[], missions=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
@@ -463,6 +464,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
+        elif MISSION_END_PATH.match(self.path):
+            db = fleet_log.open_log()
+            with db:
+                ended = fleet_log.end_mission(db, int(MISSION_END_PATH.match(self.path).group(1)))
+            db.close()
+            self.send_body(200 if ended else 409, "text/plain", b"ended" if ended else b"not open")
         elif BRIEFING_PATH.match(self.path):
             self.server.briefings.ask_update(BRIEFING_PATH.match(self.path).group(1))
             self.send_body(202, "text/plain", b"asked")

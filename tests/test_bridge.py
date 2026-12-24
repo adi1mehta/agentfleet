@@ -304,6 +304,9 @@ class Bridge:
     def update_briefing(self, session="s1"):
         return self.send_request(f"/api/ships/{session}/briefing", "POST", body={})
 
+    def end_mission(self, mission):
+        return self.send_request(f"/api/missions/{mission['id']}/end", "POST", body={})
+
     def read_day(self):
         assert self.send_request("/api/today", "POST", body={}) == 200
         return json.loads(self.last_body)
@@ -1057,7 +1060,7 @@ def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_blo
 
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
     settings = json.loads((claude_home / "settings.json").read_text())
-    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)"]}
+    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)"]}
     command = fleet.tmp_path / ".local" / "bin" / "agentfleet"
     assert subprocess.run([str(command), "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
 
@@ -4039,3 +4042,83 @@ def test_today_shows_the_days_summary_beside_the_log(fleet, open_page):
         assert "Steps still open\nRevoke the test API key, at api" in card.inner_text() and "Waiting on you now: 1 step, 1 report." in card.inner_text()
         assert "checkout: Refund fix" in card.inner_text() and card.get_by_role("link").all_inner_texts() == ["Search fix"]
     assert len(fleet.read_model_calls()) == 1
+
+
+# Missions
+
+
+def start_mission_ships(fleet):
+    fleet.set_running_sessions(
+        ("s1", "lead", "/work/projects/web", "idle"), ("s2", "accounts-api", "/work/projects/api", "idle"),
+        ("s3", "accounts-infra", "/work/projects/infra", "idle"),
+    )
+
+
+def read_missions(bridge):
+    return [(mission["name"], mission["lead"], mission["ships"]) for mission in bridge.read_fleet()["missions"]]
+
+
+def test_a_lead_starts_a_mission_and_the_sessions_it_hands_work_to_join(fleet):
+    start_mission_ships(fleet)
+    with fleet.start_bridge() as bridge:
+        status, printed = fleet.run_command("mission", "Account pages")
+        assert status == 0 and "You lead the mission Account pages." in printed and "agentfleet mission join 'Account pages'" in printed
+        status, printed = fleet.run_command("mission", "join", "account pages", session="s2")
+        assert status == 0 and "You joined the mission Account pages, led by lead." in printed
+        status, printed = fleet.run_command("mission", "Account pages", session="s3")
+        assert status == 0 and "You joined the mission Account pages, led by lead." in printed
+        assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2", "s3"])]
+        state = bridge.read_fleet()
+        assert {ship["name"]: ship["mission"] for ship in state["ships"]} == dict.fromkeys(("lead", "accounts-api", "accounts-infra"), state["missions"][0]["id"])
+        status, printed = fleet.run_command("missions", session="s2")
+        assert status == 0 and "Account pages, led by lead: lead, accounts-api, accounts-infra" in printed
+        status, printed = fleet.run_command("mission", "join", "Billing", session="s3")
+        assert status == 1 and "No open mission is called Billing." in printed and "Account pages" in printed
+        assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2", "s3"])]
+
+
+def test_a_mission_command_leaves_the_step_check_on(fleet):
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Lead the account pages mission"))
+    assert fleet.run_command("mission", "Account pages")[0] == 0
+    assert fleet.end_turn("Your turn: revoke the test key in the provider's dashboard.")
+
+
+def test_a_mission_hides_while_none_of_its_sessions_runs_and_ends_when_you_press_end(fleet):
+    start_mission_ships(fleet)
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    with fleet.start_bridge() as bridge:
+        [mission] = bridge.read_fleet()["missions"]
+        fleet.set_running_sessions(("s3", "accounts-infra", "/work/projects/infra", "idle"))
+        for session in ("s1", "s2"):
+            fleet.send_hook(build_event("SessionEnd", session=session))
+        assert read_missions(bridge) == []
+        fleet.set_running_sessions(("s2", "accounts-api", "/work/projects/api", "idle"), ("s3", "accounts-infra", "/work/projects/infra", "idle"))
+        fleet.send_hook(build_event("SessionStart", session="s2", source="resume"))
+        assert read_missions(bridge) == [("Account pages", "s1", ["s2"])]
+        unpaired = Bridge(bridge.base, bridge.pairing_code)
+        assert unpaired.read_fleet()["missions"] == [] and unpaired.end_mission(mission) == 403
+        assert bridge.end_mission(mission) == 200
+        assert bridge.end_mission(mission) == 409
+        assert read_missions(bridge) == [] and find_ship(bridge.read_fleet(), "accounts-api")["mission"] is None
+        status, printed = fleet.run_command("mission", "join", "Account pages", session="s3")
+        assert status == 1 and "No mission is open." in printed
+        assert fleet.run_command("mission", "Account pages", session="s3")[0] == 0
+        assert read_missions(bridge) == [("Account pages", "s3", ["s3"])]
+
+
+def test_a_log_from_before_missions_keeps_each_ships_last_orders(fleet):
+    home = Path(fleet.env["AGENTFLEET_HOME"])
+    home.mkdir()
+    with sqlite3.connect(home / "fleet.db") as log:
+        log.execute(
+            "CREATE TABLE ships (session_id TEXT PRIMARY KEY, runtime TEXT NOT NULL DEFAULT 'claude', name TEXT, cwd TEXT, repo TEXT,"
+            " status TEXT NOT NULL DEFAULT 'idle', mission TEXT, updated_at REAL NOT NULL)"
+        )
+        log.execute("INSERT INTO ships (session_id, name, repo, mission, updated_at) VALUES ('s1', 'checkout', 'api', 'Add refunds', 0)")
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    with fleet.start_bridge() as bridge:
+        assert find_ship(bridge.read_fleet(), "checkout")["orders"] == "Add refunds"
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the refund emails"))
+        assert find_ship(bridge.read_fleet(), "checkout")["orders"] == "Now the refund emails"
