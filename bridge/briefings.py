@@ -131,7 +131,9 @@ def write_briefing_prompt(db, session_id, now):
     """The prompt and flags for the ship's next briefing, and when its newest report was written."""
     briefing = read_briefing(db, session_id, name_day(now))
     reports = list_day_reports(db, session_id, find_day_start(now))
-    ship = db.execute("SELECT COALESCE(name, substr(session_id, 1, 8)) AS name, repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+    ship = db.execute(
+        "SELECT COALESCE(name, substr(session_id, 1, 8)) AS name, COALESCE(repo, 'a repo it hasn''t named') AS repo FROM ships WHERE session_id = ?", (session_id,),
+    ).fetchone()
     if briefing and briefing["model_session"]:
         new = [report for report in reports if report["created_at"] > briefing["covered_until"]]
         parts = [f"New reports since your last briefing:\n\n{format_reports(new)}"]

@@ -3790,9 +3790,14 @@ def test_a_prompt_marks_reports_seen_and_keeps_its_briefing(fleet):
         bridge.wait_for_briefing(BRIEFING)
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Now do partial refunds"))
         state = bridge.read_fleet()
+        fleet.end_turn("Partial refunds work.")
+        fleet.answer_model(UPDATED)
+        fleet.age_briefings(31 * 60)
+        newest = bridge.wait_for_briefing(UPDATED)["reports"][0]
     [briefing] = state["briefings"]
     assert list_reports(state) == []
     assert (briefing["text"], [report["read"] for report in briefing["reports"]]) == (BRIEFING, [True, True])
+    assert f"The person hasn't seen reports {newest['id']} yet." in fleet.read_model_calls()[1]["prompt"]
 
 
 def test_a_new_day_starts_a_new_briefing_session_from_yesterdays_last_briefing(fleet):
