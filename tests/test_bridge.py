@@ -247,8 +247,8 @@ class Bridge:
 
     def wait_for_listening_ship(self, name="checkout", listening=True):
         for _ in range(80):
-            ship = find_ship(self.read_fleet(), name)
-            if ship["listening"] == listening:
+            ship = next((ship for ship in self.read_fleet()["ships"] if ship["name"] == name), None)
+            if ship and ship["listening"] == listening:
                 return ship
             time.sleep(0.1)
         raise AssertionError(f"{name} never changed to listening={listening}")
@@ -360,6 +360,37 @@ def test_a_turn_ended_by_an_api_error_waits_as_a_report(fleet):
         state = bridge.read_fleet()
     assert find_ship(state, "checkout")["state"] == "reporting"
     assert [report["text"] for report in list_reports(state)] == ["API Error: Rate limit reached"]
+
+
+WAKING_PROMPTS = ("<task-notification>\n<task-id>b1</task-id>", "Another Claude session sent a message:\n<cross-session-message from=\"x\">")
+
+
+@pytest.mark.parametrize("woken", WAKING_PROMPTS, ids=["background task", "another session"])
+def test_an_api_error_leaves_the_list_when_its_ship_wakes_and_its_other_reports_stay(fleet, woken):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    fleet.end_turn("Refunds are in.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt=woken))
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["API Error: Rate limit reached", "Refunds are in."]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt=woken))
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["Refunds are in."]
+
+
+def test_an_api_error_leaves_the_list_when_the_bridge_starts_its_ships_turn(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    fleet.end_turn("Draft PR #42 is up.")
+    fleet.end_turn("The refund email still has to be written.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt=WAKING_PROMPTS[0]))
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    waiting = start_orders_hook_before_bridge(fleet)
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        assert "https://github.com/acme/api/pull/42" in fleet.read_order(waiting)
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The refund email still has to be written."]
 
 
 def test_a_turn_ending_in_a_question_is_a_hail_until_you_reply(fleet):
@@ -2576,6 +2607,20 @@ def start_two_ships(fleet, status="idle"):
         fleet.send_hook(build_event("SessionStart", session=session, source="startup"))
 
 
+def list_waiters(step):
+    return [(waiter["ship"], waiter["running"]) for waiter in step["waiters"]]
+
+
+def start_three_ships(fleet):
+    fleet.set_running_sessions(
+        ("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/api", "idle"), ("s3", "cleanup", "/work/projects/web", "idle"),
+    )
+    for session, cwd in (("s1", "/work/projects/api"), ("s2", "/work/projects/api"), ("s3", "/work/projects/web")):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=cwd, source="startup"))
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("cleanup")
+
+
 def test_a_step_waits_below_hails_with_how_to_do_it_and_what_to_see(fleet):
     start_two_ships(fleet)
     printed = fleet.file_step()
@@ -2589,35 +2634,103 @@ def test_a_step_waits_below_hails_with_how_to_do_it_and_what_to_see(fleet):
     assert (step["title"], step["options"]) == (
         "Revoke the test API key", {"how": "Open the provider's dashboard", "check": "The key is listed as revoked"},
     )
-    assert (step["ship"], step["repo"], step["running"]) == ("checkout", "api", True)
+    assert (step["ship"], step["repo"], list_waiters(step)) == ("checkout", "api", [("checkout", True)])
     assert f"step {step['id']}" in printed
     assert find_ship(state, "checkout")["state"] == "docking"
 
 
-def test_filing_an_open_step_again_updates_it_in_place(fleet):
+def test_filing_an_open_step_again_joins_it_with_the_newer_text(fleet):
     start_two_ships(fleet)
     fleet.file_step()
     fleet.file_step("Create a sign-in client")
     with fleet.start_bridge() as bridge:
         before = list_steps(bridge.read_fleet())
-        fleet.file_step("revoke the test  API key", how="Open Developers, then API keys", session="s2")
+        printed = fleet.file_step("revoke the test  API key", how="Open Developers, then API keys", session="s2")
         after = list_steps(bridge.read_fleet())
+    assert f"joined step {before[0]['id']}" in printed
     assert [step["title"] for step in after] == ["revoke the test API key", "Create a sign-in client"]
     assert [(step["id"], step["created_at"]) for step in after] == [(step["id"], step["created_at"]) for step in before]
     assert (after[0]["options"]["how"], after[0]["ship"]) == ("Open Developers, then API keys", "search")
+    assert list_waiters(after[0]) == [("checkout", True), ("search", True)]
 
 
-def test_a_session_sees_the_steps_already_open_at_its_planet(fleet):
-    start_two_ships(fleet)
-    fleet.send_hook(build_event("SessionStart", session="s3", cwd="/work/projects/web", source="startup"))
+def test_a_session_sees_every_open_step_on_the_machine_with_the_ships_waiting(fleet):
+    start_three_ships(fleet)
+    fleet.file_step()
+    fleet.file_step(session="s2")
     fleet.file_step("Create a sign-in client", session="s3")
-    assert "Create a sign-in client" not in fleet.file_step()
-    assert "Filed as step" in fleet.file_step(session="s3")
+    fleet.send_hook(build_event("SessionEnd", reason="clear"))
+    _, listed = fleet.run_command("steps", session="s3")
+    assert listed.index("At api:") < listed.index("Revoke the test API key") < listed.index("At web:") < listed.index("Create a sign-in client")
+    assert all(text in listed for text in ("Open the provider's dashboard", "The key is listed as revoked", "Waiting: checkout (left), search", "Waiting: cleanup"))
+
+
+def test_filing_lists_every_open_step_on_the_machine_and_how_to_join_one(fleet):
+    start_three_ships(fleet)
+    fleet.file_step()
+    fleet.file_step("Create a sign-in client", session="s3")
     printed = fleet.file_step("Delete the test key", session="s2")
-    assert "Revoke the test API key" in printed and "Create a sign-in client" not in printed
-    _, listed = fleet.run_command("steps", session="s2")
-    assert all(text in listed for text in ("Revoke the test API key", "Delete the test key", "Open the provider's dashboard", "The key is listed as revoked"))
-    assert "Create a sign-in client" not in listed
+    with fleet.start_bridge() as bridge:
+        revoke, client, delete = list_steps(bridge.read_fleet())
+    assert f"{revoke['id']}. Revoke the test API key" in printed and f"{client['id']}. Create a sign-in client" in printed
+    assert f"agentfleet step join {revoke['id']}" in printed and f"agentfleet step leave {delete['id']} 'Same as {revoke['id']}'" in printed
+
+
+def test_a_session_joins_a_step_open_at_another_repo(fleet):
+    start_three_ships(fleet)
+    fleet.file_step()
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+        status, printed = fleet.run_command("step", "join", str(step["id"]), session="s3")
+        assert status == 0 and "check" in printed
+        assert fleet.run_command("step", "join", str(step["id"]), session="s3")[0] == 0
+        [joined] = list_steps(bridge.read_fleet())
+        assert (joined["repo"], list_waiters(joined)) == ("api", [("checkout", True), ("cleanup", True)])
+        status, printed = fleet.run_command("step", "join", str(step["id"] + 1), session="s3")
+        assert status == 1 and "isn't open" in printed
+
+
+def test_a_step_about_the_machine_is_one_step_for_every_repo(fleet):
+    start_three_ships(fleet)
+    machine_step = ("step", "Sign in to the deploy tool", "--how", "Run `deploy login`", "--check", "It prints your name", "--machine")
+    status, printed = fleet.run_command(*machine_step, session="s3")
+    assert status == 0 and "this machine" in printed
+    status, printed = fleet.run_command(*machine_step, session="s1")
+    assert status == 0 and "joined step" in printed
+    assert "This machine:" in fleet.run_command("steps", session="s2")[1]
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    [step] = list_steps(state)
+    assert list_waiters(step) == [("cleanup", True), ("checkout", True)]
+    assert step["repo"] not in [planet["name"] for planet in state["planets"]]
+
+
+def test_a_session_leaves_a_step_and_the_last_to_leave_closes_it(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    fleet.file_step(session="s2")
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+        status, printed = fleet.run_command("step", "leave", str(step["id"]), "I found another way")
+        assert status == 0
+        assert [list_waiters(step) for step in list_steps(bridge.read_fleet())] == [[("search", True)]]
+        status, printed = fleet.run_command("step", "leave", str(step["id"]), "Again")
+        assert status == 1 and "aren't waiting" in printed
+        status, printed = fleet.run_command("step", "leave", str(step["id"]), "The tests no longer need the key", session="s2")
+        assert status == 0 and "closed" in printed
+        assert list_steps(bridge.read_fleet()) == []
+
+
+@pytest.mark.parametrize("lost", ["DROP TABLE step_waiters", "DELETE FROM step_waiters"], ids=["before the table", "rows lost"])
+def test_a_step_open_before_ships_could_join_keeps_its_ship(fleet, lost):
+    start_two_ships(fleet)
+    fleet.file_step()
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
+        db.execute(lost)
+    with fleet.start_bridge() as bridge:
+        assert [list_waiters(step) for step in list_steps(bridge.read_fleet())] == [[("checkout", True)]]
+        fleet.file_step(session="s2")
+        assert [list_waiters(step) for step in list_steps(bridge.read_fleet())] == [[("checkout", True), ("search", True)]]
 
 
 def test_a_session_closes_a_step_with_a_reason(fleet):
@@ -2656,7 +2769,7 @@ def test_a_step_outlasts_its_session_and_a_later_one_can_close_it(fleet):
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
         [step] = list_steps(state)
-        assert (step["ship"], step["repo"], step["running"]) == ("checkout", "api", False)
+        assert (step["ship"], step["repo"], list_waiters(step)) == ("checkout", "api", [("checkout", False)])
         assert [planet["name"] for planet in state["planets"]] == ["api", "web"]
         assert [ship["name"] for ship in state["ships"]] == ["cleanup"]
         fleet.send_hook(build_event("SessionStart", session="s5", source="startup"))
@@ -2849,7 +2962,26 @@ def test_undo_puts_a_done_step_back_and_takes_its_order_back(fleet):
         assert (list_steps(state), list_orders(state)) == (before, [])
 
 
-def test_a_check_its_ship_never_took_keeps_the_step(fleet):
+def test_done_asks_every_waiting_ship_that_takes_orders_to_check_it(fleet):
+    start_three_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.file_step(session="s2", how="Open the provider's dashboard, then API keys")
+    status, printed = fleet.run_command("step", "join", step_id, session="s3")
+    assert status == 0, printed
+    hooks = [fleet.start_orders_hook(), fleet.start_orders_hook(session="s3")]
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("cleanup")
+        [step] = list_steps(bridge.read_fleet())
+        assert [(waiter["ship"], waiter["listening"]) for waiter in step["waiters"]] == [("checkout", True), ("search", False), ("cleanup", True)]
+        assert bridge.finish_step(step) == 200
+        assert json.loads(bridge.last_body) == {"checked_by": ["checkout", "cleanup"]}
+        assert all("> How: Open the provider's dashboard, then API keys" in fleet.read_order(hook) for hook in hooks)
+        state = bridge.read_fleet()
+        assert (list_steps(state), state["orders"]) == ([], [])
+
+
+def test_a_check_its_ship_never_took_waits_as_returned_and_the_step_stays_done(fleet):
     start_two_ships(fleet)
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/api", "busy"))
     fleet.file_step()
@@ -2869,28 +3001,82 @@ def test_a_check_its_ship_never_took_keeps_the_step(fleet):
         state = bridge.read_fleet()
         assert ([order["step_id"] for order in list_orders(state, returned=True)], list_steps(state)) == ([left["id"]], [])
     with fleet.start_bridge() as restarted:
-        assert [step["id"] for step in list_steps(restarted.read_fleet())] == [left["id"]]
+        state = restarted.read_fleet()
+        assert ([order["step_id"] for order in list_orders(state, returned=True)], list_steps(state)) == ([left["id"]], [])
 
 
-def test_a_step_that_changes_while_its_check_waits_drops_the_check(fleet):
+def test_a_check_waits_for_its_ships_turn_also_across_a_restart(fleet):
     start_two_ships(fleet, "busy")
     fleet.file_step()
-    fleet.file_step("Create a sign-in client")
-    fleet.start_orders_hook()
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    hook = fleet.start_orders_hook()
     with fleet.start_bridge() as bridge:
-        bridge.wait_for_ship()
         bridge.wait_for_listening_ship()
-        changed, closed = list_steps(bridge.read_fleet())
-        assert bridge.finish_step(changed) == bridge.finish_step(closed) == 200
-        fleet.file_step()
-        state = bridge.read_fleet()
-        assert (list_steps(state), len(list_orders(state))) == ([], 2)
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+    with fleet.start_bridge() as restarted:
+        assert [order["step_id"] for order in list_orders(restarted.read_fleet())] == [step["id"]]
+        time.sleep(1.5)
+        assert hook.poll() is None
+        fleet.end_turn("Refunds are in.")
+        assert "Revoke the test API key" in fleet.read_order(hook)
+        assert restarted.read_fleet()["orders"] == []
 
-        fleet.file_step(how="Open Developers, then API keys", session="s2")
-        fleet.run_command("step", "close", str(closed["id"]), "It exists already")
+
+def test_a_ship_that_finds_a_step_undone_files_it_again_and_the_others_still_check(fleet):
+    start_two_ships(fleet, "busy")
+    fleet.file_step()
+    fleet.file_step(session="s2")
+    busy_hook, idle_hook = fleet.start_orders_hook(), fleet.start_orders_hook(session="s2")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        assert "Revoke the test API key" in fleet.read_order(idle_hook)
+        fleet.file_step(how="The key still works, so revoke it under Developers", session="s2")
         state = bridge.read_fleet()
-        assert [step["options"]["how"] for step in list_steps(state)] == ["Open Developers, then API keys"]
-        assert state["orders"] == []
+        [again] = list_steps(state)
+        assert (again["id"] != step["id"], list_waiters(again)) == (True, [("search", True)])
+        assert [order["step_id"] for order in list_orders(state)] == [step["id"]]
+        fleet.end_turn("Refunds are in.")
+        assert "> How: Open the provider's dashboard" in fleet.read_order(busy_hook)
+
+
+def test_closing_a_step_tells_the_other_waiting_ships_why(fleet):
+    start_three_ships(fleet)
+    fleet.file_step()
+    step_id = re.search(r"step (\d+)", fleet.file_step(session="s2")).group(1)
+    fleet.run_command("step", "join", step_id, session="s3")
+    closer, waiting = fleet.start_orders_hook(), fleet.start_orders_hook(session="s2")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        [step] = list_steps(bridge.read_fleet())
+        status, printed = fleet.run_command("step", "close", str(step["id"]), "The key expired by itself: the dashboard says so")
+        assert status == 0 and "why: search." in printed and "nobody tells them: cleanup." in printed
+        notice = fleet.read_order(waiting)
+        assert "> The key expired by itself: the dashboard says so" in notice and "Revoke the test API key" in notice
+        assert transcript.ORDER_INTRODUCTION not in notice and "not approval" in notice
+        time.sleep(1.5)
+        assert closer.poll() is None
+        assert bridge.read_fleet()["orders"] == []
+
+
+def test_dismissing_a_step_tells_no_ship(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    fleet.file_step(session="s2")
+    hooks = [fleet.start_orders_hook(), fleet.start_orders_hook(session="s2")]
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.resolve(step) == 200
+        time.sleep(1.5)
+        assert [hook.poll() for hook in hooks] == [None, None]
+        assert bridge.read_fleet()["orders"] == []
 
 
 def test_a_ship_that_files_its_step_again_never_gets_the_old_check(fleet):
@@ -2908,6 +3094,60 @@ def test_a_ship_that_files_its_step_again_never_gets_the_old_check(fleet):
         time.sleep(3)
         assert hook.poll() is None
         assert [step["options"]["how"] for step in list_steps(bridge.read_fleet())] == ["Open Developers, then API keys"]
+
+
+def test_a_ship_that_joins_a_step_filed_again_never_gets_the_old_check(fleet):
+    start_two_ships(fleet, "busy")
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/api", "busy"))
+    fleet.file_step()
+    fleet.file_step(session="s2")
+    fleet.start_orders_hook()
+    fleet.start_orders_hook(session="s2")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        fleet.file_step(how="Open Developers, then API keys")
+        fleet.file_step(how="Open Developers, then API keys, then the test key", session="s2")
+        state = bridge.read_fleet()
+        [again] = list_steps(state)
+        assert (list_waiters(again), state["orders"]) == ([("checkout", True), ("search", True)], [])
+
+
+def test_taking_back_a_check_of_a_step_filed_again_moves_its_ship_to_the_newer_one(fleet):
+    start_three_ships(fleet)
+    fleet.set_running_sessions(
+        ("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/api", "idle"), ("s3", "cleanup", "/work/projects/web", "idle"),
+    )
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.file_step(session="s2")
+    fleet.run_command("step", "join", step_id, session="s3")
+    fleet.start_orders_hook()
+    idle_hooks = [fleet.start_orders_hook(session="s2"), fleet.start_orders_hook(session="s3")]
+    with fleet.start_bridge() as bridge:
+        for ship in ("checkout", "search", "cleanup"):
+            bridge.wait_for_listening_ship(ship)
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        assert all("Revoke the test API key" in fleet.read_order(hook) for hook in idle_hooks)
+        fleet.file_step(how="The key still works, so revoke it under Developers", session="s2")
+        assert bridge.restore(step) == 200
+        state = bridge.read_fleet()
+        [again] = list_steps(state)
+        assert (list_waiters(again), state["orders"]) == ([("search", True), ("checkout", True)], [])
+
+
+def test_undo_leaves_a_step_a_session_closed_closed(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+        status, printed = fleet.run_command("step", "leave", str(step["id"]), "The tests no longer need the key")
+        assert status == 0, printed
+        assert bridge.resolve(step) == bridge.restore(step) == 200
+        assert list_steps(bridge.read_fleet()) == []
 
 
 def test_pressing_done_twice_asks_for_one_check(fleet):
@@ -2960,7 +3200,7 @@ def test_a_step_keeps_its_planet_when_its_ship_moves(fleet, open_page):
 def test_a_step_filed_outside_any_folder_has_a_planet(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/", "idle"))
     fleet.send_hook(build_event("SessionStart", cwd="/", source="startup"))
-    assert "Open steps at unknown:" in fleet.file_step() + fleet.run_command("steps")[1]
+    assert "Filed as step 1 at unknown." in fleet.file_step() and "At unknown:" in fleet.run_command("steps")[1]
     fleet.send_hook(build_event("SessionEnd", cwd="/", reason="clear"))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
@@ -2988,9 +3228,10 @@ def test_a_dismissed_step_stays_away_when_filed_again(fleet):
         [step] = list_steps(bridge.read_fleet())
         assert bridge.resolve(step) == 200
         assert "the user dismissed this step on" in fleet.file_step(session="s2")
+        assert "the user dismissed this step on" in fleet.run_command("step", "join", str(step["id"]), session="s2")[1]
         assert list_steps(bridge.read_fleet()) == []
         assert bridge.restore(step) == 200
-        assert "already open" in fleet.file_step(session="s2")
+        assert "joined step" in fleet.file_step(session="s2")
         assert [again["id"] for again in list_steps(bridge.read_fleet())] == [step["id"]]
 
 
@@ -3020,7 +3261,7 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         assert page.locator(".group h2").all_inner_texts() == ["Your steps"]
         page.get_by_role("button", name="Revoke the test API key").click()
         expect_text(page.locator("#card"), "The key is listed as revoked")
-        expect_text(page.locator("#card"), "checkout can't take orders right now, so nobody checks it")
+        expect_text(page.locator("#card"), "Nobody checks it when you press Done. checkout can't take orders right now.")
         page.get_by_role("button", name="Copy cloud login --profile staging").click()
         page.get_by_role("button", name="Copied").wait_for()
         assert page.evaluate("navigator.clipboard.readText()") == "cloud login --profile staging"
@@ -3124,7 +3365,7 @@ def test_a_planet_with_only_a_step_stays_on_the_map(fleet, open_page):
         expect_text(page.locator("#rows"), "checkout, has left")
         page.get_by_role("button", name="Show only api: 1 step").click()
         page.get_by_role("button", name="Revoke the test API key").click()
-        page.get_by_text("This ship has left, so nobody checks it").wait_for()
+        page.get_by_text("Nobody checks it when you press Done. checkout has left.").wait_for()
         page.get_by_role("button", name="Dismiss").click()
         expect_text(page.locator("#undo-bar"), "Dismissed.")
         page.get_by_role("button", name="Undo").click()
@@ -3134,7 +3375,90 @@ def test_a_planet_with_only_a_step_stays_on_the_map(fleet, open_page):
         page.get_by_role("button", name=re.compile("^Show only api:")).wait_for(state="detached")
 
 
-def test_a_restart_before_the_ship_takes_the_check_puts_the_step_back(fleet, open_page):
+def test_a_step_card_names_its_waiting_ships_and_a_machine_step_waits_at_the_starbase(fleet, open_page):
+    start_two_ships(fleet)
+    fleet.file_step()
+    fleet.file_step(session="s2")
+    fleet.run_command("step", "Sign in to the deploy tool", "--how", "Run `deploy login`", "--check", "It prints your name", "--machine", session="s2")
+    fleet.start_orders_hook(session="s2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_listening_ship("search")
+        fleet.set_running_sessions(("s2", "search", "/work/projects/api", "idle"))
+        fleet.send_hook(build_event("SessionEnd", reason="clear"))
+        page.get_by_role("button", name="Revoke the test API key").click()
+        expect_text(page.locator("#card .waiters"), "Waiting: checkout (left), search")
+        page.get_by_text("When you press Done, search gets an order to check it. checkout has left.").wait_for()
+        page.locator("#scene").get_by_role("button", name="Show only This machine: 1 step").click()
+        wait_for_titles(page, "Sign in to the deploy tool")
+        expect_text(page.locator("#trail"), "This machine")
+        expect_text(page.locator("#reader-heading"), "on this machine")
+        page.get_by_role("searchbox", name="Search this machine").wait_for()
+        fleet.run_command("step", "Sign in to the package registry", "--how", "Run `registry login`", "--check", "It prints your name", "--machine", session="s2")
+        wait_for_titles(page, "Sign in to the deploy tool", "Sign in to the package registry")
+        expect_text(page.locator("#trail"), "This machine")
+        page.get_by_role("button", name="Sign in to the deploy tool").click()
+        page.locator("#card").get_by_role("button", name="Done", exact=True).click()
+        expect_text(page.locator("#undo-bar"), "Done. search checks it.")
+        page.get_by_role("button", name="Sign in to the package registry").click()
+        page.locator("#card").get_by_role("button", name="Dismiss").click()
+        page.locator("#scene").get_by_role("button", name=re.compile("^Show only This machine")).wait_for(state="detached")
+
+
+def test_a_reply_typed_on_a_step_names_the_step(fleet, open_page):
+    start_two_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        page.locator(".row-title", has_text="Revoke the test API key").click()
+        box = page.get_by_role("textbox", name="Orders for checkout")
+        box.fill("Revoked it, but the dashboard shows a second key")
+        box.press("Enter")
+        order = fleet.read_order(waiting)
+        assert f'About step {step_id}, "Revoke the test API key":\n\nRevoked it, but the dashboard shows a second key\n' in order
+        expect_text(page.locator("#card"), "Revoke the test API key")
+
+
+def test_a_reply_on_a_step_goes_to_the_ship_you_zoomed_to(fleet, open_page):
+    start_two_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.run_command("step", "join", step_id, session="s2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        fleet.start_orders_hook()
+        waiting = fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        page.locator("#scene").get_by_role("button", name="Show only api").click()
+        page.locator("#scene").get_by_role("button", name="Show only search").click()
+        page.locator(".row-title", has_text="Revoke the test API key").click()
+        box = page.get_by_role("textbox", name="Orders for search")
+        box.fill("Revoked it")
+        box.press("Enter")
+        assert f'About step {step_id}, "Revoke the test API key":\n\nRevoked it\n' in fleet.read_order(waiting)
+
+
+def test_a_reply_on_a_step_its_writer_left_goes_to_a_ship_still_waiting(fleet, open_page):
+    start_two_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.run_command("step", "join", step_id, session="s2")
+    fleet.run_command("step", "leave", step_id, "Search covers it")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        fleet.start_orders_hook()
+        waiting = fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        page.locator(".row-title", has_text="Revoke the test API key").click()
+        box = page.get_by_role("textbox", name="Orders for search")
+        box.fill("Revoked it")
+        box.press("Enter")
+        assert f'About step {step_id}, "Revoke the test API key":\n\nRevoked it\n' in fleet.read_order(waiting)
+
+
+def test_a_check_stays_queued_and_out_of_the_order_box_when_the_bridge_restarts(fleet, open_page):
     start_two_ships(fleet, "busy")
     fleet.file_step()
     fleet.file_step("Create a sign-in client", session="s2")
@@ -3153,17 +3477,19 @@ def test_a_restart_before_the_ship_takes_the_check_puts_the_step_back(fleet, ope
         bridge.stop()
         with fleet.start_bridge(paired=False) as restarted:
             page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
-            wait_for_titles(page, "Revoke the test API key")
-            page.get_by_role("button", name="Show only checkout").first.click()
+            page.locator("#rows").get_by_text("Nothing here needs you.").wait_for()
+            zoom_to_ship(page)
+            expect_text(page.locator("#queued-orders"), "Revoke the test API key")
             expect_value(page.get_by_role("textbox", name="Orders for checkout"), "")
             pair_api(restarted, page)
-            assert list_steps(restarted.read_fleet()) == before[:1]
+            assert list_steps(restarted.read_fleet()) == []
 
 
 @pytest.mark.parametrize("args", [
     ("step",), ("step", "Revoke the test API key"), ("step", "Revoke the test API key", "--how", "Open it"), ("step", " ", "--how", "Open it", "--check", "It is gone"),
     ("step", "Revoke the key", "--how", " ", "--check", "It is gone"), ("step", "close", "x", "Not needed"), ("step", "close", "1"), ("step", "close", "1", " "),
-    ("step", "Revoke " * 40, "--how", "Open it", "--check", "It is gone"),
+    ("step", "Revoke " * 40, "--how", "Open it", "--check", "It is gone"), ("step", "join"), ("step", "join", "x"), ("step", "join", "1", "Now"),
+    ("step", "leave", "1"), ("step", "close", "1", "Done", "--machine"), ("steps", "--machine"),
 ])
 def test_an_incomplete_step_is_refused_with_how_to_type_it(fleet, args):
     start_two_ships(fleet)

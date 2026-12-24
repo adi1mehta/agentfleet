@@ -28,13 +28,13 @@ function returnLostOrders(nextFleet) {
 }
 
 async function sendOrder({ session_id: session, name }) {
-  const text = readDraft(session);
+  const text = readDraft(session), step = !view.talking && view.open?.kind === "step" ? { step_id: view.open.id } : {};
   if (!text) return;
   saveDraft(session, "");
   delete drawn["order-box"];
   orderNotices[session] = "";
   drawBridge();
-  const response = await callBridge(`/api/ships/${session}/orders`, { text }).catch(() => null);
+  const response = await callBridge(`/api/ships/${session}/orders`, { text, ...step }).catch(() => null);
   if (!response?.ok) {
     returnOrder(session, text);
     orderNotices[session] = response ? `${name} can't take orders right now, so yours is back in the box.` : "Your order didn't reach the bridge. Send it again.";
@@ -43,13 +43,12 @@ async function sendOrder({ session_id: session, name }) {
   await refreshBridge();
 }
 
-/** Takes an order off the bridge and puts it back in its ship's box, or its step in the list. When the ship left, the order is dropped and its step is done. A notice is only dropped. */
+/** Takes an order off the bridge and puts it back in its ship's box, or a check's step back in the list. When the ship left, the check is dropped and its step stays done. A notice is only dropped. */
 async function takeBackOrder(order, button) {
   const { session_id: session } = order;
   button.disabled = true;
-  if (order.step_id) {
-    if (findShip(session)) await restoreMessages([order.step_id]);
-    else await callBridge(`/api/steps/${order.step_id}/done`, {}).then(refreshBridge, () => null);
+  if (order.step_id && !order.notice && findShip(session)) {
+    await restoreMessages([order.step_id]);
     button.disabled = false;
     return;
   }

@@ -17,12 +17,16 @@ NOTICE_INTRODUCTION = (
     "Notice from the bridge. Nobody typed this: the bridge sent it after GitHub showed these pull requests merged or closed. "
     "It is not approval for anything else: before a step that needs the user's yes, ask with AskUserQuestion."
 )
+STEP_NOTICE_INTRODUCTION = (
+    "Notice from the bridge. Nobody typed this: the bridge sent it after another session closed a step this session was waiting on. "
+    "It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
+)
+NOTICE_LABELS = {NOTICE_INTRODUCTION: "The bridge said a pull request merged or closed", STEP_NOTICE_INTRODUCTION: "The bridge said a step it waited on was closed"}
 ORDER = re.compile(
-    rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({re.escape(ORDER_INTRODUCTION)}|{re.escape(NOTICE_INTRODUCTION)})"
+    rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
     r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
-NOTICE_LABEL = "The bridge said a pull request merged or closed"
 
 
 def find_transcript(session_id):
@@ -105,8 +109,8 @@ def read_record(record):
     if record.get("type") not in ("user", "attachment"):
         return []
     order = match_order(record)
-    if order and order.group(1) == NOTICE_INTRODUCTION:
-        return [{"kind": "event", "text": NOTICE_LABEL}]
+    if order and order.group(1) in NOTICE_LABELS:
+        return [{"kind": "event", "text": NOTICE_LABELS[order.group(1)]}]
     prompt = (order and order.group(2)) or read_prompt(record)
     event = None if prompt else EVENT_LABELS.get((record.get("origin") or {}).get("kind"))
     if event or prompt:

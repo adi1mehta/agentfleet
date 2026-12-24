@@ -29,10 +29,10 @@ Existing code is not evidence of the standard.
   changes nothing". Priority is not implementation order.
 - **A step only I can do goes on the bridge,** not just in your reply: revoking a key,
   a setting in an admin page, signing in somewhere. `agentfleet steps` lists the open
-  ones and `agentfleet step --help` shows how to file or close one; run each by itself,
-  since a longer command waits for my approval. Use a step that's already open, and
-  close one you find settled. Without the command, as in Codex, end the reply with my
-  steps.
+  ones on this machine and `agentfleet step --help` shows how to file, join or close
+  one; run each by itself, since a longer command waits for my approval. Join a step
+  that's already open, from any repo, and close one you find settled. Without the
+  command, as in Codex, end the reply with my steps.
 - **Each repo speaks for itself.** Its code, docs, PRs and config don't name another
   repo or product, or say they copy one; what I tell you about other repos is
   context. Fail: PR bodies citing a sibling repo; a line about our hosting in a
