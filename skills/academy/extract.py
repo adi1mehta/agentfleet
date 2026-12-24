@@ -17,6 +17,8 @@ args = parser.parse_args()
 
 cutoff = datetime.fromisoformat(args.since).timestamp()
 root = os.path.expanduser("~/.claude/projects")
+# The bridge writes its briefings with model calls from here: their prompts are agents' reports, not what you typed.
+briefings = os.path.realpath(os.path.join(os.environ.get("AGENTFLEET_HOME") or os.path.expanduser("~/.agentfleet"), "briefings"))
 os.makedirs(args.out, exist_ok=True)
 total = 0
 for path in sorted(glob.glob(f"{root}/*/*.jsonl"), key=os.path.getmtime):
@@ -28,7 +30,7 @@ for path in sorted(glob.glob(f"{root}/*/*.jsonl"), key=os.path.getmtime):
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain"):
+        if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or f"{entry.get('cwd')}/".startswith(f"{briefings}/"):
             continue
         content = entry.get("message", {}).get("content")
         if isinstance(content, list):

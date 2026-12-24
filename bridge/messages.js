@@ -167,10 +167,11 @@ function refreshBriefing(session) {
 function drawBriefing(briefing, parent) {
   const session = briefing.session_id, block = makeElement("section", { class: "briefing", "data-field": "briefing" }, parent);
   const unread = briefing.reports.filter(({ read }) => !read).length, fresh = listNewReports(briefing).length;
+  const newReports = `${fresh} new ${fresh === 1 ? "report" : "reports"}`;
   makeElement("h2", { text: `Briefing of ${briefing.reports.length} reports today${unread ? `, ${unread} since you looked` : ""}` }, block);
   if (briefing.error) {
     makeElement("p", { class: "hint", text: `Not updated since ${formatClock(briefing.written_at)}: ${briefing.error.replace(/\.$/, "")}. It's tried again at the next update.` }, block);
-  } else if (fresh) makeElement("p", { class: "hint", text: `Updating with ${fresh} new ${fresh === 1 ? "report" : "reports"}.` }, block);
+  } else if (fresh) makeElement("p", { class: "hint", text: briefing.updating ? `Updating with ${newReports}.` : `It takes in ${newReports} at the next update.` }, block);
   const text = briefing.text.replace(/^[#*\s]*(Since you last looked|Where it stands)[:*\s]*$/gim, "### $1");
   makeElement("div", { class: "said" }, block).appendChild(formatText(text));
   const waits = listShipMessages(session).filter(({ kind }) => kind !== "report");
@@ -191,8 +192,11 @@ function drawDay(day, parent) {
   }
   if (day.text) makeElement("div", { class: "said" }, card).appendChild(formatText(day.text));
   if (day.error) makeElement("p", { class: "hint", text: `The summary couldn't be written: ${day.error.replace(/\.$/, "")}. The lists below come from the fleet log.` }, card);
-  const describePull = pull => [`${pull.ship}: `, makeElement("a", { href: pull.url, target: "_blank", rel: "noopener noreferrer", text: pull.title || pull.url })];
-  const describeStep = step => [`${step.text}, ${describePlace(step.repo)}`];
+  const describePull = (pull, item) => {
+    item.append(`${pull.ship}: `);
+    if (!drawGitHubLink(pull, item, { text: pull.title || pull.url })) item.append(pull.title || pull.url);
+  };
+  const describeStep = (step, item) => item.append(`${step.text}, ${describePlace(step.repo)}`);
   for (const [title, items, describe] of [
     ["Merged", day.merged, describePull], ["Closed without merging", day.closed, describePull],
     ["Steps done", day.steps_done, describeStep], ["Steps still open", day.steps_open, describeStep],
@@ -200,7 +204,7 @@ function drawDay(day, parent) {
     if (!items.length) continue;
     makeElement("h3", { text: title }, card);
     const list = makeElement("ul", {}, card);
-    for (const item of items) makeElement("li", {}, list).append(...describe(item));
+    for (const item of items) describe(item, makeElement("li", {}, list));
   }
   const counts = describeCounts(countKinds(fleet.messages));
   makeElement("p", { class: "hint", text: counts ? `Waiting on you now: ${counts}.` : "Nothing waits on you now." }, card);

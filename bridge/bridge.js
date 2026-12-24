@@ -112,6 +112,7 @@ function openReports(report) {
 }
 
 async function openDay() {
+  if (view.day?.loading) return;
   leaveShip(null);
   const day = { loading: true };
   Object.assign(view, { open: null, talking: null, day });
@@ -300,7 +301,7 @@ function drawInbox() {
     makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
   });
   const rows = listRows();
-  const shown = rows.map(row => [row, checkRowOpen(row), findShip(row.message.session_id)]);
+  const shown = rows.map(row => [row, checkRowOpen(row), findShip(row.message.session_id), findBriefing(row.message.session_id)?.preview]);
   redrawElement("rows", [view, shown, fleet.planets], container => drawRows(container, rows));
 }
 

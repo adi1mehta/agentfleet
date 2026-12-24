@@ -47,8 +47,8 @@ def name_day(moment):
     return time.strftime("%Y-%m-%d", time.localtime(moment))
 
 
-def format_clock(moment):
-    return time.strftime("%H:%M", time.localtime(moment))
+def format_moment(moment):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(moment))
 
 
 def call_model(prompt, rules, *flags):
@@ -101,13 +101,13 @@ def find_due_ships(db, now, wanted):
 
 
 def format_reports(reports):
-    return "\n\n".join(f'<report number="{report["id"]}" time="{format_clock(report["created_at"])}">\n{report["text"]}\n</report>' for report in reports)
+    return "\n\n".join(f'<report number="{report["id"]}" time="{format_moment(report["created_at"])}">\n{report["text"]}\n</report>' for report in reports)
 
 
 def list_log_facts(db, session_id, since):
     """The ship's pull requests that merged or closed and the steps it waited on that were done or closed, since then."""
     facts = [
-        f"Pull request {row['url']} {'merged' if row['outcome'] == 'merged' else 'closed without merging'} at {format_clock(row['resolved_at'])}."
+        f"Pull request {row['url']} {'merged' if row['outcome'] == 'merged' else 'closed without merging'} at {format_moment(row['resolved_at'])}."
         for row in db.execute(
             "SELECT url, outcome, resolved_at FROM entries WHERE session_id = ? AND kind = 'pr' AND outcome IN ('merged', 'closed') AND resolved_at > ?"
             " ORDER BY resolved_at", (session_id, since),
@@ -118,7 +118,7 @@ def list_log_facts(db, session_id, since):
         " AND kind = 'step' AND (outcome = 'done' OR outcome LIKE 'closed:%') AND resolved_at > ? ORDER BY resolved_at", (session_id, since),
     ):
         settled = "done" if row["outcome"] == "done" else f"closed because {row['outcome'].removeprefix('closed: ')}"
-        facts.append(f'Step "{row["text"]}" {settled} at {format_clock(row["resolved_at"])}.')
+        facts.append(f'Step "{row["text"]}" {settled} at {format_moment(row["resolved_at"])}.')
     return facts
 
 
@@ -130,11 +130,11 @@ def describe_unseen_reports(reports):
 def write_briefing_prompt(db, session_id, now):
     """The prompt and flags for the ship's next briefing, and when its newest report was written."""
     briefing = read_briefing(db, session_id, name_day(now))
-    reports = list_day_reports(db, session_id, find_day_start(now))
     ship = db.execute(
         "SELECT COALESCE(name, substr(session_id, 1, 8)) AS name, COALESCE(repo, 'a repo it hasn''t named') AS repo FROM ships WHERE session_id = ?", (session_id,),
     ).fetchone()
     if briefing and briefing["model_session"]:
+        reports = list_day_reports(db, session_id, find_day_start(now))
         new = [report for report in reports if report["created_at"] > briefing["covered_until"]]
         parts = [f"New reports since your last briefing:\n\n{format_reports(new)}"]
         facts = list_log_facts(db, session_id, briefing["written_at"])
@@ -142,13 +142,18 @@ def write_briefing_prompt(db, session_id, now):
         ask = f"Write the briefing again, or answer exactly {NO_CHANGE} if the new reports and facts change nothing the person needs to know."
     else:
         last = db.execute(
-            "SELECT day, text FROM briefings WHERE session_id = ? AND day < ? AND text IS NOT NULL ORDER BY day DESC LIMIT 1", (session_id, name_day(now)),
+            "SELECT * FROM briefings WHERE session_id = ? AND day < ? AND text IS NOT NULL ORDER BY day DESC LIMIT 1", (session_id, name_day(now)),
         ).fetchone()
         parts = [f"The ship {ship['name']}, at {ship['repo']}."]
         if last:
             parts.append(f"Your last briefing, from {last['day']}, is where today starts; open work in it stays until a report or the log says it's done:\n\n{last['text']}")
-        parts.append(f"Its reports today:\n\n{format_reports(reports)}")
-        facts = list_log_facts(db, session_id, find_day_start(now))
+            reports = [report for report in list_day_reports(db, session_id, last["covered_until"]) if report["created_at"] > last["covered_until"]]
+            parts.append(f"Its reports since that briefing:\n\n{format_reports(reports)}")
+            facts = list_log_facts(db, session_id, last["written_at"])
+        else:
+            reports = list_day_reports(db, session_id, find_day_start(now))
+            parts.append(f"Its reports today:\n\n{format_reports(reports)}")
+            facts = list_log_facts(db, session_id, find_day_start(now))
         flags = ["--session-id", str(uuid.uuid4())]
         ask = "Write the briefing."
     if facts:
@@ -162,39 +167,36 @@ def update_briefing(session_id):
     db = fleet_log.open_log()
     try:
         prompt, flags, covered_until = write_briefing_prompt(db, session_id, now)
+        # Saved before the call, so a call whose answer can't be saved still waits for the next update.
+        with db:
+            db.execute(
+                "INSERT INTO briefings (session_id, day, tried_at) VALUES (?, ?, ?) ON CONFLICT (session_id, day) DO UPDATE SET tried_at = excluded.tried_at",
+                (session_id, name_day(now), now),
+            )
     finally:
         db.close()
     # The call runs with the log closed: hooks wait on its write lock.
     try:
         text, model_session = call_model(prompt, BRIEFING_RULES, *flags)
     except ModelError as error:
-        save_failure(session_id, now, str(error))
+        save_briefing(session_id, now, "error = ?", str(error))
         return
-    resumed = flags[0] == "--resume"
-    db = fleet_log.open_log()
-    with db:
-        db.execute(
-            "INSERT INTO briefings (session_id, day, model_session, text, covered_until, written_at, tried_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT (session_id, day) DO UPDATE SET model_session = excluded.model_session, text = COALESCE(excluded.text, text),"
-            " covered_until = excluded.covered_until, written_at = excluded.written_at, tried_at = excluded.tried_at, error = NULL",
-            (session_id, name_day(now), model_session or flags[1], None if resumed and text == NO_CHANGE else text, covered_until, now, now),
-        )
-    db.close()
+    unchanged = flags[0] == "--resume" and text.strip("*_`. \n").upper() == NO_CHANGE
+    save_briefing(
+        session_id, now, "model_session = ?, text = COALESCE(?, text), covered_until = ?, written_at = ?, error = NULL",
+        model_session or flags[1], None if unchanged else text, covered_until, now,
+    )
 
 
-def save_failure(session_id, now, reason):
+def save_briefing(session_id, now, changes, *values):
     db = fleet_log.open_log()
     with db:
-        db.execute(
-            "INSERT INTO briefings (session_id, day, tried_at, error) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT (session_id, day) DO UPDATE SET tried_at = excluded.tried_at, error = excluded.error",
-            (session_id, name_day(now), now, reason),
-        )
+        db.execute(f"UPDATE briefings SET {changes} WHERE session_id = ? AND day = ?", (*values, session_id, name_day(now)))
     db.close()
 
 
 def preview_briefing(text):
-    body = "\n".join(line for line in text.splitlines() if line.strip().strip("#* ") not in HEADINGS)
+    body = "\n".join(line for line in text.splitlines() if line.strip("#*_: ") not in (*HEADINGS, "Nothing new."))
     return fleet_log.split_first_sentence(body)[0][:240]
 
 
@@ -232,7 +234,7 @@ def read_day(db, now):
         briefing = read_briefing(db, ship["session_id"], name_day(now))
         reports = list_day_reports(db, ship["session_id"], start)
         if reports:
-            ships.append({"ship": ship["name"], "repo": ship["repo"], "briefing": briefing["text"] if briefing else None, "reports": reports})
+            ships.append({"ship": ship["name"], "repo": ship["repo"], "briefing": briefing if briefing and briefing["text"] else None, "reports": reports})
     return {
         "merged": [dict(row) for row in settled if row["outcome"] == "merged"],
         "closed": [dict(row) for row in settled if row["outcome"] == "closed"],
@@ -256,8 +258,12 @@ def write_day_summary():
     facts += [f'Step "{step["text"]}" done.' for step in day["steps_done"]] + [f'Step "{step["text"]}" still open.' for step in day["steps_open"]]
     parts = ["From the fleet log:\n" + "\n".join(f"- {fact}" for fact in facts)] if facts else []
     for ship in ships:
-        said = f"Its briefing:\n\n{ship['briefing']}" if ship["briefing"] else f"Its reports:\n\n{format_reports(ship['reports'])}"
-        parts.append(f"The ship {ship['ship']}, at {ship['repo']}. {said}")
+        briefing, name = ship["briefing"], f"The ship {ship['ship']}, at {ship['repo']}."
+        if briefing:
+            newer = [report for report in ship["reports"] if report["created_at"] > briefing["covered_until"]]
+            parts.append(f"{name} Its briefing:\n\n{briefing['text']}" + (f"\n\nIts reports since that briefing:\n\n{format_reports(newer)}" if newer else ""))
+        else:
+            parts.append(f"{name} Its reports today:\n\n{format_reports(ship['reports'])}")
     try:
         text, _ = call_model("\n\n".join(parts + ["Write today's summary."]), SUMMARY_RULES, "--no-session-persistence")
     except ModelError as error:

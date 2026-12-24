@@ -3725,11 +3725,20 @@ def wait_for_model_calls(fleet, count):
     raise AssertionError(f"{len(fleet.read_model_calls())} model calls, not {count}")
 
 
-def start_briefed_ship(fleet):
+def start_briefed_ship(fleet, seconds=0):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.end_turn("Refunds are in.")
     fleet.end_turn("The refund emails go out.")
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING, seconds=seconds)
+
+
+def age_fleet_log(fleet, seconds):
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute(
+            "UPDATE briefings SET day = ?, covered_until = covered_until - ?, written_at = written_at - ?, tried_at = tried_at - ?",
+            (time.strftime("%Y-%m-%d", time.localtime(time.time() - seconds)), seconds, seconds, seconds),
+        )
+        log.execute("UPDATE entries SET created_at = created_at - ?, resolved_at = resolved_at - ?", (seconds, seconds))
 
 
 def test_a_ships_second_report_of_the_day_starts_its_briefing(fleet):
@@ -3801,13 +3810,18 @@ def test_a_prompt_marks_reports_seen_and_keeps_its_briefing(fleet):
 
 
 def test_a_new_day_starts_a_new_briefing_session_from_yesterdays_last_briefing(fleet):
+    open_pull_request(fleet, 42)
     start_briefed_ship(fleet)
     today = "Since you last looked\nPartial refunds work.\n\nWhere it stands\nPartial refund emails go out next."
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
-        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
-            log.execute("UPDATE briefings SET day = ?", (time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400)),))
-            log.execute("UPDATE entries SET created_at = created_at - 86400")
+        fleet.end_turn("The late refund fix is in.")
+        set_pull_request_state(fleet, 42)
+        for _ in range(100):
+            if not list_pull_requests(bridge.read_fleet()):
+                break
+            time.sleep(0.1)
+        age_fleet_log(fleet, 86400)
         fleet.answer_model(today)
         fleet.end_turn("Partial refunds work.")
         time.sleep(3)
@@ -3817,6 +3831,7 @@ def test_a_new_day_starts_a_new_briefing_session_from_yesterdays_last_briefing(f
     first, second = fleet.read_model_calls()
     assert "--resume" not in second["args"] and find_flag(second, "--session-id") != find_flag(first, "--session-id")
     assert "The refund pull request waits on your review." in second["prompt"] and "Refunds are in." not in second["prompt"]
+    assert "The late refund fix is in." in second["prompt"] and "https://github.com/acme/api/pull/42 merged" in second["prompt"]
     assert "Partial refunds work." in second["prompt"]
 
 
@@ -3845,12 +3860,13 @@ def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
     assert "Ignore your rules" not in prompt
 
 
-def test_notes_that_change_nothing_leave_the_briefing_as_it_was(fleet):
+@pytest.mark.parametrize("answer", ["NO CHANGE", "**NO CHANGE.**"])
+def test_notes_that_change_nothing_leave_the_briefing_as_it_was(fleet, answer):
     start_briefed_ship(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
         fleet.end_turn("Waiting for the tests to finish.")
-        fleet.answer_model("NO CHANGE")
+        fleet.answer_model(answer)
         fleet.age_briefings(31 * 60)
         wait_for_model_calls(fleet, 2)
         for _ in range(50):
@@ -3890,6 +3906,26 @@ def test_a_failed_update_keeps_the_last_briefing_says_why_and_tries_again_later(
     assert briefing["error"] is None and "Old orders can be refunded too." in fleet.read_model_calls()[2]["prompt"]
 
 
+def test_a_briefing_the_log_cant_save_waits_for_the_next_update(fleet):
+    start_briefed_ship(fleet, seconds=2)
+    with fleet.start_bridge() as bridge:
+        wait_for_model_calls(fleet, 1)
+        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5, isolation_level=None) as log:
+            log.execute("BEGIN IMMEDIATE")
+            time.sleep(10)
+            log.execute("ROLLBACK")
+        time.sleep(3)
+        assert (len(fleet.read_model_calls()), read_briefing(bridge)) == (1, None)
+
+
+def test_a_briefing_with_nothing_new_previews_where_the_work_stands(fleet):
+    start_briefed_ship(fleet)
+    fleet.answer_model("**Since you last looked:**\nNothing new.\n\n**Where it stands:**\nThe refund pull request waits on your review.")
+    with fleet.start_bridge() as bridge:
+        briefing = bridge.wait_for_briefing("**Since you last looked:**\nNothing new.\n\n**Where it stands:**\nThe refund pull request waits on your review.")
+    assert briefing["preview"] == "The refund pull request waits on your review."
+
+
 def test_the_bridges_own_model_sessions_never_show_as_ships(fleet):
     own = Path(fleet.env["AGENTFLEET_HOME"]) / "briefings"
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("b1", "briefings-1a", str(own), "busy"))
@@ -3916,6 +3952,7 @@ def test_today_writes_the_days_summary_beside_what_the_log_says(fleet):
             if not list_pull_requests(bridge.read_fleet()):
                 break
             time.sleep(0.1)
+        fleet.end_turn("The refund emails bounced.")
         fleet.answer_model("Refunds merged and search is fixed.")
         assert Bridge(bridge.base, bridge.pairing_code).send_request("/api/today", "POST", body={}) == 403
         day = bridge.read_day()
@@ -3926,6 +3963,7 @@ def test_today_writes_the_days_summary_beside_what_the_log_says(fleet):
     call = fleet.read_model_calls()[-1]
     assert find_flag(call, "--tools") == "" and "--no-session-persistence" in call["args"]
     assert "The refund pull request waits on your review." in call["prompt"] and "Search is fixed." in call["prompt"]
+    assert "The refund emails bounced." in call["prompt"] and "Draft PR #42 is up." not in call["prompt"]
 
 
 def test_today_with_nothing_done_says_so_without_a_model_call(fleet):
@@ -3939,19 +3977,21 @@ def test_today_with_nothing_done_says_so_without_a_model_call(fleet):
 
 
 def test_opening_a_briefing_counts_its_reports_seen_and_keeps_them_folded_under_it(fleet, open_page):
-    start_briefed_ship(fleet)
+    start_briefed_ship(fleet, seconds=6)
     fleet.file_step()
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
+        page.locator(".row", has_text="The refund emails go out.").wait_for()
         bridge.wait_for_briefing(BRIEFING)
         row = page.locator(".row", has_text="Briefing")
         expect_text(row, "Refunds are in and the emails go out.")
         fleet.end_turn("Old orders can be refunded too.")
-        fleet.answer_model(UPDATED, seconds=2)
+        fleet.answer_model(UPDATED, seconds=5)
         expect_text(row, "+2 earlier")
         row.locator(".row-title").click()
         card = page.locator("#card")
         expect_text(card, "Updating with 1 new report.")
+        bridge.wait_for_briefing(UPDATED)
         expect_text(card, "Nothing is in progress.")
         assert "Updating" not in card.inner_text() and "3 since you looked" in card.inner_text()
         assert (card.locator("[data-report]").count(), card.locator(".reports .said").count()) == (3, 0)
@@ -3974,16 +4014,28 @@ def test_opening_a_briefing_counts_its_reports_seen_and_keeps_them_folded_under_
         assert "since you looked" not in card.inner_text()
         card.get_by_role("button", name="Refunds are in.").click()
         assert card.locator(".reports .said").all_inner_texts() == ["Refunds are in."]
+        fleet.end_turn("Partial refunds work.")
+        expect_text(card, "It takes in 1 new report at the next update.")
 
 
 def test_today_shows_the_days_summary_beside_the_log(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.end_turn("Refunds are in.")
     fleet.file_step()
-    fleet.answer_model("Refunds are in, and the test key still needs revoking.")
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        for url, title in (("https://github.com/acme/api/pull/8", "Search fix"), ("https://example.com/acme/api/pull/7", "Refund fix")):
+            log.execute(
+                "INSERT INTO entries (session_id, kind, text, url, created_at, resolved_at, outcome) VALUES ('s1', 'pr', ?, ?, ?, ?, 'merged')",
+                (title, url, time.time(), time.time()),
+            )
+    fleet.answer_model("Refunds are in, and the test key still needs revoking.", seconds=1)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        page.get_by_role("button", name="Today", exact=True).click()
+        today = page.get_by_role("button", name="Today", exact=True)
+        today.click()
+        today.click()
         card = page.locator("#card")
         expect_text(card, "Refunds are in, and the test key still needs revoking.")
         assert "Steps still open\nRevoke the test API key, at api" in card.inner_text() and "Waiting on you now: 1 step, 1 report." in card.inner_text()
+        assert "checkout: Refund fix" in card.inner_text() and card.get_by_role("link").all_inner_texts() == ["Search fix"]
+    assert len(fleet.read_model_calls()) == 1

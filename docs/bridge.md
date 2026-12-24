@@ -47,18 +47,18 @@ Under it is every report of the day, folded, one click each. Opening the briefin
 | When | What happens |
 |---|---|
 | A ship's second report of the day arrives | The bridge starts its briefing; one report alone shows as itself |
-| More reports arrive | The briefing is rewritten at most every 30 minutes, and only when new reports came in, so a quiet night runs nothing |
+| More reports arrive | The briefing is rewritten at most every 30 minutes, and only when new reports came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
 | You open the briefing, or zoom to its ship, while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
 | The new reports change nothing you need, such as notes that the ship waits for its tests | The briefing stays as it was |
 | A pull request of the ship merges or closes, or a step it waits on is done or closed | The next update gets it from the fleet log |
-| A new day starts | Today's briefing starts from yesterday's last one, so open work carries over; until a ship has two reports today, its reports show as themselves |
+| A new day starts | Today's briefing starts from yesterday's last one and takes in the reports, merges and steps that came after it, so open work carries over; until a ship has two reports today, its reports show as themselves |
 | The model call fails, offline or at your plan's limit | The last briefing stays with "Not updated since 10:30" and why; it's tried again 30 minutes later, or when you open it |
 
 The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each ship has one model session a day, resumed with only its new reports. A briefing knows only what the reports and the log say, and may repeat words a report quotes, such as a pull request description; it goes only to the paired page.
 
 ## Today writes the day's summary
 
-The Today button next to the summary at the top shows, across ships, what merged or closed today, the steps done and still open, and what waits on you, all from the fleet log, under a few sentences the model writes from each ship's briefing, or its reports when it has none. A day with no report, merge, close or done step says so without a model call. The summary is written only when you press the button.
+The Today button next to the summary at the top shows, across ships, what merged or closed today, the steps done and still open, and what waits on you, all from the fleet log, under a few sentences the model writes from each ship's briefing and the reports newer than it, or its reports when it has none. Pressing Today again while it's being written does nothing. A day with no report, merge, close or done step says so without a model call. The summary is written only when you press the button.
 
 ## A ship's pull requests and pages show above its messages
 
