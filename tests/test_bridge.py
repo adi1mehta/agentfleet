@@ -3205,7 +3205,7 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         assert page.locator(".group h2").all_inner_texts() == ["Your steps"]
         page.get_by_role("button", name="Revoke the test API key").click()
         expect_text(page.locator("#card"), "The key is listed as revoked")
-        expect_text(page.locator("#card"), "checkout can't take orders right now, so nobody checks it")
+        expect_text(page.locator("#card"), "Nobody checks it when you press Done. checkout can't take orders right now.")
         page.get_by_role("button", name="Copy cloud login --profile staging").click()
         page.get_by_role("button", name="Copied").wait_for()
         assert page.evaluate("navigator.clipboard.readText()") == "cloud login --profile staging"
