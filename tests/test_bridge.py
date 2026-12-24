@@ -3116,22 +3116,38 @@ def test_a_ship_that_joins_a_step_filed_again_never_gets_the_old_check(fleet):
 
 
 def test_taking_back_a_check_of_a_step_filed_again_moves_its_ship_to_the_newer_one(fleet):
-    start_two_ships(fleet, "busy")
-    fleet.file_step()
+    start_three_ships(fleet)
+    fleet.set_running_sessions(
+        ("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/api", "idle"), ("s3", "cleanup", "/work/projects/web", "idle"),
+    )
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
     fleet.file_step(session="s2")
+    fleet.run_command("step", "join", step_id, session="s3")
     fleet.start_orders_hook()
-    idle_hook = fleet.start_orders_hook(session="s2")
+    idle_hooks = [fleet.start_orders_hook(session="s2"), fleet.start_orders_hook(session="s3")]
     with fleet.start_bridge() as bridge:
-        bridge.wait_for_listening_ship()
-        bridge.wait_for_listening_ship("search")
+        for ship in ("checkout", "search", "cleanup"):
+            bridge.wait_for_listening_ship(ship)
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
         [step] = list_steps(bridge.read_fleet())
         assert bridge.finish_step(step) == 200
-        assert "Revoke the test API key" in fleet.read_order(idle_hook)
+        assert all("Revoke the test API key" in fleet.read_order(hook) for hook in idle_hooks)
         fleet.file_step(how="The key still works, so revoke it under Developers", session="s2")
         assert bridge.restore(step) == 200
         state = bridge.read_fleet()
         [again] = list_steps(state)
         assert (list_waiters(again), state["orders"]) == ([("search", True), ("checkout", True)], [])
+
+
+def test_undo_leaves_a_step_a_session_closed_closed(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+        status, printed = fleet.run_command("step", "leave", str(step["id"]), "The tests no longer need the key")
+        assert status == 0, printed
+        assert bridge.resolve(step) == bridge.restore(step) == 200
+        assert list_steps(bridge.read_fleet()) == []
 
 
 def test_pressing_done_twice_asks_for_one_check(fleet):

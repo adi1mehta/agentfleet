@@ -287,19 +287,19 @@ def clear_messages(db, ids):
 
 def restore_messages(db, ids):
     db.executemany(
-        "UPDATE OR IGNORE entries SET resolved_at = NULL, outcome = NULL"
-        " WHERE id = ? AND (kind = 'step' OR session_id IN (SELECT session_id FROM ships WHERE status != 'left'))",
+        "UPDATE OR IGNORE entries SET resolved_at = NULL, outcome = NULL WHERE id = ?"
+        " AND CASE kind WHEN 'step' THEN outcome IN ('done', 'dismissed') ELSE session_id IN (SELECT session_id FROM ships WHERE status != 'left') END",
         [(entry_id,) for entry_id in ids],
     )
     db.executemany(
         "UPDATE step_waiters SET told_at = NULL WHERE step_id = ? AND EXISTS (SELECT 1 FROM entries WHERE id = step_id AND resolved_at IS NULL)",
         [(entry_id,) for entry_id in ids],
     )
-    # A step filed again since stays settled, and its ships wait on the newer one.
+    # A step filed again since stays settled, and the ships whose check is taken back wait on the newer one.
     for step in db.execute(
         "SELECT newer.id, newer.repo, newer.text, step_waiters.session_id FROM step_waiters JOIN entries AS old ON old.id = step_id"
         " JOIN entries AS newer ON newer.kind = 'step' AND newer.resolved_at IS NULL AND newer.repo = old.repo AND newer.text = old.text COLLATE NOCASE"
-        f" WHERE old.resolved_at IS NOT NULL AND step_id IN ({', '.join('?' * len(ids))})", list(ids),
+        f" WHERE old.resolved_at IS NOT NULL AND step_waiters.told_at IS NULL AND step_id IN ({', '.join('?' * len(ids))})", list(ids),
     ).fetchall():
         add_waiter(db, step, step["session_id"])
 
