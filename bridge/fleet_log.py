@@ -292,7 +292,7 @@ def close_pull_request(db, pull_request, state):
     db.execute("UPDATE entries SET outcome = ?, told_at = ? WHERE id = ?", (state, told_at, pull_request["id"]))
 
 
-def list_untold(db, session_id=None):
+def list_untold_pull_requests(db, session_id=None):
     return db.execute(
         "SELECT entries.id, entries.session_id, url, outcome, ships.name AS ship,"
         " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) AS returned"
@@ -304,7 +304,7 @@ def list_untold(db, session_id=None):
 def list_notices(db):
     """One notice per ship for what waits, and one for what an exit or API error held back, shaped like an order."""
     notices = {}
-    for row in list_untold(db):
+    for row in list_untold_pull_requests(db):
         notices.setdefault((row["session_id"], row["returned"]), []).append(row)
     return [
         {
@@ -320,7 +320,7 @@ def describe_notice_line(row):
 
 
 def take_notice(db, session_id):
-    rows = [row for row in list_untold(db, session_id) if not row["returned"]]
+    rows = [row for row in list_untold_pull_requests(db, session_id) if not row["returned"]]
     if rows:
         mark_notices_told(db, session_id, [row["id"] for row in rows])
         start_ship_turn(db, session_id)

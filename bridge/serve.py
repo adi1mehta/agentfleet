@@ -127,7 +127,7 @@ def refresh_fleet(orders, new_pull_requests_only):
     with db:
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
-    orders.note_notices({row["session_id"] for row in fleet_log.list_untold(db) if not row["returned"]})
+    orders.note_notices({row["session_id"] for row in fleet_log.list_untold_pull_requests(db) if not row["returned"]})
     db.close()
 
 
