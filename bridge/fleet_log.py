@@ -59,6 +59,17 @@ CREATE TABLE IF NOT EXISTS step_waiters (
     told_at REAL,
     PRIMARY KEY (step_id, session_id)
 );
+CREATE TABLE IF NOT EXISTS briefings (
+    session_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    model_session TEXT,
+    text TEXT,
+    covered_until REAL,
+    written_at REAL,
+    tried_at REAL NOT NULL,
+    error TEXT,
+    PRIMARY KEY (session_id, day)
+);
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
     url TEXT NOT NULL,

@@ -18,7 +18,7 @@ function drawPullRequestState({ options: details }, parent, describe = label => 
 }
 
 function drawGitHubLink({ url }, parent, attrs) {
-  if (url.startsWith("https://github.com/")) makeElement("a", { href: url, target: "_blank", rel: "noopener", text: "Open on GitHub", ...attrs }, parent);
+  return url.startsWith("https://github.com/") && makeElement("a", { href: url, target: "_blank", rel: "noopener", text: "Open on GitHub", ...attrs }, parent);
 }
 
 function drawPullRequestDetails(pullRequest, parent) {

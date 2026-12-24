@@ -23,6 +23,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 header h1 { font: 400 44px/.9 var(--pixel); }
 #trouble { color: var(--hail); }
 #summary { margin-left: auto; color: var(--muted); }
+#today { min-height: 40px; padding: 0 18px; border: 3px solid var(--edge); background: none; font-weight: 700; }
+#today[aria-pressed="true"] { background: var(--open); }
 main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" minmax(0, 1fr) / minmax(0, 500px) minmax(0, 1fr); height: calc(100vh - 90px); min-height: 640px; }
 #inbox, #map, #viewscreen, #reader { border: 3px solid var(--line); background: var(--panel); min-width: 0; }
 #rows, #reader, #scroll, #viewscreen { scrollbar-color: #4d649c transparent; }
@@ -145,6 +147,10 @@ main[data-screen] #map { display: none; }
 #reader-heading .ship { --scale: 2; }
 #reader-heading .aside { margin-left: auto; }
 .message { display: flex; flex-direction: column; gap: 12px; }
+.message h3 { font-size: 18px; }
+.message ul { margin: 0; padding-left: 24px; }
+.briefing { display: flex; flex-direction: column; gap: 10px; padding-bottom: 16px; border-bottom: 3px solid var(--line); }
+.briefing li button { padding: 2px 0; border: 0; background: none; text-align: left; text-decoration: underline; }
 .message h2 { font-size: 23px; line-height: 1.25; overflow-wrap: anywhere; }
 .message p { max-width: 75ch; overflow-wrap: anywhere; }
 .hint { color: var(--muted); }

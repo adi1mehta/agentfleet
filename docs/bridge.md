@@ -15,7 +15,7 @@ The list on the left holds every open message. Its groups show in this order:
 | Hailing you | Each question, picker and permission prompt that has stopped a ship | Longest wait first |
 | Your steps | Each thing a session found that only you can do, such as revoking a key; it stays until you do it, also after its ship left | Longest wait first |
 | Asking to dock | Each open pull request a ship created, from the ship's next report, with how it stands on GitHub | Longest wait first |
-| Reports in | Each turn's final message you haven't read; a ship's reports share one row with "+3 earlier" until you zoom to it | Newest first |
+| Reports in | Each turn's final message you haven't read; a ship's reports share one row with "+3 earlier" until you zoom to it, and that row is the ship's briefing once it has one | Newest first |
 
 A hail's row leads with the picker's short label and its question. A report's row shows its first sentence and how the text goes on. The tabs above the list show one group at a time, and the search box keeps the messages that have every word you type in their text, ship or repo, or in a pull request's description.
 
@@ -31,6 +31,34 @@ Click one on the map, or its name in a message. The map zooms to it, and the lis
 - **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
 - **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. A report you have read is still in its ship's conversation.
 - **"Open the conversation"** puts the ship's conversation in the map's place, with its hails at the end.
+
+## A briefing folds a ship's reports of the day into one
+
+Once a ship has two reports in a day, the bridge writes it a briefing, and the ship's row in the list says "Briefing" with its first sentence. Opening it shows:
+
+| Part | Says | Comes from |
+|---|---|---|
+| Since you last looked | What the reports you haven't seen, and the fleet log, changed | The model |
+| Where it stands | What is done, what is in progress and what it waits on | The model |
+| Waits on you | The ship's hails, steps and pull requests, each opening where you answer it | The fleet log |
+
+Under it is every report of the day, folded, one click each. Opening the briefing counts its reports as read once you go to another ship or zoom away, as opening a report does; they stay under the briefing, which zooming to the ship shows again. Sending the ship a prompt reads them too, and the briefing stays.
+
+| When | What happens |
+|---|---|
+| A ship's second report of the day arrives | The bridge starts its briefing; one report alone shows as itself |
+| More reports arrive | The briefing is rewritten at most every 30 minutes, and only when new reports came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
+| You open the briefing, or zoom to its ship, while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
+| The new reports change nothing you need, such as notes that the ship waits for its tests | The briefing stays as it was |
+| A pull request of the ship merges or closes, or a step it waits on is done or closed | The next update gets it from the fleet log |
+| A new day starts | Today's briefing starts from yesterday's last one and takes in the reports, merges and steps that came after it, so open work carries over; until a ship has two reports today, its reports show as themselves |
+| The model call fails, offline or at your plan's limit | The last briefing stays with "Not updated since 10:30" and why; it's tried again 30 minutes later, or when you open it |
+
+The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each ship has one model session a day, resumed with only its new reports. A briefing knows only what the reports and the log say, and may repeat words a report quotes, such as a pull request description; it goes only to the paired page.
+
+## Today writes the day's summary
+
+The Today button next to the summary at the top shows, across ships, what merged or closed today, the steps done and still open, and what waits on you, all from the fleet log, under a few sentences the model writes from each ship's briefing and the reports newer than it, or its reports when it has none. Pressing Today again while it's being written does nothing. A day with no report, merge, close or done step says so without a model call. The summary is written only when you press the button.
 
 ## A ship's pull requests and pages show above its messages
 
