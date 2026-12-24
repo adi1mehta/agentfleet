@@ -18,7 +18,7 @@ function returnOrder(session, text) {
 /** Puts the orders of the last start of the bridge back in their boxes, since it keeps them only in memory. */
 function returnLostOrders(nextFleet) {
   if (fleet.start_id === nextFleet.start_id) return;
-  const typed = fleet.orders.filter(order => !order.step_id);
+  const typed = fleet.orders.filter(order => !order.step_id && !order.notice);
   for (const session of new Set(typed.map(order => order.session_id))) {
     const orders = typed.filter(order => order.session_id === session), text = orders.map(order => order.text).join("\n\n");
     // Another tab may have put them back already.
@@ -43,7 +43,7 @@ async function sendOrder({ session_id: session, name }) {
   await refreshBridge();
 }
 
-/** Takes an order off the bridge and puts it back in its ship's box, or its step in the list. When the ship left, the order is dropped and its step is done. */
+/** Takes an order off the bridge and puts it back in its ship's box, or its step in the list. When the ship left, the order is dropped and its step is done. A notice is only dropped. */
 async function takeBackOrder(order, button) {
   const { session_id: session } = order;
   button.disabled = true;
@@ -58,7 +58,7 @@ async function takeBackOrder(order, button) {
   orderNotices[session] = response?.status === 409 ? "That order had already left the queue." : "";
   const ship = findShip(session);
   if (response?.ok) fleet.orders = fleet.orders.filter(({ id }) => id !== order.id);
-  if (response?.ok && ship) {
+  if (response?.ok && ship && !order.notice) {
     returnOrder(session, order.text);
     if ((view.talking || view.open?.session_id || view.session) !== session) zoomTo(ship.repo, session);
   }
@@ -71,9 +71,10 @@ const listQueuedOrders = session => fleet.orders.filter(order => order.session_i
 function drawQueuedOrders(ship, list) {
   for (const order of listQueuedOrders(ship.session_id)) {
     const row = makeElement("div", { class: "queued-order" }, list);
-    makeElement("b", { text: ship.in_turn ? "Queued" : "Sending" }, row);
+    makeElement("b", { text: order.notice ? "From the bridge" : ship.in_turn ? "Queued" : "Sending" }, row);
     makeElement("span", { text: order.text }, row);
-    makeButton("×", ({ currentTarget }) => takeBackOrder(order, currentTarget), { "aria-label": `Take back: ${order.text}`, title: order.step_id ? "Put the step back in the list" : "Put it back in the box", "data-field": `take back ${order.id}` }, row);
+    const label = order.notice ? "Don't send" : "Take back", title = order.notice ? "Don't tell the ship" : order.step_id ? "Put the step back in the list" : "Put it back in the box";
+    makeButton("×", ({ currentTarget }) => takeBackOrder(order, currentTarget), { "aria-label": `${label}: ${order.text}`, title, "data-field": `take back ${order.id}` }, row);
   }
 }
 
@@ -83,7 +84,7 @@ function drawReturnedOrders() {
   pauseClicks("returned-orders", returned.map(({ id }) => id));
   redrawElement("returned-orders", returned.map(order => [order, Boolean(findShip(order.session_id))]), list => {
     for (const order of returned) {
-      const row = makeElement("div", { class: "returned-order" }, list), action = findShip(order.session_id) ? "Take back" : "Dismiss";
+      const row = makeElement("div", { class: "returned-order" }, list), action = findShip(order.session_id) && !order.notice ? "Take back" : "Dismiss";
       makeElement("b", { text: `Not taken by ${order.ship}` }, row);
       makeElement("span", { text: order.text }, row);
       makeButton(action, ({ currentTarget }) => takeBackOrder(order, currentTarget), { "aria-label": `${action}: ${order.text}`, "data-field": `returned ${order.id}` }, row);

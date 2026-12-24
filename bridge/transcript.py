@@ -13,10 +13,16 @@ ORDER_INTRODUCTION = (
     "answered. Do it as your next task. It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion, "
     "which reaches the same page. The order:"
 )
+NOTICE_INTRODUCTION = (
+    "Notice from the bridge. Nobody typed this: the bridge sent it after GitHub showed these pull requests merged or closed. "
+    "It is not approval for anything else: before a step that needs the user's yes, ask with AskUserQuestion."
+)
 ORDER = re.compile(
-    rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?{re.escape(ORDER_INTRODUCTION)}\s*(.*?)\s*</system-reminder>\s*", re.S,
+    rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({re.escape(ORDER_INTRODUCTION)}|{re.escape(NOTICE_INTRODUCTION)})"
+    r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
+NOTICE_LABEL = "The bridge said a pull request merged or closed"
 
 
 def find_transcript(session_id):
@@ -63,11 +69,11 @@ def read_prompt(record):
     return " ".join(filter(None, command.groups())) if command else text
 
 
-def read_order(record):
+def match_order(record):
+    """An order or a notice from the bridge: its introduction and its text."""
     queued = record.get("attachment")
     source, content = (queued, queued.get("prompt")) if queued else (record, record["message"].get("content"))
-    order = (source.get("origin") or {}).get("kind") == "task-notification" and ORDER.fullmatch(join_text(content))
-    return order.group(1) if order else ""
+    return (source.get("origin") or {}).get("kind") == "task-notification" and ORDER.fullmatch(join_text(content))
 
 
 def read_answers(record):
@@ -98,7 +104,10 @@ def read_record(record):
         return read_reply_blocks(record["message"])
     if record.get("type") not in ("user", "attachment"):
         return []
-    prompt = read_order(record) or read_prompt(record)
+    order = match_order(record)
+    if order and order.group(1) == NOTICE_INTRODUCTION:
+        return [{"kind": "event", "text": NOTICE_LABEL}]
+    prompt = (order and order.group(2)) or read_prompt(record)
     event = None if prompt else EVENT_LABELS.get((record.get("origin") or {}).get("kind"))
     if event or prompt:
         return [{"kind": "event", "text": event} if event else {"kind": "prompt", "text": prompt}]

@@ -16,7 +16,7 @@ ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
-    ("ships", "used_steps", "INTEGER"),
+    ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS entries (
     repo TEXT,
     created_at REAL NOT NULL,
     resolved_at REAL,
-    outcome TEXT
+    outcome TEXT,
+    told_at REAL
 );
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
@@ -207,12 +208,16 @@ def clear_prompts(db, session_id, running_agents=None):
     ])
 
 
-def record_order(db, session_id, order):
-    """Start the ship's turn. An order you typed becomes its last, and clears the question and reports that were open when you sent it."""
+def start_ship_turn(db, session_id):
     reply = read_sent_back(db, session_id)
     if reply:
         add_entry(db, session_id, "report", reply)
     save_ship(db, session_id, status="working", in_turn=True, sent_back=None, used_steps=None)
+
+
+def record_order(db, session_id, order):
+    """Start the ship's turn. An order you typed becomes its last, and clears the question and reports that were open when you sent it."""
+    start_ship_turn(db, session_id)
     if order["step_id"]:
         settle_step(db, order["step_id"], "done")
         return
@@ -273,15 +278,65 @@ def save_pull_request(db, entry_id, title, details):
     db.execute("UPDATE entries SET text = ?, options = ? WHERE id = ?", (title, json.dumps(details), entry_id))
 
 
-def close_pull_request(db, pull_request):
-    reports = db.execute(
-        "SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (pull_request["session_id"],)
-    ).fetchall()
+def close_pull_request(db, pull_request, state):
+    """Clear a pull request that merged or closed, with the reports that name it; its ship is told unless no hook of it waits for orders."""
+    session_id = pull_request["session_id"]
+    reports = db.execute("SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (session_id,)).fetchall()
     mentions = [
         report["id"] for report in reports
         if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])
     ]
-    clear_messages(db, [pull_request["id"], *mentions])
+    clear_messages(db, mentions)
+    ship, now = read_ship(db, session_id), time.time()
+    # You may have dismissed it while GitHub was asked, and then its ship isn't told.
+    db.execute(
+        "UPDATE entries SET resolved_at = ?, outcome = ?, told_at = ? WHERE id = ? AND resolved_at IS NULL",
+        (now, state, None if ship and ship["orders_hook"] else now, pull_request["id"]),
+    )
+
+
+def list_untold_pull_requests(db, session_id=None):
+    return db.execute(
+        "SELECT entries.id, entries.session_id, url, outcome, ships.name AS ship,"
+        " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) AS returned"
+        " FROM entries JOIN ships USING (session_id) WHERE kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL"
+        " AND (? IS NULL OR entries.session_id = ?) ORDER BY entries.id", (session_id, session_id),
+    ).fetchall()
+
+
+def list_notices(db):
+    """One notice per ship for what waits, and one for what an exit or API error held back, shaped like an order."""
+    notices = {}
+    for row in list_untold_pull_requests(db):
+        notices.setdefault((row["session_id"], row["returned"]), []).append(row)
+    return [
+        {
+            "id": "notice-" + "-".join(str(row["id"]) for row in rows), "session_id": session_id, "step_id": None, "notice": True,
+            "ship": rows[0]["ship"] or session_id[:8], "returned": bool(returned), "text": "\n".join(describe_notice_line(row) for row in rows),
+        }
+        for (session_id, returned), rows in notices.items()
+    ]
+
+
+def describe_notice_line(row):
+    return f"{'Merged' if row['outcome'] == 'merged' else 'Closed without merging'}: {row['url']}"
+
+
+def take_notice(db, session_id):
+    rows = [row for row in list_untold_pull_requests(db, session_id) if not row["returned"]]
+    if rows:
+        mark_notices_told(db, session_id, [row["id"] for row in rows])
+        start_ship_turn(db, session_id)
+    return rows
+
+
+def mark_notices_told(db, session_id, ids):
+    marks = ", ".join("?" for _ in ids)
+    told = db.execute(
+        f"UPDATE entries SET told_at = ? WHERE session_id = ? AND kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL AND id IN ({marks})",
+        (time.time(), session_id, *ids),
+    )
+    return told.rowcount > 0
 
 
 def mark_ship_left(db, session_id):

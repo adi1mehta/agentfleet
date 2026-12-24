@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wait for an order you send a ship from the bridge, and wake its session with it.
+"""Wait for an order you send a ship from the bridge, or a notice the bridge sends, and wake its session with it.
 
 Claude Code runs this in the background from the start of a session and from each prompt. When it exits with
 code 2, Claude Code starts a turn with what it printed to stderr. It stops when a later one takes over or the
@@ -28,11 +28,11 @@ def wait_for_order(session_id, cwd):
             fleet_log.save_ship(db, session_id, cwd, orders_hook=hook_id)
         while check_session() and fleet_log.check_orders_hook(db, session_id, hook_id):
             try:
-                order = waiting.call_bridge("/api/orders/next", {"session_id": session_id}).get("order")
+                reply = waiting.call_bridge("/api/orders/next", {"session_id": session_id})
             except ConnectionRefusedError:
-                order = None
-            if order:
-                return order
+                reply = {}
+            if reply.get("order"):
+                return reply
             time.sleep(POLL_SECONDS)
     finally:
         db.close()
@@ -44,14 +44,15 @@ def main():
         return
     try:
         event = json.load(sys.stdin)
-        order = wait_for_order(event["session_id"], event.get("cwd"))
+        reply = wait_for_order(event["session_id"], event.get("cwd"))
     except (ValueError, KeyError, TypeError):
         return
     except Exception:
         fleet_log.log_error()
         return
-    if order:
-        print(f"{transcript.ORDER_INTRODUCTION}\n\n{order}", file=sys.stderr)
+    if reply:
+        introduction = transcript.NOTICE_INTRODUCTION if reply.get("notice") else transcript.ORDER_INTRODUCTION
+        print(f"{introduction}\n\n{reply['order']}", file=sys.stderr)
         sys.exit(2)
 
 
