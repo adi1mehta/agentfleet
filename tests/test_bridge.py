@@ -4179,3 +4179,37 @@ def test_today_takes_a_missions_briefing_once_and_each_ships_reports_from_before
     assert prompt.count(BRIEFING) == 1 and prompt.count("The accounts endpoint has tests.") == 1
     assert "The accounts endpoint is in." not in prompt and "The account page plan is ready." not in prompt
     assert prompt.count("The old account page is gone.") == 1 and prompt.count("The infra secret is set.") == 1
+
+
+def start_mission_pull_requests(fleet, lead_status="idle"):
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/web", lead_status), ("s2", "accounts-api", "/work/projects/api", "idle"))
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    open_pull_request(fleet, 42, session="s2", cwd="/work/projects/api")
+    open_pull_request(fleet, 7, session="s1", cwd="/work/projects/web")
+
+
+def test_the_lead_hears_when_a_missions_pull_request_merges_and_cleans_up_nothing(fleet):
+    start_mission_pull_requests(fleet)
+    lead, member = start_orders_hook_before_bridge(fleet, "s1"), start_orders_hook_before_bridge(fleet, "s2")
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge():
+        member_notice, lead_notice = fleet.read_order(member), fleet.read_order(lead)
+    assert "Merged. Do your steps for a merge" in member_notice and "https://github.com/acme/api/pull/42" in member_notice
+    assert "accounts-api's pull request merged: https://github.com/acme/api/pull/42" in lead_notice
+    assert "Do your steps" not in lead_notice and "pull/7" not in lead_notice and transcript.NOTICE_INTRODUCTION in lead_notice
+
+
+def test_the_leads_line_waits_for_its_turn_and_you_can_take_it_back(fleet):
+    start_mission_pull_requests(fleet, lead_status="busy")
+    fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd="/work/projects/web", prompt="Lead the account pages"))
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42, state="CLOSED")
+    with fleet.start_bridge() as bridge:
+        [notice] = [order for order in list_orders(bridge.read_fleet()) if order["ship"] == "lead"]
+        assert notice["text"] == "accounts-api's pull request closed without merging: https://github.com/acme/api/pull/42"
+        assert bridge.cancel_order(notice) == 200
+        fleet.end_turn("The plan is updated.", session="s1", cwd="/work/projects/web")
+        time.sleep(1.5)
+        assert lead.poll() is None
+        assert [order for order in list_orders(bridge.read_fleet()) if order["ship"] == "lead"] == []

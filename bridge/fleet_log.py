@@ -83,6 +83,12 @@ CREATE TABLE IF NOT EXISTS mission_members (
     mission_id INTEGER NOT NULL,
     joined_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mission_notices (
+    entry_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    told_at REAL,
+    PRIMARY KEY (entry_id, session_id)
+);
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
     url TEXT NOT NULL,
@@ -339,7 +345,8 @@ def save_pull_request(db, entry_id, title, details):
 
 
 def close_pull_request(db, pull_request, state):
-    """Clear a pull request that merged or closed, with the reports that name it; its ship is told unless no hook of it waits for orders."""
+    """Clear a pull request that merged or closed, with the reports that name it. Its ship is told, and so is its mission's lead,
+    unless no hook of theirs waits for orders."""
     session_id = pull_request["session_id"]
     reports = db.execute("SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (session_id,)).fetchall()
     mentions = [
@@ -349,18 +356,28 @@ def close_pull_request(db, pull_request, state):
     clear_messages(db, mentions)
     ship, now = read_ship(db, session_id), time.time()
     # You may have dismissed it while GitHub was asked, and then its ship isn't told.
-    db.execute(
+    closed = db.execute(
         "UPDATE entries SET resolved_at = ?, outcome = ?, told_at = ? WHERE id = ? AND resolved_at IS NULL",
         (now, state, None if ship and ship["orders_hook"] else now, pull_request["id"]),
-    )
+    ).rowcount
+    if closed:
+        db.execute(
+            "INSERT OR IGNORE INTO mission_notices (entry_id, session_id) SELECT ?, lead FROM mission_members JOIN missions ON missions.id = mission_id"
+            " JOIN ships ON ships.session_id = lead WHERE mission_members.session_id = ? AND ended_at IS NULL AND lead != ? AND orders_hook IS NOT NULL",
+            (pull_request["id"], session_id, session_id),
+        )
 
 
 def list_untold_pull_requests(db, session_id=None):
+    """Each ship's pull requests that merged or closed, and its mission's that its lead hears of, with the session that opened them."""
     return db.execute(
-        "SELECT entries.id, entries.session_id, url, outcome, ships.name AS ship,"
+        "SELECT entries.id, entries.session_id, url, outcome, ships.name AS ship, NULL AS member,"
         " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) AS returned"
-        " FROM entries JOIN ships USING (session_id) WHERE kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL"
-        " AND (? IS NULL OR entries.session_id = ?) ORDER BY entries.id", (session_id, session_id),
+        " FROM entries JOIN ships USING (session_id) WHERE kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL AND (? IS NULL OR entries.session_id = ?)"
+        " UNION ALL SELECT entries.id, notices.session_id, url, outcome, ships.name, COALESCE(members.name, substr(entries.session_id, 1, 8)),"
+        " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) FROM mission_notices AS notices JOIN entries ON entries.id = entry_id"
+        " JOIN ships ON ships.session_id = notices.session_id LEFT JOIN ships AS members ON members.session_id = entries.session_id"
+        " WHERE notices.told_at IS NULL AND (? IS NULL OR notices.session_id = ?) ORDER BY id", (session_id, session_id, session_id, session_id),
     ).fetchall()
 
 
@@ -379,6 +396,8 @@ def list_notices(db):
 
 
 def describe_notice_line(row):
+    if row["member"]:
+        return f"{row['member']}'s pull request {'merged' if row['outcome'] == 'merged' else 'closed without merging'}: {row['url']}"
     return f"{'Merged' if row['outcome'] == 'merged' else 'Closed without merging'}: {row['url']}"
 
 
@@ -395,8 +414,11 @@ def mark_notices_told(db, session_id, ids):
     told = db.execute(
         f"UPDATE entries SET told_at = ? WHERE session_id = ? AND kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL AND id IN ({marks})",
         (time.time(), session_id, *ids),
-    )
-    return told.rowcount > 0
+    ).rowcount
+    told += db.execute(
+        f"UPDATE mission_notices SET told_at = ? WHERE session_id = ? AND told_at IS NULL AND entry_id IN ({marks})", (time.time(), session_id, *ids),
+    ).rowcount
+    return told > 0
 
 
 def mark_ship_left(db, session_id):

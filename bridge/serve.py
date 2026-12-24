@@ -62,6 +62,7 @@ Why it was closed:
 
 Check for yourself that it's settled. If it isn't, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
+MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
     "Otherwise ask the user why it was closed, and clean up to match:"
@@ -291,11 +292,14 @@ class AnswerDesk:
 
 
 def write_notice(rows):
+    own, mission = [row for row in rows if not row["member"]], [row for row in rows if row["member"]]
     sections = [
-        "\n".join([heading, *dict.fromkeys(row["url"] for row in rows if row["outcome"] == outcome)])
+        "\n".join([heading, *dict.fromkeys(row["url"] for row in own if row["outcome"] == outcome)])
         for outcome, heading in (("merged", MERGED_NOTICE), ("closed", CLOSED_NOTICE))
-        if any(row["outcome"] == outcome for row in rows)
+        if any(row["outcome"] == outcome for row in own)
     ]
+    if mission:
+        sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in mission)]))
     return "\n\n".join(sections)
 
 
