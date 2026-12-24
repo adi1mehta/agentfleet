@@ -364,7 +364,8 @@ function followFleet(rows) {
     const ship = findShip(view.session);
     Object.assign(view, ship ? { planet: ship.repo } : { session: null });
   }
-  if (view.planet && !fleet.planets.some(({ name }) => name === view.planet)) view.planet = null;
+  const shown = view.planet === MACHINE_PLACE ? fleet.messages.some(message => findRepo(message) === MACHINE_PLACE) : fleet.planets.some(({ name }) => name === view.planet);
+  if (view.planet && !shown) view.planet = null;
   if (!fleet.paired) view.open = null;
   view.open = fleet.messages.find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);

@@ -88,7 +88,6 @@ def open_log():
     db = sqlite3.connect(os.path.join(home, "fleet.db"), timeout=5)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA journal_mode=WAL")
-    waiters_new = not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'step_waiters'").fetchone()
     db.executescript(SCHEMA)
     for table, column, column_type in ADDED_COLUMNS:
         if column in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
@@ -99,11 +98,10 @@ def open_log():
             if "duplicate column" not in str(error):
                 raise
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS open_steps ON entries (repo, text COLLATE NOCASE) WHERE kind = 'step' AND resolved_at IS NULL")
-    if waiters_new:
-        db.execute(
-            "INSERT OR IGNORE INTO step_waiters (step_id, session_id, joined_at)"
-            " SELECT id, session_id, created_at FROM entries WHERE kind = 'step' AND resolved_at IS NULL"
-        )
+    # An open step always has a ship waiting on it, so one filed before ships could join gets its filer.
+    waiterless = "FROM entries WHERE kind = 'step' AND resolved_at IS NULL AND id NOT IN (SELECT step_id FROM step_waiters)"
+    if db.execute(f"SELECT 1 {waiterless}").fetchone():
+        db.execute(f"INSERT OR IGNORE INTO step_waiters (step_id, session_id, joined_at) SELECT id, session_id, created_at {waiterless}")
         db.commit()
     return db
 
@@ -297,6 +295,13 @@ def restore_messages(db, ids):
         "UPDATE step_waiters SET told_at = NULL WHERE step_id = ? AND EXISTS (SELECT 1 FROM entries WHERE id = step_id AND resolved_at IS NULL)",
         [(entry_id,) for entry_id in ids],
     )
+    # A step filed again since stays settled, and its ships wait on the newer one.
+    for step in db.execute(
+        "SELECT newer.id, newer.repo, newer.text, step_waiters.session_id FROM step_waiters JOIN entries AS old ON old.id = step_id"
+        " JOIN entries AS newer ON newer.kind = 'step' AND newer.resolved_at IS NULL AND newer.repo = old.repo AND newer.text = old.text COLLATE NOCASE"
+        f" WHERE old.resolved_at IS NOT NULL AND step_id IN ({', '.join('?' * len(ids))})", list(ids),
+    ).fetchall():
+        add_waiter(db, step, step["session_id"])
 
 
 def save_pull_request(db, entry_id, title, details):
@@ -569,22 +574,26 @@ def file_step(db, session_id, place, title, options):
         return "dismissed", last
     if last and last["resolved_at"] is None:
         db.execute("UPDATE entries SET session_id = ?, text = ?, options = ? WHERE id = ?", (session_id, title, options, last["id"]))
-        add_waiter(db, last["id"], session_id)
+        add_waiter(db, last, session_id)
         return "joined", last
-    if last:
-        # Filing it again says the ship already knows what the last one's check would tell it.
-        mark_step_told(db, session_id, last["id"])
     db.execute(
         "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'step', ?, ?, ?, ?)",
         (session_id, title, options, place, time.time()),
     )
     step = db.execute("SELECT * FROM entries WHERE id = last_insert_rowid()").fetchone()
-    add_waiter(db, step["id"], session_id)
+    add_waiter(db, step, session_id)
     return "filed", step
 
 
-def add_waiter(db, step_id, session_id):
-    db.execute("INSERT OR IGNORE INTO step_waiters (step_id, session_id, joined_at) VALUES (?, ?, ?)", (step_id, session_id, time.time()))
+def add_waiter(db, step, session_id):
+    now = time.time()
+    db.execute("INSERT OR IGNORE INTO step_waiters (step_id, session_id, joined_at) VALUES (?, ?, ?)", (step["id"], session_id, now))
+    # Waiting on the newest filing, the ship needs no check of an earlier one.
+    db.execute(
+        "UPDATE step_waiters SET told_at = ? WHERE session_id = ? AND told_at IS NULL"
+        " AND step_id IN (SELECT id FROM entries WHERE kind = 'step' AND repo = ? AND text = ? COLLATE NOCASE AND resolved_at IS NOT NULL)",
+        (now, session_id, step["repo"], step["text"]),
+    )
 
 
 def join_step(db, session_id, step_id):
@@ -593,7 +602,7 @@ def join_step(db, session_id, step_id):
         return "dismissed", step
     if not step or step["resolved_at"] is not None:
         return "missing", step
-    add_waiter(db, step_id, session_id)
+    add_waiter(db, step, session_id)
     return "joined", step
 
 

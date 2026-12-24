@@ -68,8 +68,8 @@ def file_step(db, session_id, place, title, options):
     others = [other for other in fleet_log.list_open_steps(db) if other["id"] != step["id"]]
     if others:
         print("\nAlso open on this machine:", *(f"{other['id']}. {other['title']} ({name_place(other['repo'])})" for other in others), sep="\n")
-        print(f"If one of these is the same step, join it and close yours: "
-              f"agentfleet step join {others[0]['id']}, then agentfleet step close {step['id']} 'Same as {others[0]['id']}'")
+        print(f"If one of these is the same step, join it and leave yours: "
+              f"agentfleet step join {others[0]['id']}, then agentfleet step leave {step['id']} 'Same as {others[0]['id']}'")
     return 0
 
 
@@ -102,9 +102,12 @@ def close_step(db, session_id, step_id, reason):
         return 1
     fleet_log.settle_step(db, step_id, f"closed: {reason}", session_id)
     print(f"Closed step {step_id}, \"{step['title']}\". Tell the user in your reply that you closed it, and why.")
-    others = [waiter["ship"] for waiter in step["waiters"] if waiter["session_id"] != session_id]
-    if others:
-        print(f"The bridge tells the others waiting on it why: {', '.join(others)}.")
+    others = [waiter for waiter in step["waiters"] if waiter["session_id"] != session_id]
+    told, untold = ([waiter["ship"] for waiter in others if waiter["listening"] == listening] for listening in (True, False))
+    if told:
+        print(f"The bridge tells the others waiting on it why: {', '.join(told)}.")
+    if untold:
+        print(f"These can't take orders, so nobody tells them: {', '.join(untold)}.")
     return 0
 
 
