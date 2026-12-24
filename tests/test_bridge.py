@@ -362,6 +362,37 @@ def test_a_turn_ended_by_an_api_error_waits_as_a_report(fleet):
     assert [report["text"] for report in list_reports(state)] == ["API Error: Rate limit reached"]
 
 
+WAKING_PROMPTS = ("<task-notification>\n<task-id>b1</task-id>", "Another Claude session sent a message:\n<cross-session-message from=\"x\">")
+
+
+@pytest.mark.parametrize("woken", WAKING_PROMPTS, ids=["background task", "another session"])
+def test_an_api_error_leaves_the_list_when_its_ship_wakes_and_its_other_reports_stay(fleet, woken):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    fleet.end_turn("Refunds are in.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt=woken))
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["API Error: Rate limit reached", "Refunds are in."]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt=woken))
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["Refunds are in."]
+
+
+def test_an_api_error_leaves_the_list_when_the_bridge_starts_its_ships_turn(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    fleet.end_turn("Draft PR #42 is up.")
+    fleet.end_turn("The refund email still has to be written.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt=WAKING_PROMPTS[0]))
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    waiting = start_orders_hook_before_bridge(fleet)
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        assert "https://github.com/acme/api/pull/42" in fleet.read_order(waiting)
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The refund email still has to be written."]
+
+
 def test_a_turn_ending_in_a_question_is_a_hail_until_you_reply(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.leave_question("The migration is ready.\n\nShould I run it on staging now?")

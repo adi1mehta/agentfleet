@@ -166,6 +166,7 @@ def record_event(db, event):
     elif name == "UserPromptSubmit":
         fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None)
         fleet_log.clear_prompts(db, session)
+        fleet_log.clear_api_errors(db, session)
         if not WAKING_PROMPT.match(event.get("prompt", "")):
             fleet_log.save_ship(db, session, mission=fleet_log.read_first_line(event.get("prompt", ""))[:200])
             fleet_log.resolve_entries(db, session, ("question", "report"))
@@ -225,8 +226,13 @@ def record_event(db, event):
         fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None)
         if name == "StopFailure":
             fleet_log.return_orders(db, session)
+        # The error is a report of its own, since the ship's next turn clears it and not the reply that went back.
+        if name == "StopFailure" and message.strip():
+            if sent_back:
+                fleet_log.add_entry(db, session, "report", sent_back)
+            fleet_log.add_entry(db, session, "report", message.strip(), options={"error": event.get("error") or "unknown"})
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.
-        if question:
+        elif question:
             fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
         elif (sent_back or message.strip()) and not (sent_back == "" and fleet_log.extend_last_report(db, session, message)):

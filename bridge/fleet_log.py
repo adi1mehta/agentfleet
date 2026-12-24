@@ -213,6 +213,14 @@ def start_ship_turn(db, session_id):
     if reply:
         add_entry(db, session_id, "report", reply)
     save_ship(db, session_id, status="working", in_turn=True, sent_back=None, used_steps=None)
+    clear_api_errors(db, session_id)
+
+
+def clear_api_errors(db, session_id):
+    db.execute(
+        "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL AND json_extract(options, '$.error') IS NOT NULL",
+        (time.time(), session_id),
+    )
 
 
 def record_order(db, session_id, order):
