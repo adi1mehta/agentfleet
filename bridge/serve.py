@@ -46,7 +46,7 @@ ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
-MISSION_END_PATH = re.compile(r"^/api/missions/(\d{1,15})/end$")
+MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 
 {quote}
@@ -99,7 +99,7 @@ def refresh_ships(db):
 
 
 class BriefingDesk:
-    """Which ship's briefing is being written, and the ships you opened that want theirs now."""
+    """Which briefing is being written, and the ships and missions you opened that want theirs now."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -107,39 +107,39 @@ class BriefingDesk:
         self.wanted = set()
         self.updating = None
 
-    def ask_update(self, session_id):
+    def ask_update(self, subject):
         with self.lock:
-            self.wanted.add(session_id)
+            self.wanted.add(subject)
         self.wake.set()
 
-    def list_updating_ships(self):
+    def list_updating_briefings(self):
         with self.lock:
             return {self.updating} - {None}
 
-    def take_wanted_ships(self):
+    def take_wanted_briefings(self):
         with self.lock:
             wanted, self.wanted = self.wanted, set()
             return wanted
 
-    def mark_updating_ship(self, session_id):
+    def mark_updating_briefing(self, subject):
         with self.lock:
-            self.updating = session_id
+            self.updating = subject
 
 
 def write_briefings_forever(desk):
     """Write the briefings that are due, one model call at a time."""
     while True:
         try:
-            wanted = desk.take_wanted_ships()
+            wanted = desk.take_wanted_briefings()
             db = fleet_log.open_log()
-            due = briefings.find_due_ships(db, time.time(), wanted)
+            due = briefings.find_due_briefings(db, time.time(), wanted)
             db.close()
-            for session_id in due:
-                desk.mark_updating_ship(session_id)
+            for subject in due:
+                desk.mark_updating_briefing(subject)
                 try:
-                    briefings.update_briefing(session_id)
+                    briefings.update_briefing(subject)
                 finally:
-                    desk.mark_updating_ship(None)
+                    desk.mark_updating_briefing(None)
         except Exception:
             traceback.print_exc()
         desk.wake.wait(BRIEFING_POLL_SECONDS)
@@ -408,7 +408,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state = fleet_log.read_fleet(db)
         orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
         orders += fleet_log.list_notices(db) + [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
-        state["briefings"] = briefings.list_briefings(db, time.time(), self.server.briefings.list_updating_ships())
+        state["briefings"] = briefings.list_briefings(db, time.time(), self.server.briefings.list_updating_briefings())
         db.close()
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
@@ -464,12 +464,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
-        elif MISSION_END_PATH.match(self.path):
-            db = fleet_log.open_log()
-            with db:
-                ended = fleet_log.end_mission(db, int(MISSION_END_PATH.match(self.path).group(1)))
-            db.close()
-            self.send_body(200 if ended else 409, "text/plain", b"ended" if ended else b"not open")
+        elif MISSION_PATH.match(self.path):
+            self.change_mission(*MISSION_PATH.match(self.path).groups())
         elif BRIEFING_PATH.match(self.path):
             self.server.briefings.ask_update(BRIEFING_PATH.match(self.path).group(1))
             self.send_body(202, "text/plain", b"asked")
@@ -547,6 +543,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
             db.close()
             return 200 if told else 409
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
+
+    def change_mission(self, mission_id, change):
+        if change == "briefing":
+            self.server.briefings.ask_update(briefings.name_mission_subject(mission_id))
+            self.send_body(202, "text/plain", b"asked")
+            return
+        db = fleet_log.open_log()
+        with db:
+            ended = fleet_log.end_mission(db, int(mission_id))
+        db.close()
+        self.send_body(200 if ended else 409, "text/plain", b"ended" if ended else b"not open")
 
     def finish_step(self, step_id):
         """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""

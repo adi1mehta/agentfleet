@@ -293,9 +293,11 @@ class Bridge:
         with urllib.request.urlopen(self.base + path, timeout=5) as response:
             return response.headers, response.read()
 
-    def wait_for_briefing(self, text, session="s1"):
+    def wait_for_briefing(self, text, session="s1", mission=None):
         for _ in range(100):
-            briefing = next((briefing for briefing in self.read_fleet()["briefings"] if briefing["session_id"] == session), None)
+            briefing = next((
+                briefing for briefing in self.read_fleet()["briefings"] if (briefing["mission"] == mission if mission else briefing["session_id"] == session)
+            ), None)
             if briefing and briefing["text"] == text and not briefing["updating"]:
                 return briefing
             time.sleep(0.1)
@@ -303,6 +305,9 @@ class Bridge:
 
     def update_briefing(self, session="s1"):
         return self.send_request(f"/api/ships/{session}/briefing", "POST", body={})
+
+    def update_mission_briefing(self, mission):
+        return self.send_request(f"/api/missions/{mission['id']}/briefing", "POST", body={})
 
     def end_mission(self, mission):
         return self.send_request(f"/api/missions/{mission['id']}/end", "POST", body={})
@@ -4122,3 +4127,55 @@ def test_a_log_from_before_missions_keeps_each_ships_last_orders(fleet):
         assert find_ship(bridge.read_fleet(), "checkout")["orders"] == "Add refunds"
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the refund emails"))
         assert find_ship(bridge.read_fleet(), "checkout")["orders"] == "Now the refund emails"
+
+
+def find_mission_briefing(bridge, mission):
+    return next((briefing for briefing in bridge.read_fleet()["briefings"] if briefing["mission"] == mission["id"]), None)
+
+
+def start_mission_reports(fleet):
+    start_mission_ships(fleet)
+    fleet.end_turn("The old account page is gone.", session="s2")
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    fleet.end_turn("The account page plan is ready.")
+    fleet.end_turn("The accounts endpoint is in.", session="s2")
+
+
+def test_a_missions_ships_share_one_briefing_of_their_reports_since_each_joined(fleet):
+    start_mission_reports(fleet)
+    fleet.end_turn("The infra secret is set.", session="s3")
+    fleet.end_turn("The secret works on staging.", session="s3")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge() as bridge:
+        [mission] = bridge.read_fleet()["missions"]
+        calls = wait_for_model_calls(fleet, 2)
+        bridge.wait_for_briefing(BRIEFING, session="s3")
+        briefing = bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        assert [report["text"] for report in briefing["reports"]] == ["The accounts endpoint is in.", "The account page plan is ready."]
+        assert {(briefing["session_id"], briefing["mission"]) for briefing in bridge.read_fleet()["briefings"]} == {(None, mission["id"]), ("s3", None)}
+        fleet.end_turn("The accounts endpoint has tests.", session="s2")
+        assert bridge.update_mission_briefing(mission) == 202
+        update = wait_for_model_calls(fleet, 3)[2]
+    [first] = [call for call in calls if "Account pages" in call["prompt"]]
+    assert 'ship="lead"' in first["prompt"] and "The account page plan is ready." in first["prompt"]
+    assert 'ship="accounts-api"' in first["prompt"] and "The accounts endpoint is in." in first["prompt"]
+    assert "The old account page is gone." not in first["prompt"] and "The infra secret is set." not in first["prompt"]
+    assert find_flag(update, "--resume") == find_flag(first, "--session-id")
+    assert "The accounts endpoint has tests." in update["prompt"] and "The account page plan is ready." not in update["prompt"]
+
+
+def test_today_takes_a_missions_briefing_once_and_each_ships_reports_from_before_it_joined(fleet):
+    start_mission_reports(fleet)
+    fleet.end_turn("The infra secret is set.", session="s3")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge() as bridge:
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        fleet.end_turn("The accounts endpoint has tests.", session="s2")
+        fleet.answer_model("The account pages are close.")
+        assert bridge.read_day()["text"] == "The account pages are close."
+    prompt = fleet.read_model_calls()[-1]["prompt"]
+    assert prompt.count(BRIEFING) == 1 and prompt.count("The accounts endpoint has tests.") == 1
+    assert "The accounts endpoint is in." not in prompt and "The account page plan is ready." not in prompt
+    assert prompt.count("The old account page is gone.") == 1 and prompt.count("The infra secret is set.") == 1
