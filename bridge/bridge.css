@@ -103,6 +103,7 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .scene-ship > div { position: relative; max-width: 440px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .scene-ship h2, .scene-ship p { padding: 1px 6px; background: var(--bg); }
 .scene-ship h2 { font: 400 44px/.95 var(--pixel); overflow-wrap: anywhere; }
+.scene-ship p button { padding: 0; border: 0; background: none; color: #cfe0ff; text-decoration: underline; }
 .scene-ship .marks { justify-content: start; }
 .scene-ship .mark { min-height: 40px; padding: 0 12px 0 6px; gap: 8px; font-size: 16px; }
 #trail { position: absolute; left: 0; top: 0; display: flex; max-width: 100%; }

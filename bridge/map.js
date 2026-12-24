@@ -87,8 +87,9 @@ function drawShipCloseUp(scene, planet, ship) {
   const details = makeElement("div", {}, scene);
   makeElement("h2", { text: ship.name }, details);
   const mission = findMission(ship.mission);
-  const line = mission ? `${STATES[ship.state]}, on the mission ${mission.name}` : ship.state === "underway" && ship.orders ? `Under way: ${ship.orders}` : STATES[ship.state];
-  makeElement("p", { text: line }, details);
+  const text = mission ? `${STATES[ship.state]}, on the mission ` : ship.state === "underway" && ship.orders ? `Under way: ${ship.orders}` : STATES[ship.state];
+  const line = makeElement("p", { text }, details);
+  if (mission) makeButton(mission.name, () => zoomTo(null, null, mission.id), { "aria-label": `Show only the mission ${mission.name}`, "data-field": "mission" }, line);
   const marks = makeElement("div", { class: "marks" }, details);
   for (const [kind, count] of countKinds(listShipMessages(ship.session_id))) {
     const mark = makeButton(undefined, () => pickTab(kind), { class: "mark", "data-field": `mark ${kind}` }, marks);

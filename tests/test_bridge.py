@@ -4215,6 +4215,19 @@ def test_the_leads_line_waits_for_its_turn_and_you_can_take_it_back(fleet):
         assert [order for order in list_orders(bridge.read_fleet()) if order["ship"] == "lead"] == []
 
 
+def test_a_lead_that_vanished_without_ending_hears_nothing(fleet):
+    start_mission_pull_requests(fleet)
+    start_orders_hook_before_bridge(fleet, "s1").kill()
+    fleet.set_running_sessions(("s2", "accounts-api", "/work/projects/api", "idle"))
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        for _ in range(30):
+            if "https://github.com/acme/api/pull/42" not in [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())]:
+                break
+            time.sleep(0.1)
+        assert bridge.read_fleet()["orders"] == []
+
+
 def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_end_it(fleet, open_page):
     start_mission_reports(fleet)
     fleet.end_turn("The infra secret is set.", session="s3")
@@ -4242,3 +4255,24 @@ def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_en
         page.locator("#trail").get_by_text("The mission Account pages").wait_for(state="detached")
         assert bridge.read_fleet()["missions"] == [] and page.get_by_role("button", name="Show only the mission Account pages").count() == 0
         assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The infra secret is set."]
+
+
+def test_a_ship_on_a_mission_marks_only_its_own_reports_read_and_leads_to_the_mission(fleet, open_page):
+    start_mission_reports(fleet)
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        scene = page.locator("#scene")
+        scene.get_by_role("button", name="Show only api").click()
+        scene.get_by_role("button", name="Show only accounts-api").click()
+        page.locator(".row", has_text="The accounts endpoint is in.").locator(".row-title").click()
+        expect_text(page.locator("#card"), "1 of 2 reports open")
+        page.locator("#card").get_by_role("button", name="Mark all 2 read").click()
+        wait_for_titles(page)
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The account page plan is ready."]
+
+        scene.get_by_role("button", name="Show only the mission Account pages").click()
+        expect_text(page.locator("#trail"), "The mission Account pages")
+        assert page.locator("#card").get_by_role("button", name="End mission").count() == 1

@@ -363,7 +363,7 @@ def close_pull_request(db, pull_request, state):
     if closed:
         db.execute(
             "INSERT OR IGNORE INTO mission_notices (entry_id, session_id) SELECT ?, lead FROM mission_members JOIN missions ON missions.id = mission_id"
-            " JOIN ships ON ships.session_id = lead WHERE mission_members.session_id = ? AND ended_at IS NULL AND lead != ? AND orders_hook IS NOT NULL",
+            " JOIN ships ON ships.session_id = lead WHERE mission_members.session_id = ? AND ended_at IS NULL AND lead != ? AND orders_hook IS NOT NULL AND status != 'left'",
             (pull_request["id"], session_id, session_id),
         )
 

@@ -107,9 +107,11 @@ function describeChecks(waiters) {
 
 function drawReports(card, actions, report, waiting) {
   const briefing = findBriefing(report.session_id), group = findReportGroup(report.session_id);
-  const open = listGroupReports(report.session_id);
-  const known = [...open, ...openedReports.values()].filter(({ session_id }) => findReportGroup(session_id) === group);
-  const reports = [...new Map([...(briefing?.reports || []), ...known].map(item => [item.id, item])).values()].sort((a, b) => b.id - a.id);
+  // Zoomed to a ship, only its own reports count, though it shares its mission's briefing.
+  const matchReportScope = ({ session_id }) => (view.session ? session_id === report.session_id : findReportGroup(session_id) === group);
+  const open = fleet.messages.filter(message => message.kind === "report" && matchReportScope(message));
+  const known = [...open, ...openedReports.values()].filter(matchReportScope);
+  const reports = [...new Map([...(briefing?.reports || []).filter(matchReportScope), ...known].map(item => [item.id, item])).values()].sort((a, b) => b.id - a.id);
   const listed = view.session ? reports.filter(({ id }) => shownReports.has(id)) : reports;
   if (briefing) drawBriefing(briefing, card);
   if (reports.length === 1) makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
