@@ -86,7 +86,9 @@ function drawShipCloseUp(scene, planet, ship) {
   drawShip(ship, makeElement("span", { class: "bob" }, scene));
   const details = makeElement("div", {}, scene);
   makeElement("h2", { text: ship.name }, details);
-  makeElement("p", { text: ship.state === "underway" && ship.orders ? `Under way: ${ship.orders}` : STATES[ship.state] }, details);
+  const mission = findMission(ship.mission);
+  const line = mission ? `${STATES[ship.state]}, on the mission ${mission.name}` : ship.state === "underway" && ship.orders ? `Under way: ${ship.orders}` : STATES[ship.state];
+  makeElement("p", { text: line }, details);
   const marks = makeElement("div", { class: "marks" }, details);
   for (const [kind, count] of countKinds(listShipMessages(ship.session_id))) {
     const mark = makeButton(undefined, () => pickTab(kind), { class: "mark", "data-field": `mark ${kind}` }, marks);
@@ -98,7 +100,8 @@ function drawShipCloseUp(scene, planet, ship) {
 function drawTrail(nav) {
   const ship = findShip(view.session);
   const place = view.planet === MACHINE_PLACE ? "This machine" : view.planet;
-  const steps = [["All planets"], view.planet && [place, view.planet], ship && [ship.name, view.planet, view.session]].filter(Boolean);
+  const mission = findMission(view.mission);
+  const steps = [["All planets"], view.planet && [place, view.planet], ship && [ship.name, view.planet, view.session], mission && [`The mission ${mission.name}`]].filter(Boolean);
   steps.forEach(([label, ...place], index) => {
     const here = index === steps.length - 1;
     makeButton(label, () => here || zoomTo(...place), { "aria-current": here && "true", "data-field": `step ${index}` }, nav);
@@ -107,9 +110,9 @@ function drawTrail(nav) {
 
 function drawMap() {
   const ship = findShip(view.session), planet = fleet.planets.find(({ name }) => name === view.planet);
-  const ships = fleet.ships.map(({ session_id, name, repo, state, orders }) => [session_id, name, repo, state, orders, countKinds(listShipMessages(session_id))]);
+  const ships = fleet.ships.map(({ session_id, name, repo, state, orders, mission }) => [session_id, name, repo, state, orders, findMission(mission)?.name, countKinds(listShipMessages(session_id))]);
   findElement("map").toggleAttribute("data-flying", ship?.state === "underway");
-  redrawElement("trail", [view.planet, ship?.name], drawTrail);
+  redrawElement("trail", [view.planet, ship?.name, findMission(view.mission)?.name], drawTrail);
   const machine = countKinds(fleet.messages.filter(message => findRepo(message) === MACHINE_PLACE));
   redrawElement("scene", [view.planet, view.session, fleet.planets, ships, machine], container => {
     const scene = makeElement("div", { class: "scene" }, container);

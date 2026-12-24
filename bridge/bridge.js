@@ -6,10 +6,10 @@ const KINDS = {
   report: { group: "Reports in", tab: "Reports", describe: count => `${count} ${count === 1 ? "report" : "reports"}` },
 };
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
-const view = { planet: null, session: null, tab: "all", words: "", open: null, talking: null, screen: null, allPagesOf: null, day: null };
+const view = { planet: null, session: null, mission: null, tab: "all", words: "", open: null, talking: null, screen: null, allPagesOf: null, day: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [], briefings: [] };
+let fleet = { paired: false, planets: [], ships: [], messages: [], orders: [], briefings: [], missions: [] };
 let lastClear = null;
 let shownMessage;
 let refreshCount = 0;
@@ -19,6 +19,10 @@ let refreshCount = 0;
 const findKind = message => ({ pr: "dock", report: "report", step: "step" })[message.kind] || "hail";
 const findShip = session => fleet.ships.find(ship => ship.session_id === session);
 const findRepo = message => message.repo || findShip(message.session_id)?.repo;
+const findMission = id => fleet.missions.find(mission => mission.id === id);
+// While a ship is on a mission, its reports share the mission's row and briefing.
+const findReportGroup = session => (findShip(session)?.mission ? `mission ${findShip(session).mission}` : session);
+const listGroupReports = session => fleet.messages.filter(message => message.kind === "report" && findReportGroup(message.session_id) === findReportGroup(session));
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
 const checkShipMessage = (message, session) => message.kind === "step" ? message.waiters.some(waiter => waiter.session_id === session) : message.session_id === session;
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
@@ -40,6 +44,7 @@ function countKinds(messages) {
 const describeCounts = counts => counts.map(([kind, count]) => KINDS[kind].describe(count)).join(", ");
 
 function matchZoom(message) {
+  if (view.mission) return Boolean(findMission(view.mission)?.ships.some(session => checkShipMessage(message, session)));
   return view.session ? checkShipMessage(message, view.session) : !view.planet || findRepo(message) === view.planet;
 }
 
@@ -50,12 +55,13 @@ function matchWords(message) {
   return view.words.toLowerCase().split(/\s+/).every(word => text.includes(word));
 }
 
-/** The rows of the list, where a ship's reports share one row until you zoom to it. */
+/** The rows of the list, where the reports of a ship, or of the ships on a mission, share one row until you zoom to a ship. */
 function listRows() {
   const messages = fleet.messages.filter(message => matchZoom(message) && matchWords(message));
   const rows = [];
   for (const message of messages.filter(message => view.tab === "all" || findKind(message) === view.tab)) {
-    const shared = !view.session && message.kind === "report" && rows.find(row => row.message.kind === "report" && row.message.session_id === message.session_id);
+    const group = findReportGroup(message.session_id);
+    const shared = !view.session && message.kind === "report" && rows.find(row => row.message.kind === "report" && findReportGroup(row.message.session_id) === group);
     if (shared) shared.earlier += 1;
     else rows.push({ message, earlier: 0 });
   }
@@ -80,9 +86,9 @@ function forgetReports(ids) {
   }
 }
 
-/** Marks the reports you opened as read once you go anywhere but their ship. */
-function leaveShip(nextSession) {
-  const left = [...openedReports.values()].filter(report => report.session_id !== nextSession);
+/** Marks the reports you opened as read once you go anywhere but their ship, or their mission while it's on one. */
+function leaveShip(nextGroup) {
+  const left = [...openedReports.values()].filter(report => findReportGroup(report.session_id) !== nextGroup);
   const read = left.filter(checkWaiting).map(report => report.id);
   forgetReports(left.map(report => report.id));
   if (!read.length) return;
@@ -91,7 +97,7 @@ function leaveShip(nextSession) {
 }
 
 function openMessage(message) {
-  leaveShip(message.session_id);
+  leaveShip(findReportGroup(message.session_id));
   lastClear = null;
   Object.assign(view, { open: message, talking: null, day: null });
   if (message.kind === "report") openReports(message);
@@ -107,7 +113,7 @@ function openReports(report) {
     showReport(report, true);
     return;
   }
-  for (const item of listShipMessages(report.session_id).filter(({ kind }) => kind === "report")) openedReports.set(item.id, item);
+  for (const item of listGroupReports(report.session_id)) openedReports.set(item.id, item);
   refreshBriefing(report.session_id);
 }
 
@@ -123,11 +129,11 @@ async function openDay() {
   drawBridge();
 }
 
-function zoomTo(planet = null, session = null) {
+function zoomTo(planet = null, session = null, mission = null) {
   const { open } = view, staysInView = !view.session && open && findRepo(open) === planet;
-  leaveShip(session || (staysInView ? open.session_id : null));
-  startZoom(planet, session);
-  Object.assign(view, { planet, session, words: "", talking: null, tab: "all", screen: null, day: null });
+  leaveShip(mission ? `mission ${mission}` : findReportGroup(session || (staysInView ? open.session_id : null)));
+  if (!mission) startZoom(planet, session);
+  Object.assign(view, { planet, session, mission, words: "", talking: null, tab: "all", screen: null, day: null });
   if (session) refreshBriefing(session);
   findElement("search").value = "";
   findElement("rows").scrollTop = 0;
@@ -155,6 +161,13 @@ function openNextMessage(rows) {
   const index = rows.findIndex(({ message }) => message.id === view.open.id);
   view.open = null;
   openFirstMessage([...rows.slice(index + 1), ...rows.slice(0, Math.max(index, 0))]);
+}
+
+async function endMission(mission) {
+  const response = await callBridge(`/api/missions/${mission.id}/end`, {}).catch(() => null);
+  if (response && !response.ok && response.status !== 409) findElement("trouble").textContent = "The bridge refused that. Reload the page and try again.";
+  zoomTo();
+  await refreshBridge();
 }
 
 async function changeMessages(action, ids) {
@@ -226,7 +239,7 @@ function drawGroup(name, kind, reports, container) {
 
 function checkRowOpen({ message }) {
   if (message.kind !== "report") return message.id === view.open?.id;
-  return view.session ? shownReports.has(message.id) : view.open?.kind === "report" && view.open.session_id === message.session_id;
+  return view.session ? shownReports.has(message.id) : view.open?.kind === "report" && findReportGroup(view.open.session_id) === findReportGroup(message.session_id);
 }
 
 function drawRowSource(message, source) {
@@ -239,6 +252,8 @@ function drawRowSource(message, source) {
   if (!view.planet && fleet.planets.some(planet => planet.name === repo)) {
     makeButton(`at ${repo}`, () => zoomTo(repo), { "aria-label": `Show only ${repo}`, "data-field": `planet ${message.id}` }, source);
   } else if (!view.planet) makeElement("span", { text: describePlace(repo) }, source);
+  const mission = !view.mission && findMission(ship?.mission);
+  if (mission) makeButton(`on ${mission.name}`, () => zoomTo(null, null, mission.id), { "aria-label": `Show only the mission ${mission.name}`, "data-field": `mission ${message.id}` }, source);
 }
 
 function drawRow({ message, earlier }, container) {
@@ -289,7 +304,7 @@ function drawInbox() {
     redrawElement("rows", [view.planet, view.session, fleet.ships], drawShipList);
     return;
   }
-  const search = findElement("search"), place = findShip(view.session)?.name || (view.planet === MACHINE_PLACE ? "this machine" : view.planet) || "all planets";
+  const search = findElement("search"), place = findShip(view.session)?.name || findMission(view.mission)?.name || (view.planet === MACHINE_PLACE ? "this machine" : view.planet) || "all planets";
   search.placeholder = `Search ${place}`;
   search.setAttribute("aria-label", `Search ${place}`);
   redrawElement("tabs", [view.tab, countKinds(fleet.messages.filter(matchZoom))], drawTabs);
@@ -301,7 +316,7 @@ function drawInbox() {
     makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
   });
   const rows = listRows();
-  const shown = rows.map(row => [row, checkRowOpen(row), findShip(row.message.session_id), findBriefing(row.message.session_id)?.preview]);
+  const shown = rows.map(row => [row, checkRowOpen(row), findShip(row.message.session_id), findMission(findShip(row.message.session_id)?.mission), findBriefing(row.message.session_id)?.preview]);
   redrawElement("rows", [view, shown, fleet.planets], container => drawRows(container, rows));
 }
 
@@ -332,9 +347,13 @@ function drawReaderHeading(heading) {
 
 function describeEmptyReader() {
   const ship = findShip(view.session), reports = fleet.messages.filter(message => message.kind === "report" && matchZoom(message)).length;
-  const orders = ship?.orders ? `Your last orders: ${ship.orders}` : "";
+  const orders = ship?.orders ? `Your last orders: ${ship.orders}` : "", mission = findMission(view.mission);
   if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
   if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];
+  if (mission) {
+    const ships = listNames(mission.ships.map(session => findShip(session)?.name).filter(Boolean));
+    return [`The mission ${mission.name}`, `Led by ${findShip(mission.lead)?.name || "a ship that left"}, with ${ships}.`];
+  }
   if (!listRows().length && fleet.messages.some(matchZoom)) return ["Nothing to open here", "The tab or the search hides the messages waiting on you.", orders];
   if (reports) return [KINDS.report.describe(reports) + (ship ? ` from ${ship.name}` : view.planet ? ` from ${view.planet}` : ""), "Pick one in the list to read it.", orders];
   if (ship) return [`${ship.name} needs nothing from you`, orders];
@@ -346,15 +365,17 @@ function drawEmptyReader(card) {
   const message = makeElement("div", { class: "message" }, card);
   makeElement("h2", { text: title }, message);
   for (const text of lines.filter(Boolean)) makeElement("p", { class: "hint", text }, message);
-  if (!fleet.paired || !findShip(view.session)) return;
-  const briefing = findBriefing(view.session);
+  const mission = findMission(view.mission);
+  if (!fleet.paired || !(mission || findShip(view.session))) return;
+  const briefing = mission ? findMissionBriefing(mission.id) : findBriefing(view.session);
   if (briefing) {
     drawBriefing(briefing, message);
     const list = makeElement("div", { class: "reports" }, message);
     for (const report of briefing.reports) drawReport(report, list);
   }
   const actions = makeElement("div", { class: "actions" }, message);
-  makeButton("Open the conversation", () => openConversation(view.session), { "data-field": "talk" }, actions);
+  if (mission) makeButton("End mission", () => endMission(mission), { "data-field": "end-mission" }, actions);
+  else makeButton("Open the conversation", () => openConversation(view.session), { "data-field": "talk" }, actions);
 }
 
 function drawReader() {
@@ -377,9 +398,9 @@ function drawReader() {
   }
   pauseClicks("card", [open?.id, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
   const reports = open?.kind === "report" && [messages.filter(({ kind }) => kind === "report"), [...shownReports]];
-  const briefing = findBriefing(open?.kind === "report" ? open.session_id : view.session);
+  const briefing = open?.kind === "report" ? findBriefing(open.session_id) : view.mission ? findMissionBriefing(view.mission) : findBriefing(view.session);
   const content = open ? [open, waiting, view.session, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, reports, briefing, notices[open.id], sentAnswers.get(open.id)]
-    : view.day ? [view.day, countKinds(fleet.messages)] : [describeEmptyReader(), view.session, briefing, briefing && [...shownReports]];
+    : view.day ? [view.day, countKinds(fleet.messages)] : [describeEmptyReader(), view.session, view.mission, briefing, briefing && [...shownReports]];
   redrawElement("card", content, card => open ? drawMessage(open, card) : view.day ? drawDay(view.day, card) : drawEmptyReader(card));
 }
 
@@ -406,6 +427,7 @@ function followFleet(rows) {
     const ship = findShip(view.session);
     Object.assign(view, ship ? { planet: ship.repo } : { session: null });
   }
+  if (view.mission && !findMission(view.mission)) view.mission = null;
   const shown = view.planet === MACHINE_PLACE ? fleet.messages.some(message => findRepo(message) === MACHINE_PLACE) : fleet.planets.some(({ name }) => name === view.planet);
   if (view.planet && !shown) view.planet = null;
   if (!fleet.paired) view.open = null;
