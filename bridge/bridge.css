@@ -5,7 +5,6 @@
   color-scheme: dark;
   --bg: #0a1020; --panel: #101830; --raised: #1a2748; --open: #2a3c6e; --line: #34466f; --edge: #5670ab; --text: #eef3ff; --muted: #b3c0dc;
   --hail: #ff8477; --step: #ffcf5c; --dock: #c0a8ff; --report: #79dcb8;
-  --map-height: clamp(340px, 38vh, 380px);
   --pixel: "Jersey 15", "Atkinson Hyperlegible", system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -23,18 +22,16 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
 header h1 { font: 400 44px/.9 var(--pixel); }
 #trouble { color: var(--hail); }
 #summary { margin-left: auto; color: var(--muted); }
-#today { min-height: 40px; padding: 0 18px; border: 3px solid var(--edge); background: none; font-weight: 700; }
+#today, #new-mission { min-height: 40px; padding: 0 18px; border: 3px solid var(--edge); background: none; font-weight: 700; }
 #today[aria-pressed="true"] { background: var(--open); }
-main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" minmax(0, 1fr) / minmax(0, 500px) minmax(0, 1fr); height: calc(100vh - 90px); min-height: 640px; }
-#inbox, #map, #viewscreen, #reader { border: 3px solid var(--line); background: var(--panel); min-width: 0; }
-#rows, #reader, #scroll, #viewscreen { scrollbar-color: #4d649c transparent; }
+#new-mission { border-color: var(--text); background: var(--text); color: var(--bg); }
+main { display: grid; gap: 16px; grid-template: "inbox reader" minmax(0, 1fr) / minmax(0, 420px) minmax(0, 1fr); height: calc(100vh - 210px); min-height: 560px; }
+#inbox, #reader { border: 3px solid var(--line); background: var(--panel); min-width: 0; }
+#rows, #reader, #scroll, #strip { scrollbar-color: #4d649c transparent; }
 
-/* Messages */
+/* Missions */
 #inbox { grid-area: inbox; display: flex; flex-direction: column; min-height: 0; }
-#controls { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-bottom: 3px solid var(--line); }
-#tabs { display: flex; flex-wrap: wrap; gap: 6px; }
-#tabs button, #trail button { min-height: 40px; padding: 0 11px; border: 0; background: #22305a; font-weight: 700; }
-#tabs button[aria-pressed="true"], #trail button[aria-current="true"] { background: var(--text); color: var(--bg); }
+#controls { padding: 12px; border-bottom: 3px solid var(--line); }
 #search { width: 100%; min-height: 42px; padding: 0 12px; border: 3px solid var(--line); border-radius: 0; background: var(--bg); }
 #undo-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 5px 5px 5px 12px; background: #24406e; }
 #undo-bar button { min-height: 34px; padding: 0 14px; border: 0; background: var(--text); color: var(--bg); font-weight: 700; }
@@ -44,9 +41,17 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .returned-order span { max-height: 4.35em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .returned-order button { grid-area: 1 / 2 / span 2; min-height: 34px; padding: 0 14px; border: 0; background: var(--text); color: var(--bg); font-weight: 700; }
 #rows { flex: 1; overflow-y: auto; }
-.group { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; padding: 4px 12px; background: var(--raised); }
-.group h2 { font: 400 24px/1 var(--pixel); color: var(--kind); }
-.group button { min-height: 32px; padding: 0 12px; border: 2px solid var(--edge); background: none; }
+.mission-row { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border-bottom: 2px solid #1d2a4c; }
+.mission-row:hover { background: #16213f; }
+.mission-row[data-open] { background: var(--open); }
+.mission-row[data-quiet]:not([data-open]) { opacity: .72; }
+.mission-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 0; border: 0; background: none; text-align: left; }
+.mission-title::after { content: ""; position: absolute; inset: 0; }
+.mission-title b { min-width: 0; overflow-wrap: anywhere; font-size: 17px; }
+.mission-title .marks { flex: none; justify-content: end; }
+.mission-line, .mission-first { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.mission-line { color: var(--muted); }
+.mission-row[data-failed] .mission-line { color: var(--hail); }
 .row { position: relative; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 0 12px; padding: 8px 14px; border-bottom: 2px solid #1d2a4c; }
 .row:hover { background: #16213f; }
 .row[data-open] { background: var(--open); }
@@ -58,70 +63,43 @@ main { display: grid; gap: 16px; grid-template: "inbox map" auto "inbox reader" 
 .row-text b { color: var(--text); }
 .row time { color: var(--muted); font-size: 15px; white-space: nowrap; }
 .row-source { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; color: var(--muted); font-size: 15px; }
-.row-source button { position: relative; z-index: 1; min-height: 28px; display: inline-flex; align-items: center; gap: 8px; }
-.row-source button:first-child { color: #cfe0ff; }
-.row-source button:hover { text-decoration: underline; }
 .row-source .pr-state { margin-left: auto; }
-.row-source .more { margin-left: auto; padding: 0 8px; background: #1f5145; color: #b9f5dd; }
 .empty { padding: 26px 20px; color: var(--muted); }
 
 /* Pixel art: every sprite is drawn at a whole or half multiple of its own size */
-.ship, .planet, .icon { display: inline-block; flex: none; image-rendering: pixelated; background-repeat: no-repeat; }
+.ship, .icon { display: inline-block; flex: none; image-rendering: pixelated; background-repeat: no-repeat; }
 .ship { --scale: 1; width: calc(26px * var(--scale)); height: calc(13px * var(--scale)); background-image: url(/art/ships.png); background-size: calc(78px * var(--scale)) auto; background-position: 0 calc(-13px * var(--scale) * var(--look)); }
 .ship[data-flying] { animation: burn .3s steps(2) infinite; }
-.planet { --scale: 1.5; width: calc(88px * var(--scale)); height: calc(56px * var(--scale)); background-image: url(/art/planets.png); background-size: calc(704px * var(--scale)) auto; background-position: calc(-88px * var(--scale) * var(--look)) 0; }
 .icon { width: 26px; height: 26px; background-image: url(/art/icons.png); background-size: 130px 26px; }
 .icon.dock { background-position-x: -26px; } .icon.report { background-position-x: -52px; } .icon.step { background-position-x: -78px; } .icon.page { background-position-x: -104px; }
 @keyframes burn { from { background-position-x: calc(-26px * var(--scale)); } to { background-position-x: calc(-78px * var(--scale)); } }
 
-/* Map */
-#map { grid-area: map; position: relative; height: var(--map-height); overflow: hidden; background: var(--bg) url(/art/sky.png) 0 0 / 1520px 380px repeat-x; image-rendering: pixelated; }
-#map[data-flying] { animation: drift 70s steps(560) infinite linear; }
-#scene { position: absolute; inset: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: #4d649c transparent; }
-.scene { position: relative; height: 100%; }
-.scene[data-zoom="in"] { animation: zoom-in .5s steps(10); }
-.scene[data-zoom="out"] { animation: zoom-out .45s steps(9); }
-.scene button { border: 0; }
-.place { position: absolute; padding: 4px; background: none; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 2px; }
-.place:hover .place-name { text-decoration: underline; }
-.place-name { padding: 0 8px; background: var(--bg); font-weight: 700; line-height: 1.25; }
-.scene-planets .place-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; font: 400 25px/1 var(--pixel); }
-.orbit { position: relative; display: block; line-height: 0; }
-.starbase { display: block; width: 66px; height: 42px; background: url(/art/starbase.png) 0 0 / 100% 100% no-repeat; image-rendering: pixelated; }
-.orbit .ship { --scale: 1.5; position: absolute; }
-.marks { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; min-height: 26px; }
-.mark { white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; padding-right: 6px; background: var(--bg); font-size: 15px; font-weight: 700; }
+/* The strip: every ship, grouped by mission */
+#strip { flex: none; display: flex; height: 100px; overflow-x: auto; overflow-y: hidden; border: 3px solid var(--line); background: var(--bg) url(/art/sky.png) 0 0 / 1520px 380px repeat-x; image-rendering: pixelated; }
+#strip[data-flying] { animation: drift 70s steps(560) infinite linear; }
+.fleet-group { flex: none; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 6px 12px; border-right: 2px solid var(--line); background: rgba(10, 16, 32, .55); }
+.fleet-group[data-open] { background: rgba(42, 60, 110, .85); }
+.fleet-name { max-width: 220px; min-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; text-align: left; font: 400 21px/1 var(--pixel); }
+.fleet-name:hover { text-decoration: underline; }
+.fleet-ships { display: flex; align-items: center; gap: 5px; min-height: 36px; }
+.fleet-ship { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 36px; padding: 0; border: 3px solid var(--ship-color); background: var(--bg); }
+.fleet-ship .ship { --scale: 1.2; }
+[data-color] { --ship-color: var(--muted); }
+[data-color="waiting"] { --ship-color: var(--hail); } [data-color="underway"] { --ship-color: #9fc1ff; } [data-color="reporting"] { --ship-color: var(--report); }
+.marks { display: flex; flex-wrap: wrap; gap: 6px; }
+.mark { white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; font-size: 15px; font-weight: 700; }
+.mark .icon { width: 20px; height: 20px; background-size: 100px 20px; }
+.mark .icon.dock { background-position-x: -20px; } .mark .icon.report { background-position-x: -40px; } .mark .icon.step { background-position-x: -60px; }
 .mark .hail { animation: blink 1.2s steps(1) infinite; }
-.scene-ships .place { width: 200px; gap: 4px; }
-.scene-ships .ship { --scale: 3; }
-.scene-ships .planet { --scale: 4; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
-.ring { position: absolute; inset: 18% 13%; border: 3px dashed #5670ab; border-radius: 50%; }
-.bob { animation: bob 2.4s steps(4) infinite alternate; line-height: 0; }
-.scene-ship .planet { --scale: 8; position: absolute; right: -180px; bottom: -190px; }
-.scene-ship { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 12px 48px; padding: 48px 16px 8px clamp(16px, 6%, 70px); overflow: hidden; }
-.scene-ship .ship { --scale: 8; }
-.scene-ship > div { position: relative; max-width: 440px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.scene-ship h2, .scene-ship p { padding: 1px 6px; background: var(--bg); }
-.scene-ship h2 { font: 400 44px/.95 var(--pixel); overflow-wrap: anywhere; }
-.scene-ship p button { padding: 0; border: 0; background: none; color: #cfe0ff; text-decoration: underline; }
-.scene-ship .marks { justify-content: start; }
-.scene-ship .mark { min-height: 40px; padding: 0 12px 0 6px; gap: 8px; font-size: 16px; }
-#trail { position: absolute; left: 0; top: 0; display: flex; max-width: 100%; }
-#trail button { white-space: nowrap; }
-#trail button:last-child { overflow: hidden; text-overflow: ellipsis; }
 @keyframes drift { to { background-position-x: -1520px; } }
-@keyframes bob { to { transform: translateY(8px); } }
 @keyframes blink { 60% { transform: translateY(-4px); } }
-@keyframes zoom-in { from { transform: scale(.25); } }
-@keyframes zoom-out { from { transform: scale(2.6); } }
 
-/* What a ship made: links above its message, and the viewscreen in the map's place */
+/* What a ship made: links above its message */
 #ship-links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 #ship-links:empty { display: none; }
 .ship-link { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 38px; padding: 0 12px 0 6px; border: 2px solid var(--edge); background: var(--raised); text-decoration: none; }
 a.ship-link { color: var(--text); }
 .ship-link:hover { background: var(--open); }
-.ship-link[aria-pressed="true"] { border-color: var(--dock); background: var(--open); }
 .ship-link b { max-width: 34ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 .more-pages { min-height: 38px; border: 0; background: none; color: var(--muted); text-decoration: underline; }
 .pr-state { font-weight: 700; white-space: nowrap; color: var(--muted); }
@@ -130,14 +108,6 @@ a.ship-link { color: var(--text); }
 .pr-facts .pr-state { white-space: normal; overflow-wrap: anywhere; }
 .word { padding: 10px 14px; background: #1d2b50; }
 .word h3 { margin-bottom: 4px; font-size: 16px; font-weight: 400; color: var(--muted); }
-#viewscreen { grid-area: map; height: var(--map-height); overflow-y: auto; border-color: var(--dock); }
-#viewscreen .message { padding: 14px 18px 18px; }
-.screen-bar { position: sticky; top: 0; display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 18px; background: var(--raised); }
-.screen-bar h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 18px; }
-.screen-bar a { font-weight: 700; white-space: nowrap; }
-.screen-bar button { width: 36px; height: 36px; border: 2px solid var(--edge); background: none; font-size: 20px; line-height: 1; }
-main[data-screen] #map { display: none; }
-
 /* Reader */
 #reader { grid-area: reader; display: flex; flex-direction: column; overflow-y: auto; padding: 16px 22px 0; border-color: var(--kind, var(--line)); }
 #card { flex: 1 0 auto; padding-bottom: 22px; }
@@ -147,6 +117,15 @@ main[data-screen] #map { display: none; }
 #reader-heading .ship-name { display: inline-flex; align-items: center; gap: 12px; border: 0; padding: 0; font-weight: 700; }
 #reader-heading .ship { --scale: 2; }
 #reader-heading .aside { margin-left: auto; }
+#reader-heading .back { border-color: var(--line); }
+.kicker { font: 400 20px/1 var(--pixel); color: var(--muted); }
+.ship-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.ship-chip { display: inline-flex; align-items: center; gap: 10px; min-height: 46px; padding: 4px 12px 4px 8px; border: 3px solid var(--ship-color); background: var(--bg); text-align: left; }
+.ship-chip .ship { --scale: 1.5; }
+.ship-chip span { display: flex; flex-direction: column; }
+.ship-chip small { color: var(--muted); font-size: 14px; }
+.waits { border-top: 2px solid #1d2a4c; }
+.form-error { color: var(--hail); white-space: pre-wrap; }
 .message { display: flex; flex-direction: column; gap: 12px; }
 .message h3 { font-size: 18px; }
 .message ul { margin: 0; padding-left: 24px; }
@@ -203,6 +182,31 @@ main[data-screen] #map { display: none; }
 .queued-order span { flex: 1; min-width: 0; max-height: calc(4.35em + 8px); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .queued-order button { width: 34px; min-height: 34px; border: 2px solid var(--edge); background: none; font-size: 20px; line-height: 1; }
 
+/* Screenshots */
+.pictures { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.pictures:empty { display: none; }
+.picture { position: relative; display: inline-flex; }
+.picture img { width: 104px; height: 64px; object-fit: cover; border: 2px solid var(--edge); }
+#order-box .picture button, .picture button { position: absolute; top: 2px; right: 2px; width: 28px; min-height: 28px; padding: 0; border: 0; background: var(--bg); color: var(--text); font-size: 18px; line-height: 1; }
+
+/* New mission */
+#mission-form { width: min(780px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 22px 26px; border: 3px solid var(--text); background: var(--panel); color: var(--text); }
+#mission-form::backdrop { background: rgba(5, 8, 18, .8); }
+#mission-form[open] { display: flex; flex-direction: column; gap: 8px; }
+#mission-form label, #mission-form .label { margin-top: 8px; font-weight: 700; }
+#mission-form input { min-height: 44px; padding: 0 12px; border: 3px solid var(--edge); border-radius: 0; background: var(--bg); }
+#mission-form .typed { min-height: 96px; max-height: 260px; border-color: var(--edge); }
+.form-bar { display: flex; align-items: center; justify-content: space-between; }
+.form-bar h2 { font: 400 36px/1 var(--pixel); }
+.form-bar button { width: 44px; height: 44px; border: 2px solid var(--line); background: none; font-size: 20px; }
+.repo-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.repo-choices button { min-height: 44px; padding: 0 14px; border: 2px solid var(--line); background: var(--bg); font-weight: 700; }
+.repo-choices button[aria-pressed="true"] { border-color: var(--text); background: var(--open); }
+.picture-drop { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 12px; border: 2px dashed var(--edge); }
+#mission-form .actions { justify-content: flex-end; margin-top: 8px; }
+#mission-form .actions .hint { flex: 1; min-width: 220px; }
+#mission-form .actions .primary { border-color: var(--text); background: var(--text); color: var(--bg); }
+
 /* Formatted text */
 .said { max-width: 82ch; overflow-wrap: anywhere; }
 .said > :first-child { margin-top: 0; } .said > :last-child { margin-bottom: 0; }
@@ -216,9 +220,7 @@ main[data-screen] #map { display: none; }
 .said th, .said td { padding: 5px 12px 5px 0; border-bottom: 2px solid var(--line); text-align: left; vertical-align: top; }
 .said blockquote { margin: 10px 0; padding-left: 14px; border-left: 3px solid var(--line); color: var(--muted); }
 
-/* The conversation takes the map's place while it is open */
-main[data-talking]:not([data-screen]) { grid-template: "inbox reader" minmax(0, 1fr) / minmax(0, 500px) minmax(0, 1fr); }
-main[data-talking] #map { display: none; }
+/* The conversation */
 main[data-talking] #reader { overflow: hidden; }
 #scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; margin-right: -22px; padding: 0 22px 28px 0; }
 #scroll > * { max-width: 860px; }
@@ -228,14 +230,9 @@ main[data-talking] #reader { overflow: hidden; }
 .reply { margin: 18px 0; padding: 12px 16px; background: #16213f; }
 #waiting .message { margin-top: 18px; padding: 14px 16px; border: 3px solid var(--kind); }
 
-@media (max-width: 1300px) {
-  main { grid-template: "map map" auto "inbox reader" minmax(420px, 1fr) / minmax(0, 440px) minmax(0, 1fr); min-height: 800px; }
-  main[data-talking]:not([data-screen]) { grid-template-columns: minmax(0, 440px) minmax(0, 1fr); min-height: 640px; }
-}
 @media (max-width: 900px) {
-  main, main[data-talking]:not([data-screen]) { display: flex; flex-direction: column; height: auto; min-height: 0; }
-  #map, #viewscreen { order: -1; flex: none; } #rows { max-height: 430px; }
+  main { display: flex; flex-direction: column; height: auto; min-height: 0; }
+  #rows { max-height: 430px; }
   main[data-talking] #reader { height: 85vh; }
-  .scene-ship .planet { opacity: .35; } .scene-ship .ship { --scale: 4; } .scene-ship h2 { font-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

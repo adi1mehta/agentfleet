@@ -1,0 +1,47 @@
+const SHIP_LOOKS = 12;
+
+function chooseShipLook(session) {
+  return [...session].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)) % 9973, 7) % SHIP_LOOKS;
+}
+
+function drawShip(ship, parent, style = {}) {
+  return makeElement("span", {
+    class: "ship", "aria-hidden": "true", "data-flying": ship.state === "underway" && "", style: { "--look": chooseShipLook(ship.session_id), ...style },
+  }, parent);
+}
+
+function drawMarks(counts, parent) {
+  const marks = makeElement("span", { class: "marks" }, parent);
+  for (const [kind, count] of counts) {
+    const mark = makeElement("span", { class: "mark", title: describeCounts([[kind, count]]) }, marks);
+    makeElement("span", { class: `icon ${kind}`, "aria-hidden": "true" }, mark);
+    mark.append(count);
+  }
+}
+
+/** A ship's color in the strip: red while anything of it waits on you, else its state. */
+function describeShipColor(ship) {
+  return listShipMessages(ship.session_id).some(message => message.kind !== "report") ? "waiting" : ship.state;
+}
+
+function drawStripGroup(entry, strip) {
+  const group = makeElement("div", { class: "fleet-group", "data-open": entry.key === findShownMission()?.key && "" }, strip);
+  makeButton(entry.name, () => pickMission(entry.key), { class: "fleet-name", title: entry.name, "aria-label": `Show the mission ${entry.name}`, "data-field": `strip ${entry.key}` }, group);
+  const ships = makeElement("span", { class: "fleet-ships" }, group);
+  if (entry.mission?.starting) makeElement("span", { class: "hint", text: entry.mission.error ? "Didn't start" : "Starting" }, ships);
+  for (const ship of entry.ships.map(findShip).filter(Boolean)) {
+    const label = `${ship.name}, ${STATES[ship.state].toLowerCase()}`;
+    const button = makeButton(undefined, () => openShip(entry.key, ship.session_id), {
+      class: "fleet-ship", "data-color": describeShipColor(ship), title: label, "aria-label": label, "data-field": `ship ${ship.session_id}`,
+    }, ships);
+    drawShip(ship, button);
+  }
+}
+
+function drawStrip() {
+  const missions = listMissions().filter(({ key }) => key !== STEPS_KEY);
+  const shown = missions.map(entry => [entry.key, entry.name, entry.mission?.starting, entry.mission?.error, entry.key === findShownMission()?.key,
+    entry.ships.map(session => [session, findShip(session)?.name, findShip(session)?.state, findShip(session) && describeShipColor(findShip(session))])]);
+  findElement("strip").toggleAttribute("data-flying", fleet.ships.some(ship => ship.state === "underway"));
+  redrawElement("strip", shown, strip => missions.forEach(entry => drawStripGroup(entry, strip)));
+}

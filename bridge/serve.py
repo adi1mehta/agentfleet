@@ -25,10 +25,10 @@ import transcript
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
 PAGE_FILES = (
-    "index.html", "bridge.css", "page.js", "map.js", "messages.js", "viewscreen.js", "conversation.js", "orders.js", "bridge.js",
-    "vendor/marked.umd.js", "vendor/purify.min.js",
+    "index.html", "bridge.css", "page.js", "strip.js", "messages.js", "pull-requests.js", "conversation.js", "orders.js", "new-mission.js",
+    "bridge.js", "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
-    "art/sky.png", "art/planets.png", "art/ships.png", "art/icons.png", "art/starbase.png",
+    "art/sky.png", "art/ships.png", "art/icons.png",
 )
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",

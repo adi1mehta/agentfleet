@@ -13,23 +13,19 @@
   <p id="trouble" role="status"></p>
   <p id="summary"></p>
   <button id="today" type="button" data-field="today" hidden>Today</button>
+  <button id="new-mission" type="button" data-field="new-mission" hidden>New mission</button>
 </header>
+<nav id="strip" aria-label="Ships"></nav>
 <main>
-  <section id="inbox" aria-label="Messages">
+  <section id="inbox" aria-label="Missions">
     <div id="controls">
-      <div id="tabs"></div>
-      <input id="search" type="search" autocomplete="off">
+      <input id="search" type="search" autocomplete="off" placeholder="Search missions" aria-label="Search missions">
     </div>
     <div id="rows" tabindex="-1"></div>
     <div id="returned-orders" role="status" tabindex="-1"></div>
     <div id="undo-bar" role="status" hidden></div>
   </section>
-  <section id="map" aria-label="Map">
-    <div id="scene" tabindex="-1"></div>
-    <nav id="trail" aria-label="Zoom"></nav>
-  </section>
-  <section id="viewscreen" aria-label="Viewscreen" tabindex="-1" hidden></section>
-  <section id="reader" aria-label="Message">
+  <section id="reader" aria-label="Mission">
     <div id="reader-heading"></div>
     <div id="ship-links" tabindex="-1"></div>
     <div id="card" tabindex="-1"></div>
@@ -43,14 +39,16 @@
     </div>
   </section>
 </main>
+<dialog id="mission-form" aria-labelledby="mission-form-title"></dialog>
 <script src="/vendor/marked.umd.js"></script>
 <script src="/vendor/purify.min.js"></script>
 <script src="/page.js"></script>
-<script src="/map.js"></script>
+<script src="/strip.js"></script>
 <script src="/messages.js"></script>
-<script src="/viewscreen.js"></script>
+<script src="/pull-requests.js"></script>
 <script src="/conversation.js"></script>
 <script src="/orders.js"></script>
+<script src="/new-mission.js"></script>
 <script src="/bridge.js"></script>
 </body>
 </html>
