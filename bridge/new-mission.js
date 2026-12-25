@@ -1,4 +1,4 @@
-const missionForm = { what: "", name: "", named: false, repos: [], pictures: [], error: "", sending: false };
+const missionForm = { what: "", name: "", named: false, repos: [], pictures: [], error: "", sending: false, saving: 0 };
 
 /** A mission's name from the first words of what it's for, until you type one yourself. */
 function suggestMissionName(what) {
@@ -17,7 +17,13 @@ async function attachMissionPictures(event) {
   const files = listEventPictures(event);
   if (!files.length) return;
   event.preventDefault();
-  missionForm.pictures.push(...await savePictures(files));
+  const { pictures } = missionForm;
+  missionForm.saving += 1;
+  drawMissionForm();
+  const { saved, refused } = await savePictures(files);
+  missionForm.saving -= 1;
+  pictures.push(...saved);
+  if (refused) missionForm.error = REFUSED_PICTURE;
   drawMissionForm();
 }
 
@@ -47,12 +53,12 @@ async function startMission() {
 
 function drawRepoChoices(parent) {
   const choices = makeElement("div", { class: "repo-choices", role: "group", "aria-labelledby": "mission-repos" }, parent);
-  for (const { name } of fleet.repos) {
-    const picked = missionForm.repos.indexOf(name);
+  for (const { name, folder } of fleet.repos) {
+    const picked = missionForm.repos.indexOf(folder);
     makeButton(picked === 0 ? `${name}, the lead starts here` : name, () => {
-      missionForm.repos = picked < 0 ? [...missionForm.repos, name] : missionForm.repos.filter(repo => repo !== name);
+      missionForm.repos = picked < 0 ? [...missionForm.repos, folder] : missionForm.repos.filter(repo => repo !== folder);
       drawMissionForm();
-    }, { "aria-pressed": String(picked >= 0), "data-field": `repo ${name}` }, choices);
+    }, { "aria-pressed": String(picked >= 0), title: folder, "data-field": `repo ${folder}` }, choices);
   }
   if (!fleet.repos.length) makeElement("p", { class: "hint", text: "No repo yet: open Claude Code in one from a terminal first." }, parent);
 }
@@ -74,7 +80,8 @@ function drawMissionForm() {
 
   makeElement("p", { id: "mission-repos", class: "label", text: "Repos" }, form);
   drawRepoChoices(form);
-  makeElement("p", { class: "hint", text: "Repos you have opened Claude Code in. The lead starts in the first one you pick." }, form);
+  const start = missionForm.repos[0] ? `The lead starts in ${missionForm.repos[0]}.` : "The lead starts in the first one you pick.";
+  makeElement("p", { class: "hint", text: `Repos you have opened Claude Code in. ${start}` }, form);
 
   makeElement("label", { for: "mission-name", text: "Name" }, form);
   const name = makeElement("input", { id: "mission-name", type: "text", maxlength: 200, "data-field": "mission-name" }, form);
@@ -92,7 +99,8 @@ function drawMissionForm() {
   const actions = makeElement("div", { class: "actions" }, form);
   makeElement("p", { class: "hint", text: "The bridge starts the lead in the background, and it joins the strip within seconds." }, actions);
   makeButton("Cancel", () => form.close(), { "data-field": "cancel-mission" }, actions);
-  makeButton(missionForm.sending ? "Starting…" : "Start mission", startMission, { class: "primary", disabled: missionForm.sending && "", "data-field": "start-mission" }, actions);
+  const label = missionForm.sending ? "Starting…" : missionForm.saving ? "Saving screenshots…" : "Start mission";
+  makeButton(label, startMission, { class: "primary", disabled: Boolean(missionForm.sending || missionForm.saving) && "", "data-field": "start-mission" }, actions);
   if (focused) findElement(focused)?.focus();
 }
 

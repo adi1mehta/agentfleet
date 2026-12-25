@@ -632,11 +632,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def start_mission(self, body):
         name, what, repos, attachments = (body.get(key) for key in ("name", "what", "repos", "attachments"))
         db = fleet_log.open_log()
-        known = fleet_log.list_repo_folders(db)
+        known = {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
         folder = os.path.realpath(find_attachments_folder())
         valid = (
             isinstance(name, str) and 0 < len(name.strip()) <= 200 and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
-            and isinstance(repos, list) and repos and all(repo in known for repo in repos)
+            and isinstance(repos, list) and repos and all(isinstance(repo, str) and repo in known for repo in repos)
             and isinstance(attachments or [], list) and all(
                 isinstance(path, str) and os.path.dirname(os.path.realpath(path)) == folder and os.path.isfile(path) for path in attachments or []
             )
@@ -645,7 +645,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             db.close()
             self.send_body(400, "text/plain", b"bad request")
             return
-        name, folders = name.strip(), {repo: known[repo] for repo in dict.fromkeys(repos)}
+        name, folders = name.strip(), {known[repo]: repo for repo in dict.fromkeys(repos)}
         try:
             with db:
                 mission_id = fleet_log.add_mission(db, name, list(folders))

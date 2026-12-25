@@ -117,7 +117,9 @@ const readPicture = file => new Promise((resolve, reject) => {
   reader.readAsDataURL(file);
 });
 
-/** Saves pictures on the bridge, where only you can read them, and returns each one's path and a preview. */
+const REFUSED_PICTURE = "The bridge didn't save a screenshot: it takes PNG, JPEG, GIF and WebP pictures up to 11 MB.";
+
+/** Saves pictures on the bridge, where only you can read them, with each one's path and a preview, and counts the ones it refused. */
 async function savePictures(files) {
   const saved = [];
   for (const file of files) {
@@ -125,7 +127,7 @@ async function savePictures(files) {
     const response = await callBridge("/api/attachments", { type: file.type, data: url.split(",")[1] }).catch(() => null);
     if (response?.ok) saved.push({ path: (await response.json()).path, url, name: file.name || "screenshot" });
   }
-  return saved;
+  return { saved, refused: files.length - saved.length };
 }
 
 function drawPictures(pictures, parent, remove) {

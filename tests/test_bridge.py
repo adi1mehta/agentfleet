@@ -44,6 +44,8 @@ if "--bg" in args:
         calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION")}}) + "\\n")
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"]):
         sys.exit(open(os.environ["FAKE_BACKGROUND_ERROR"]).read())
+    if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"] + ".quiet"):
+        sys.exit()
     session = "bg" + uuid.uuid4().hex[:6]
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
     agents.append({{"sessionId": session, "name": args[args.index("--name") + 1], "cwd": os.getcwd(), "status": "idle", "kind": "bg", "pid": 1, "startedAt": 0}})
@@ -153,6 +155,10 @@ class Fleet:
 
     def refuse_background_sessions(self, error):
         Path(self.env["FAKE_BACKGROUND_ERROR"]).write_text(error)
+
+    def quiet_background_sessions(self):
+        """`claude --bg` succeeds, but no session of it reaches the hooks yet."""
+        Path(self.env["FAKE_BACKGROUND_ERROR"] + ".quiet").write_text("")
 
     def read_background_calls(self, count=1):
         path, deadline = Path(self.env["FAKE_BACKGROUND_CALLS"]), time.time() + 5
@@ -2049,7 +2055,7 @@ def open_page(fleet):
 
         yield open_page
         browser.close()
-    assert [error for error in errors if not re.search("ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_FAILED|Failed to fetch|409 \(Conflict\)", error)] == []
+    assert [error for error in errors if not re.search(r"ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_FAILED|Failed to fetch|409 \(Conflict\)", error)] == []
 
 
 def list_titles(page):
@@ -4083,6 +4089,27 @@ def test_opening_a_mission_counts_its_briefings_reports_seen_and_keeps_them_fold
         expect_text(card, "It takes in 1 new report at the next update.")
 
 
+def test_a_missions_page_shows_the_reports_its_briefing_leaves_out(fleet, open_page):
+    start_briefed_ship(fleet)
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    fleet.end_turn("Search is fixed.", session="s2", cwd="/work/projects/web")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+        expect_text(page.locator(".mission-title", has_text="checkout"), "3")
+        open_mission(page, "checkout")
+        card = page.locator("#card")
+        card.locator("[data-report]", has_text="API Error: Rate limit reached").wait_for()
+        assert card.locator("[data-report]").count() == 3
+        open_mission(page, "search")
+        for _ in range(50):
+            if read_report_texts(bridge) == ["Search is fixed."]:
+                break
+            page.wait_for_timeout(100)
+        assert read_report_texts(bridge) == ["Search is fixed."]
+
+
 def test_today_shows_the_days_summary_beside_the_log(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.end_turn("Refunds are in.")
@@ -4190,6 +4217,10 @@ def find_mission_briefing(bridge, mission):
     return next((briefing for briefing in bridge.read_fleet()["briefings"] if briefing["mission"] == mission["id"]), None)
 
 
+def repo_folder(fleet, name):
+    return str(fleet.tmp_path / "projects" / name)
+
+
 def read_first_prompt(call):
     return call["args"][call["args"].index("--") + 1]
 
@@ -4199,7 +4230,7 @@ def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
     fleet.set_running_sessions(("s1", "removed", "/work/projects/removed", "idle"))
     with fleet.start_bridge() as bridge:
         assert [(repo["name"], repo["folder"]) for repo in bridge.read_fleet()["repos"]] == [("api", str(api)), ("web", str(web))]
-        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", ["web", "api"]) == 200
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web"), repo_folder(fleet, "api")]) == 200
         mission = bridge.wait_for_mission("Account pages")
         [call] = fleet.read_background_calls()
         assert call["cwd"] == str(web) and call["mission"] == str(mission["id"])
@@ -4215,7 +4246,7 @@ def test_a_folder_never_opened_in_claude_code_shows_how_to_open_it_once(fleet):
     web = fleet.open_repo("web", "old1")
     fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
     with fleet.start_bridge() as bridge:
-        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", ["web"]) == 200
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web")]) == 200
         mission = bridge.wait_for_mission("Account pages")
         assert mission["starting"] and f"cd {web} && claude ." in mission["error"]
         assert bridge.end_mission(mission) == 200 and bridge.read_fleet()["missions"] == []
@@ -4224,22 +4255,53 @@ def test_a_folder_never_opened_in_claude_code_shows_how_to_open_it_once(fleet):
 def test_a_mission_needs_a_free_name_and_a_repo_claude_code_has_opened(fleet):
     fleet.open_repo("web", "old1")
     with fleet.start_bridge(paired=False) as bridge:
-        assert bridge.start_mission("Account pages", "Move the account pages.", ["web"]) == 403
+        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 403
         bridge.pair(bridge.pairing_code)
-        assert bridge.start_mission("Account pages", "Move the account pages.", ["billing"]) == 400
+        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "billing")]) == 400
         assert bridge.start_mission("Account pages", "Move the account pages.", []) == 400
-        assert bridge.start_mission(" ", "Move the account pages.", ["web"]) == 400
-        assert bridge.start_mission("Account pages", "", ["web"]) == 400
-        assert bridge.start_mission("Account pages", "Move the account pages.", ["web"]) == 200
-        assert bridge.start_mission("account pages", "Move them again.", ["web"]) == 409
+        assert bridge.start_mission(" ", "Move the account pages.", [repo_folder(fleet, "web")]) == 400
+        assert bridge.start_mission("Account pages", "", [repo_folder(fleet, "web")]) == 400
+        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 200
+        assert bridge.start_mission("account pages", "Move them again.", [repo_folder(fleet, "web")]) == 409
         assert len(fleet.read_background_calls()) == 1
+
+
+def test_a_mission_starts_in_the_folder_you_picked_or_not_at_all(fleet):
+    older = fleet.open_repo("web", "old1")
+    newer, linked = fleet.tmp_path / "team" / "web", fleet.tmp_path / "projects" / "web-docs"
+    (newer / ".git").mkdir(parents=True)
+    linked.mkdir(parents=True)
+    (linked / ".git").write_text(f"gitdir: {older}/.git/worktrees/web-docs\n")
+    for session, folder in (("old2", newer), ("old3", linked)):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(folder)))
+        fleet.send_hook(build_event("SessionEnd", session=session, cwd=str(folder)))
+    with fleet.start_bridge() as bridge:
+        assert [(repo["name"], repo["folder"]) for repo in bridge.read_fleet()["repos"]] == [("web-docs", str(linked)), ("web", str(newer))]
+        assert bridge.start_mission("Docs", "Move the docs.", [str(older)]) == 400
+        assert bridge.start_mission("Docs", "Move the docs.", [str(newer), str(linked)]) == 200
+        [call] = fleet.read_background_calls()
+        assert call["cwd"] == str(newer) and f"web-docs ({linked})" in read_first_prompt(call)
+
+
+def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(fleet):
+    fleet.open_repo("web", "old1")
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    fleet.quiet_background_sessions()
+    with fleet.start_bridge() as bridge:
+        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 200
+        fleet.read_background_calls()
+        assert fleet.run_command("mission", "join", "Account pages", session="s2") == (0, "You joined the mission Account pages, led by a lead the bridge is starting.\n")
+        [mission] = bridge.read_fleet()["missions"]
+        assert (mission["name"], mission["starting"], mission["ships"]) == ("Account pages", True, ["s2"])
+        fleet.run_command("mission", "Account pages", session="s1")
+        assert read_missions(bridge) == [("Account pages", "s1", ["s2", "s1"])]
 
 
 def test_a_lead_started_from_the_bridge_can_move_to_another_mission(fleet):
     fleet.open_repo("web", "old1")
     fleet.set_running_sessions(("s2", "billing", "/work/projects/api", "idle"))
     with fleet.start_bridge() as bridge:
-        assert bridge.start_mission("Account pages", "Move the account pages.", ["web"]) == 200
+        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 200
         lead = bridge.wait_for_mission("Account pages")["lead"]
         fleet.run_command("mission", "Billing", session="s2")
         assert fleet.run_command("mission", "join", "Billing", session=lead)[0] == 0
@@ -4258,8 +4320,8 @@ def test_a_screenshot_is_saved_for_you_alone_and_named_in_the_leads_first_prompt
         assert bridge.attach("text/html", base64.b64encode(b"<script>").decode()) == 400
         assert bridge.attach("image/png", "not base64!") == 400
         assert [bridge.attach("image/png", base64.b64encode(b"x" * size).decode()) for size in (11_000_000, 11_000_001)] == [200, 400]
-        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["web"], [str(fleet.tmp_path / "pr.json")]) == 400
-        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["web"], [str(path)]) == 200
+        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", [repo_folder(fleet, "web")], [str(fleet.tmp_path / "pr.json")]) == 400
+        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", [repo_folder(fleet, "web")], [str(path)]) == 200
         [call] = fleet.read_background_calls()
         assert call["args"][3:5] == ["--add-dir", str(path.parent)] and f"Screenshots: {path}" in read_first_prompt(call)
 
@@ -4354,6 +4416,42 @@ def test_a_screenshot_pasted_in_the_order_box_goes_with_the_order(fleet, open_pa
         [picture] = re.findall(r"It still overlaps\n\nScreenshots: (.+)\n", order)
         assert Path(picture).read_bytes() == base64.b64decode(ONE_PIXEL_PNG)
         orders.get_by_role("img").wait_for(state="detached")
+
+
+def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, open_page):
+    fleet.open_repo("web", "old1")
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.end_turn("The page is laid out.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        form = page.get_by_role("dialog", name="New mission")
+        page.get_by_role("button", name="New mission").click()
+        form.get_by_label("What it's for").fill("Fix the logo")
+        form.get_by_role("button", name="web").click()
+        page.route("**/api/attachments", lambda route: (page.wait_for_timeout(1500), route.continue_()))
+        give_picture(form, "paste", "logo.png")
+        expect_text(form.get_by_role("button", name="Saving screenshots…"), "Saving")
+        form.get_by_role("button", name="Start mission").click()
+        assert "Screenshots: " in read_first_prompt(fleet.read_background_calls()[0])
+
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        open_mission(page)
+        orders, box = page.locator("#orders"), page.get_by_role("textbox", name="Orders for checkout")
+        box.fill("Both logos")
+        give_picture(box, "paste", "old.png")
+        give_picture(box, "paste", "new.png")
+        assert orders.get_by_role("button", name="Send").is_disabled()
+        box.press("Enter")
+        orders.get_by_role("img", name="new.png").wait_for()
+        expect_value(box, "Both logos")
+        assert orders.get_by_role("img").evaluate_all("pictures => pictures.map(picture => picture.alt)") == ["old.png", "new.png"]
+        page.unroute("**/api/attachments")
+        page.route("**/api/attachments", lambda route: route.abort())
+        give_picture(box, "paste", "huge.png")
+        expect_text(orders.get_by_role("status"), "The bridge didn't save a screenshot")
+        box.press("Enter")
+        assert fleet.read_order(waiting).count("/attachments/") == 2
 
 
 def start_mission_reports(fleet):

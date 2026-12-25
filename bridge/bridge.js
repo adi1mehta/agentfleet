@@ -308,7 +308,9 @@ function drawMissionChips(entry, parent) {
 }
 
 function drawMissionReports(entry, parent) {
-  const briefing = findEntryBriefing(entry), reports = briefing ? briefing.reports : entry.messages.filter(({ kind }) => kind === "report");
+  const briefing = findEntryBriefing(entry), unread = entry.messages.filter(({ kind }) => kind === "report");
+  // A briefing covers today's reports since each ship joined, without API errors; the rest still show, since leaving reads them.
+  const reports = briefing ? [...briefing.reports, ...unread.filter(({ id }) => !briefing.reports.some(report => report.id === id))] : unread;
   if (briefing) drawBriefing(briefing, parent);
   else if (reports.length) makeElement("h3", { text: `${KINDS.report.describe(reports.length)} since you looked` }, parent);
   const list = makeElement("div", { class: "reports" }, parent);
@@ -362,8 +364,8 @@ function drawReader() {
     drawWaitingHails();
     return;
   }
-  const waits = !open && !view.day && listWaits(entry).map(({ id }) => id);
-  pauseClicks("card", [card, waits, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
+  const above = !open && !view.day && [entry?.ships, entry?.messages.map(({ id }) => id), findEntryBriefing(entry)?.text, entry?.mission?.error];
+  pauseClicks("card", [card, above, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
   const briefing = findEntryBriefing(entry);
   const content = open ? [open, waiting, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, notices[open.id], sentAnswers.get(open.id)]
     : view.day ? [view.day, countKinds(fleet.messages)] : [fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports]];

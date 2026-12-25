@@ -167,7 +167,7 @@ def list_repo_folders(db):
     repos = {}
     for row in db.execute("SELECT cwd FROM ships WHERE cwd IS NOT NULL ORDER BY updated_at DESC"):
         folder = find_repo_folder(row["cwd"])
-        if os.path.isdir(os.path.join(folder, ".git")):
+        if os.path.exists(os.path.join(folder, ".git")):
             repos.setdefault(name_repo(folder), folder)
     return repos
 
@@ -742,13 +742,16 @@ def find_led_mission(db, session_id):
     return db.execute(MISSION_QUERY + " WHERE lead = ? AND ended_at IS NULL ORDER BY missions.id DESC", (session_id,)).fetchone()
 
 
-def start_mission(db, session_id, name):
+def start_mission(db, session_id, name, leading=True):
     """Start a mission that you lead, or join the open one by that name, and return it."""
     if not find_open_mission(db, name):
         db.execute("INSERT INTO missions (name, lead, started_at) VALUES (?, ?, ?)", (name, session_id, time.time()))
     mission = find_open_mission(db, name)
+    if leading:
+        # The bridge's lead whose start variable never reached its hook still leads the mission it was started for.
+        db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = ''", (session_id, mission["id"]))
     join_mission(db, session_id, mission["id"])
-    return mission
+    return find_open_mission(db, name)
 
 
 def add_mission(db, name, repos):
@@ -767,9 +770,10 @@ def save_mission_error(db, mission_id, error):
 
 
 def list_starting_missions(db):
+    running = "SELECT session_id FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left' ORDER BY joined_at"
     return [
-        {"id": row["id"], "name": row["name"], "lead": None, "ships": [], "repos": json.loads(row["repos"] or "[]"), "starting": True,
-         "started_at": row["started_at"], "error": row["error"]}
+        {"id": row["id"], "name": row["name"], "lead": None, "ships": [member["session_id"] for member in db.execute(running, (row["id"],))],
+         "repos": json.loads(row["repos"] or "[]"), "starting": True, "started_at": row["started_at"], "error": row["error"]}
         for row in db.execute("SELECT * FROM missions WHERE lead = '' AND ended_at IS NULL ORDER BY id")
     ]
 
@@ -805,5 +809,5 @@ def list_shown_missions(db):
     """The open missions with a running session; one whose sessions all left shows again when one resumes."""
     return [
         {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None}
-        for mission in list_missions(db) if (ships := [member["session_id"] for member in mission["members"] if member["running"]])
+        for mission in list_missions(db) if mission["lead"] and (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]

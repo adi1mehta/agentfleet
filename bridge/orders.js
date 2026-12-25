@@ -1,6 +1,7 @@
 const DRAFT_KEY = "orderDraft ";
 const orderNotices = {};
 const orderPictures = {};
+const savingPictures = {};
 
 // Kept in the browser under each ship, so what you typed outlives a reload and is the same in every tab.
 const readDraft = session => localStorage.getItem(DRAFT_KEY + session) || "";
@@ -29,6 +30,7 @@ function returnLostOrders(nextFleet) {
 }
 
 async function sendOrder({ session_id: session, name }) {
+  if (savingPictures[session]) return;
   const text = [readDraft(session), describePictures(orderPictures[session] || [])].filter(Boolean).join("\n\n");
   const step = !view.talking && view.open?.kind === "step" ? { step_id: view.open.id } : {};
   if (!text) return;
@@ -105,7 +107,7 @@ function drawOrderBox(ship, box, leading) {
   }
   const typed = makeElement("textarea", { class: "typed", rows: 1, "aria-label": `Orders for ${name}`, "data-field": `orders ${session}` }, box);
   const send = makeButton("Send", () => sendOrder(ship), { "data-field": `send orders ${session}` }, box);
-  const updateSend = () => { send.disabled = !typed.value.trim() && !pictures.length; };
+  const updateSend = () => { send.disabled = Boolean(savingPictures[session]) || (!typed.value.trim() && !pictures.length); };
   typed.value = readDraft(session);
   updateSend();
   typed.addEventListener("input", () => {
@@ -118,7 +120,12 @@ function drawOrderBox(ship, box, leading) {
       const files = listEventPictures(event);
       if (!files.length) return;
       event.preventDefault();
-      orderPictures[session] = [...(orderPictures[session] || []), ...await savePictures(files)];
+      savingPictures[session] = (savingPictures[session] || 0) + 1;
+      drawBridge();
+      const { saved, refused } = await savePictures(files);
+      savingPictures[session] -= 1;
+      orderPictures[session] = [...(orderPictures[session] || []), ...saved];
+      if (refused) orderNotices[session] = REFUSED_PICTURE;
       drawBridge();
     });
   }
@@ -145,7 +152,7 @@ function drawOrders(ship, leading) {
   pauseClicks("queued-orders", queued.map(({ id }) => id));
   redrawElement("queued-orders", [session, queued, ship.in_turn], list => drawQueuedOrders(ship, list));
   const pictures = (orderPictures[session] || []).map(({ path }) => path);
-  redrawElement("order-box", [session, name, listening, orderNotices[session], leading, pictures], box => drawOrderBox(ship, box, leading));
+  redrawElement("order-box", [session, name, listening, orderNotices[session], leading, pictures, savingPictures[session]], box => drawOrderBox(ship, box, leading));
   const typed = findElement("order-box").querySelector("textarea");
   if (typed) typed.placeholder = `${ship.in_turn ? `Orders for ${name}, once its turn ends` : `Orders for ${name}`}. Paste a screenshot to attach it.`;
 }
