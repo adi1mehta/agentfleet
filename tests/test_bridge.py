@@ -4450,7 +4450,7 @@ def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, 
         expect_value(box, "Both logos")
         assert sorted(orders.get_by_role("img").evaluate_all("pictures => pictures.map(picture => picture.alt)")) == ["new.png", "old.png"]
         page.unroute("**/api/attachments")
-        page.route("**/api/attachments", lambda route: route.abort())
+        page.route("**/api/attachments", lambda route: route.fulfill(status=200, body="not json"))
         give_picture(box, "paste", "huge.png")
         expect_text(orders.get_by_role("status"), "The bridge didn't save a screenshot")
         box.press("Enter")
