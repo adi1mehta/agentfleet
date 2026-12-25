@@ -30,7 +30,7 @@ The reader shows the mission you opened, or the first in the list until you open
 |---|---|
 | Heading | Its name, who leads it and where its ships are |
 | Ships | A chip for each ship with its role and state; clicking one opens its conversation |
-| Briefing | The mission's briefing, or for a mission of one its ship's, with the day's reports folded under it, one click each; with no briefing yet, the reports since you looked |
+| Briefing | The mission's briefing, or for a mission of one its ship's, with the day's reports folded under it, one click each, and any unread report it doesn't cover, such as an API error; with no briefing yet, the reports since you looked |
 | Waits on you | Its hails, steps and docking requests, each opening in the reader where you answer it |
 | End mission | Ends it; a mission of one has "Open the conversation" instead |
 | Order box | Sends to its lead, and says so |
@@ -90,12 +90,12 @@ New mission at the top opens a form: what the mission is for, its repos, its nam
 |---|---|---|
 | You type what it's for | The form | The name fills in from its first sentence, until you type a name yourself |
 | You pick repos | The form | The repos list every repo a session ran in, newest first. The form shows the folder the lead starts in, the first one you pick, and its first prompt names the others' folders |
-| You paste or drop screenshots | The form | Each is saved in `~/.agentfleet/attachments/`, readable only by you, and shows as a thumbnail with × to remove it. Start mission waits while one is saving, and one the bridge refuses, such as a picture over 11 MB, is named in the form |
+| You paste or drop screenshots | The form | Each is saved in `~/.agentfleet/attachments/`, readable only by you, and shows as a thumbnail with × to remove it. Start mission waits while one is saving. When the bridge refuses one, such as a picture over 11 MB, the form says so and leaves it out |
 | You press Start mission | The bridge | The mission shows as "Starting" in the strip and the list, and opens. The bridge runs `claude --bg` in the first repo with what you typed, the repos and the screenshots' paths as its first prompt, and the lead joins the mission as its lead within seconds |
 | A mission by that name is open, or something is missing | The form | It says so and starts nothing |
 | Claude Code was never opened in the first repo, or `claude --bg` fails | The reader | The mission says "Its lead didn't start" with why, such as `cd ~/projects/web && claude .` to open the folder once; Dismiss drops it |
 
-A screenshot pasted or dropped on a ship's order box goes with the order the same way: a thumbnail above the box until you send, and the order ends with the screenshots' paths.
+A screenshot pasted or dropped on a ship's order box goes with the order the same way: a thumbnail above the box until you send, and the order ends with the screenshots' paths. Send and Enter wait while one is saving, and a refused one is left out with a note under the box.
 
 ## Today writes the day's summary
 

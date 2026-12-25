@@ -4287,11 +4287,12 @@ def test_a_mission_starts_in_the_folder_you_picked_or_not_at_all(fleet):
         assert call["cwd"] == str(newer) and f"web-docs ({linked})" in read_first_prompt(call)
 
 
-def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(fleet):
+def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(fleet, open_page):
     fleet.open_repo("web", "old1")
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
     fleet.quiet_background_sessions()
-    with fleet.start_bridge() as bridge:
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
         assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 200
         fleet.read_background_calls()
         assert fleet.run_command("mission", "join", "Account pages", session="s2") == (0, "You joined the mission Account pages, led by a lead the bridge is starting.\n")
@@ -4299,6 +4300,7 @@ def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(
         assert (mission["name"], mission["starting"], mission["ships"]) == ("Account pages", True, ["s2"])
         assert find_ship(bridge.read_fleet(), "search")["mission"] == mission["id"]
         assert fleet.run_command("missions")[1] == "Account pages, led by a lead the bridge is starting: search\n"
+        wait_for_missions(page, "Account pages", "checkout")
         fleet.run_command("mission", "Account pages", session="s1")
         assert read_missions(bridge) == [("Account pages", "s1", ["s2", "s1"])]
 
