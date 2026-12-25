@@ -4132,7 +4132,7 @@ def test_today_shows_the_days_summary_beside_the_log(fleet, open_page):
         today.click()
         card = page.locator("#card")
         expect_text(card, "Refunds are in, and the test key still needs revoking.")
-        assert "Steps still open\nRevoke the test API key, at api" in card.inner_text() and "Waiting on you now: 1 step, 1 report." in card.inner_text()
+        assert f"Steps still open\nStep {list_steps(bridge.read_fleet())[0]['id']}: Revoke the test API key, at api" in card.inner_text() and "Waiting on you now: 1 step, 1 report." in card.inner_text()
         assert "checkout: Refund fix" in card.inner_text() and card.get_by_role("link").all_inner_texts() == ["Search fix"]
     assert len(fleet.read_model_calls()) == 1
 
@@ -4301,6 +4301,14 @@ def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(
         assert find_ship(bridge.read_fleet(), "search")["mission"] == mission["id"]
         assert fleet.run_command("missions")[1] == "Account pages, led by a lead the bridge is starting: search\n"
         wait_for_missions(page, "Account pages", "checkout")
+        for text in ("The account page is moved.", "Its tests pass."):
+            fleet.end_turn(text, session="s2", cwd="/work/projects/web")
+        page.wait_for_timeout(4500)
+        fleet.answer_model("Account pages is starting.")
+        page.get_by_role("button", name="Today", exact=True).click()
+        expect_text(page.locator("#card"), "Account pages is starting.")
+        [today] = fleet.read_model_calls()
+        assert "The mission Account pages, led by a lead the bridge is starting, with the ships search at web." in today["prompt"]
         fleet.run_command("mission", "Account pages", session="s1")
         assert read_missions(bridge) == [("Account pages", "s1", ["s2", "s1"])]
 

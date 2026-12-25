@@ -85,9 +85,9 @@ def find_mission_id(subject):
 
 
 def list_subjects(db):
-    """What gets a briefing: each running ship on no mission, and each mission with a running ship."""
+    """What gets a briefing: each running ship on no mission, and each mission with a lead and a running ship."""
     missions = fleet_log.list_shown_missions(db)
-    on_missions = {session_id for mission in missions for session_id in mission["ships"]}
+    on_missions = {session_id for mission in missions + fleet_log.list_starting_missions(db) for session_id in mission["ships"]}
     ships = [row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE status != 'left' ORDER BY rowid") if row["session_id"] not in on_missions]
     return ships + [name_mission_subject(mission["id"]) for mission in missions]
 
@@ -171,11 +171,9 @@ def describe_subject(db, subject):
     ).fetchall()
     if mission_id is None:
         return f"The ship {ships[0]['name']}, at {ships[0]['repo']}."
-    mission = db.execute(
-        "SELECT missions.name, COALESCE(ships.name, substr(lead, 1, 8)) AS lead FROM missions LEFT JOIN ships ON ships.session_id = lead WHERE id = ?", (mission_id,),
-    ).fetchone()
+    mission = db.execute(fleet_log.MISSION_QUERY + " WHERE missions.id = ?", (mission_id,)).fetchone()
     places = ", ".join(f"{ship['name']} at {ship['repo']}" for ship in ships)
-    return f"The mission {mission['name']}, led by {mission['lead']}, with the ships {places}."
+    return f"The mission {mission['name']}, led by {mission['lead_name']}, with the ships {places}."
 
 
 def write_briefing_prompt(db, subject, now):

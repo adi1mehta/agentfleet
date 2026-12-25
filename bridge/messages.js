@@ -169,7 +169,7 @@ function drawDay(day, parent) {
     item.append(`${pull.ship}: `);
     if (!drawGitHubLink(pull, item, { text: pull.title || pull.url })) item.append(pull.title || pull.url);
   };
-  const describeStep = (step, item) => item.append(`${step.text}, ${describePlace(step.repo)}`);
+  const describeStep = (step, item) => item.append(`Step ${step.id}: ${step.text}, ${describePlace(step.repo)}`);
   for (const [title, items, describe] of [
     ["Merged", day.merged, describePull], ["Closed without merging", day.closed, describePull],
     ["Steps done", day.steps_done, describeStep], ["Steps still open", day.steps_open, describeStep],
