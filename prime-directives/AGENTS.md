@@ -35,7 +35,8 @@ Existing code is not evidence of the standard.
   command, as in Codex, end the reply with my steps.
 - **When I say you lead a mission,** run `agentfleet mission '<name>'` and tell each
   session you hand work to to run `agentfleet mission join '<name>'`, so the bridge
-  shows them together and writes one briefing for all of them.
+  shows them together and writes one briefing for all of them. Once its work is
+  done, run `agentfleet mission end`.
 - **Each repo speaks for itself.** Its code, docs, PRs and config don't name another
   repo or product, or say they copy one; what I tell you about other repos is
   context. Fail: PR bodies citing a sibling repo; a line about our hosting in a

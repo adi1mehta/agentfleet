@@ -63,6 +63,7 @@ Why it was closed:
 Check for yourself that it's settled. If it isn't, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
 MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
+MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
     "Otherwise ask the user why it was closed, and clean up to match:"
@@ -291,15 +292,17 @@ class AnswerDesk:
         return 200
 
 
-def write_notice(rows):
-    own, mission = [row for row in rows if not row["member"]], [row for row in rows if row["member"]]
+def write_notice(rows, mission):
+    own, members = [row for row in rows if not row["member"]], [row for row in rows if row["member"]]
     sections = [
         "\n".join([heading, *dict.fromkeys(row["url"] for row in own if row["outcome"] == outcome)])
         for outcome, heading in (("merged", MERGED_NOTICE), ("closed", CLOSED_NOTICE))
         if any(row["outcome"] == outcome for row in own)
     ]
-    if mission:
-        sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in mission)]))
+    if members:
+        sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in members)]))
+    if mission and mission["lead"] == rows[0]["session_id"]:
+        sections.append(MISSION_END_NOTICE.format(name=mission["name"]))
     return "\n\n".join(sections)
 
 
@@ -512,7 +515,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         fleet_log.record_order(db, session_id, order)
                         reply = {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
                     elif notice := fleet_log.take_notice(db, session_id):
-                        reply = {"order": write_notice(notice), "notice": "pull_request"}
+                        reply = {"order": write_notice(notice, fleet_log.find_ship_mission(db, session_id)), "notice": "pull_request"}
                     elif step := fleet_log.take_step_message(db, session_id):
                         reply = {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
                     else:

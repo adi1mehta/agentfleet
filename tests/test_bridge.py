@@ -4198,6 +4198,30 @@ def test_the_lead_hears_when_a_missions_pull_request_merges_and_cleans_up_nothin
     assert "Merged. Do your steps for a merge" in member_notice and "https://github.com/acme/api/pull/42" in member_notice
     assert "accounts-api's pull request merged: https://github.com/acme/api/pull/42" in lead_notice
     assert "Do your steps" not in lead_notice and "pull/7" not in lead_notice and transcript.NOTICE_INTRODUCTION in lead_notice
+    assert "run `agentfleet mission end`" in lead_notice and "mission end" not in member_notice
+
+
+def test_the_lead_hears_to_end_its_mission_when_its_own_pull_request_merges(fleet):
+    start_mission_pull_requests(fleet)
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 7)
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "Merged. Do your steps for a merge" in notice and "https://github.com/acme/web/pull/7" in notice
+    assert "You lead the mission Account pages: once its work is done, run `agentfleet mission end`." in notice
+
+
+def test_the_lead_ends_its_mission_and_no_other_session_can(fleet):
+    start_mission_ships(fleet)
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    with fleet.start_bridge() as bridge:
+        status, printed = fleet.run_command("mission", "end", session="s2")
+        assert status == 1 and "Only the lead, lead, ends the mission Account pages." in printed
+        assert fleet.run_command("mission", "end", session="s3") == (1, "This session isn't on an open mission.\n")
+        assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2"])]
+        assert fleet.run_command("mission", "end") == (0, "You ended the mission Account pages.\n")
+        assert read_missions(bridge) == []
 
 
 def test_the_leads_line_waits_for_its_turn_and_you_can_take_it_back(fleet):

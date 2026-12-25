@@ -726,6 +726,13 @@ def find_open_mission(db, name):
     ).fetchone()
 
 
+def find_ship_mission(db, session_id):
+    return db.execute(
+        "SELECT missions.*, COALESCE(ships.name, substr(lead, 1, 8)) AS lead_name FROM mission_members JOIN missions ON missions.id = mission_id"
+        " LEFT JOIN ships ON ships.session_id = lead WHERE mission_members.session_id = ? AND ended_at IS NULL", (session_id,),
+    ).fetchone()
+
+
 def start_mission(db, session_id, name):
     """Start a mission that you lead, or join the open one by that name, and return it."""
     if not find_open_mission(db, name):
