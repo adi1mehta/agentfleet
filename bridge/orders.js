@@ -106,12 +106,6 @@ function drawOrderBox(ship, box, leading) {
   const typed = makeElement("textarea", { class: "typed", rows: 1, "aria-label": `Orders for ${name}`, "data-field": `orders ${session}` }, box);
   const send = makeButton("Send", () => sendOrder(ship), { "data-field": `send orders ${session}` }, box);
   const updateSend = () => { send.disabled = !typed.value.trim() && !pictures.length; };
-  const redrawPictures = () => {
-    drawBridge();
-    const box = findElement("order-box").querySelector("textarea");
-    box?.focus();
-    box?.setSelectionRange(box.value.length, box.value.length);
-  };
   typed.value = readDraft(session);
   updateSend();
   typed.addEventListener("input", () => {
@@ -125,12 +119,12 @@ function drawOrderBox(ship, box, leading) {
       if (!files.length) return;
       event.preventDefault();
       orderPictures[session] = [...(orderPictures[session] || []), ...await savePictures(files)];
-      redrawPictures();
+      drawBridge();
     });
   }
   if (pictures.length) drawPictures(pictures, box, index => {
     pictures.splice(index, 1);
-    redrawPictures();
+    drawBridge();
   });
   typed.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {

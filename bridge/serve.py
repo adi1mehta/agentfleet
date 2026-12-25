@@ -54,7 +54,7 @@ BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
-PICTURE_BYTES = 12_000_000
+PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
 You lead the mission "{name}", which the user started on the bridge, in {repos}. Once its work is done, run `agentfleet mission end`."""

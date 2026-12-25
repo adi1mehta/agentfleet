@@ -4257,6 +4257,7 @@ def test_a_screenshot_is_saved_for_you_alone_and_named_in_the_leads_first_prompt
         assert path.read_bytes() == picture and path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
         assert bridge.attach("text/html", base64.b64encode(b"<script>").decode()) == 400
         assert bridge.attach("image/png", "not base64!") == 400
+        assert [bridge.attach("image/png", base64.b64encode(b"x" * size).decode()) for size in (11_000_000, 11_000_001)] == [200, 400]
         assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["web"], [str(fleet.tmp_path / "pr.json")]) == 400
         assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["web"], [str(path)]) == 200
         [call] = fleet.read_background_calls()
