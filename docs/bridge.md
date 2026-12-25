@@ -1,10 +1,12 @@
 # The bridge
 
-The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701), open the link it prints, and keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
+The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701); it opens its page in your default browser. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
 
-## Pair your browser once per start
+## The bridge pairs your default browser each time it starts
 
-`serve.py` prints `To answer from the page, open this link once: http://127.0.0.1:1701/#pair=<code>`. Opening it gives that browser the bridge's key, and the address bar drops back to `http://127.0.0.1:1701/`. Until then the page shows the map and a list of ships with their repos and states, and asks you to open the link: no messages, conversations or answers. The link works once; a restart prints a new one, and the page asks again.
+Each start makes a one-time link, `http://127.0.0.1:1701/#pair=<code>`, opens it in your default browser and prints it. The page that opens it trades the code for the bridge's key, and the address bar drops back to `http://127.0.0.1:1701/`. A bridge tab already open in that browser reads the key from the browser's storage, so it is paired again too, and the new tab then closes itself if the browser lets it. An unpaired page shows the map and a list of ships with their repos and states under "This browser isn't paired": no messages, conversations or answers.
+
+The link works once. To keep the bridge in another browser, start it with `BROWSER='open -a <App> %s'`; to open the link yourself, as over SSH, start it with `BROWSER=true`, which opens nothing, and open the printed link.
 
 ## One ship can have several messages open at once
 
@@ -190,7 +192,7 @@ The box at the bottom of the reader sends orders to the ship you are looking at:
 
 ## Restarting the bridge keeps ships in reach
 
-The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone. Notices are kept in the fleet log, so they wait for their ships; a pull request that merged while the bridge was off is noticed at the next start.
+The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once the tab it opens has paired your browser. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone. Notices are kept in the fleet log, so they wait for their ships; a pull request that merged while the bridge was off is noticed at the next start.
 
 ## Known limits
 
@@ -220,4 +222,4 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 
 ## Checking a change
 
-`uvx --with playwright pytest tests -q` runs `tests/test_bridge.py`, which pipes hook events into `hooks/fleet-log.py`, writes transcripts, runs the two hooks that wait for you and calls the bridge's HTTP API for each row above. With `playwright` and Chrome installed it also opens the page and clicks through it; without `playwright` those tests are skipped. To look at a change yourself, run `AGENTFLEET_HOME=<scratch dir> python3 bridge/serve.py --port 1702` and open the link it prints. It lists your running sessions and reads their transcripts; add `CLAUDE_HOME=<scratch dir>` to leave those out. A waiting hook asks port 1701 unless the session runs with `AGENTFLEET_BRIDGE_PORT=1702`.
+`uvx --with playwright pytest tests -q` runs `tests/test_bridge.py`, which pipes hook events into `hooks/fleet-log.py`, writes transcripts, runs the two hooks that wait for you and calls the bridge's HTTP API for each row above. With `playwright` and Chrome installed it also opens the page and clicks through it; without `playwright` those tests are skipped. To look at a change yourself, run `BROWSER=true AGENTFLEET_HOME=<scratch dir> python3 bridge/serve.py --port 1702` and open the link it prints; without `BROWSER=true` it opens the link in your own browser, which uses up the code and leaves a tab there. It lists your running sessions and reads their transcripts; add `CLAUDE_HOME=<scratch dir>` to leave those out. A waiting hook asks port 1701 unless the session runs with `AGENTFLEET_BRIDGE_PORT=1702`.

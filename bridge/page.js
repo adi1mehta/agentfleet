@@ -104,10 +104,23 @@ async function callBridge(path, body) {
   }
 }
 
+const bridgeTabs = new BroadcastChannel("bridge-tabs");
+bridgeTabs.addEventListener("message", event => event.data === "anyone here?" && bridgeTabs.postMessage("here"));
+
+function closeDuplicateTab() {
+  // The tab a restart opens has paired every bridge tab in this browser, which read the key from storage.
+  const close = event => event.data === "here" && window.close();
+  bridgeTabs.addEventListener("message", close);
+  setTimeout(() => bridgeTabs.removeEventListener("message", close), 2000);
+  bridgeTabs.postMessage("anyone here?");
+}
+
 async function pairBrowser() {
   const code = new URLSearchParams(location.hash.slice(1)).get("pair");
   if (!code) return;
   history.replaceState(null, "", location.pathname);
   const response = await callBridge("/api/pair", { code });
-  if (response.ok) localStorage.setItem("bridgeKey", (await response.json()).key);
+  if (!response.ok) return;
+  localStorage.setItem("bridgeKey", (await response.json()).key);
+  closeDuplicateTab();
 }

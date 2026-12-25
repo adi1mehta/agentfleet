@@ -350,7 +350,7 @@ function drawReaderHeading(heading) {
 function describeEmptyReader() {
   const ship = findShip(view.session), reports = fleet.messages.filter(message => message.kind === "report" && matchZoom(message)).length;
   const orders = ship?.orders ? `Your last orders: ${ship.orders}` : "", mission = findMission(view.mission);
-  if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
+  if (!fleet.paired) return ["This browser isn't paired", "Pairing lets it see what each ship needs and answer here. Each time the bridge starts, it opens its pairing link in your default browser, and a bridge tab already open there is paired again too."];
   if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];
   if (mission) {
     const ships = listNames(mission.ships.map(session => findShip(session)?.name).filter(Boolean));

@@ -52,13 +52,16 @@ for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_
 [ -e "$FAKE_PR_STATE_FILE.${PWD##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${PWD##*/}"
 cat "$FAKE_PR_STATE_FILE"
 """
+FAKE_BROWSER = """#!/bin/sh
+echo "$1" >> "$FAKE_OPENED_PAGES"
+"""
 
 
 @pytest.fixture
 def fleet(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH)):
+    for name, body in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH), ("open-page", FAKE_BROWSER)):
         path = bin_dir / name
         path.write_text(body)
         path.chmod(0o755)
@@ -81,6 +84,8 @@ def fleet(tmp_path):
         "FAKE_PR_STATE_FILE": str(pr_file),
         "FAKE_MODEL_CALLS": str(tmp_path / "model-calls.jsonl"),
         "FAKE_MODEL_ANSWER": str(tmp_path / "model-answer.json"),
+        "FAKE_OPENED_PAGES": str(tmp_path / "opened-pages.txt"),
+        "BROWSER": str(bin_dir / "open-page"),
         "AGENTFLEET_BRIDGE_PORT": str(port),
         "CLAUDE_CODE_ENTRYPOINT": "cli",
     }
@@ -185,6 +190,12 @@ class Fleet:
         output, errors = process.stdout.read(), process.stderr.read()
         assert output == "" and process.returncode in (0, 2), errors
         return errors if process.returncode == 2 else None
+
+    def wait_for_opened_pages(self, count):
+        path, deadline = Path(self.env["FAKE_OPENED_PAGES"]), time.time() + 5
+        while time.time() < deadline and len(path.read_text().split() if path.exists() else []) < count:
+            time.sleep(0.05)
+        return path.read_text().split() if path.exists() else []
 
     def read_decision(self, process):
         process.wait(timeout=10)
@@ -1146,6 +1157,14 @@ def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
         assert again.poll() is None
         assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
         assert fleet.read_decision(again) == {"behavior": "allow"}
+
+
+def test_each_start_opens_its_own_pairing_link(fleet):
+    with fleet.start_bridge(paired=False) as bridge:
+        assert fleet.wait_for_opened_pages(1) == [f"{bridge.base}/#pair={bridge.pairing_code}"]
+    with fleet.start_bridge(paired=False) as bridge:
+        assert fleet.wait_for_opened_pages(2)[1:] == [f"{bridge.base}/#pair={bridge.pairing_code}"]
+        assert bridge.pair(bridge.pairing_code) == 200
 
 
 def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
@@ -2379,7 +2398,7 @@ def test_an_unpaired_page_lists_ships_without_their_messages(fleet, open_page):
     fleet.send_hook(build_event("Stop", last_assistant_message="The token is set."))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge, paired=False) as page:
         assert page.locator("#rows").inner_text().startswith("checkout at api. Report in")
-        assert page.get_by_role("heading", name="Open the link the bridge printed").is_visible()
+        assert page.get_by_role("heading", name="This browser isn't paired").is_visible()
         assert "token" not in page.locator("body").inner_text()
         assert page.get_by_role("searchbox").count() == 0
 
@@ -2460,7 +2479,7 @@ def test_a_notice_waits_in_the_ships_box_until_you_take_it_back(fleet, open_page
         queue.get_by_text("From the bridge").wait_for()
         bridge.stop()
         with fleet.start_bridge(paired=False) as restarted:
-            page.get_by_role("heading", name="Open the link the bridge printed").wait_for()
+            page.get_by_role("heading", name="This browser isn't paired").wait_for()
             page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
             box.wait_for()
             page.reload()
@@ -2499,7 +2518,7 @@ def test_queued_orders_return_to_the_box_when_the_bridge_restarts(fleet, open_pa
         assert box.input_value() == "And the changelog, please"
         with fleet.start_bridge(paired=False) as restarted:
             for each in (page, tab):
-                each.get_by_role("heading", name="Open the link the bridge printed").wait_for()
+                each.get_by_role("heading", name="This browser isn't paired").wait_for()
             page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
             box.wait_for()
             page.reload()
@@ -2546,6 +2565,22 @@ def open_tab(page, address):
     tab.set_default_timeout(8000)
     tab.goto(address)
     return tab
+
+
+def test_a_restart_pairs_your_open_tab_through_the_tab_it_opens(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.locator("#controls").wait_for()
+        bridge.stop()
+        with fleet.start_bridge(paired=False) as restarted:
+            page.get_by_role("heading", name="This browser isn't paired").wait_for()
+            link = fleet.wait_for_opened_pages(2)[-1]
+            with page.context.expect_page() as opened:
+                page.evaluate("link => window.open(link)", link)
+            opened.value.wait_for_event("close")
+            page.locator("#controls").wait_for()
+            pair_api(restarted, page)
+            assert restarted.read_fleet()["paired"] is True
 
 
 def test_two_tabs_share_what_you_typed(fleet, open_page):

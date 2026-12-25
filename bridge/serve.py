@@ -8,9 +8,11 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 import traceback
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import briefings
@@ -205,6 +207,17 @@ def poll_forever(orders):
             traceback.print_exc()
         if due:
             last_pr_check = time.time()
+
+
+def open_pairing_link(link):
+    # On macOS through osascript's standard input, so the code never shows in the process list for a session to
+    # take; in a thread, so a terminal browser named in BROWSER can't hold up the start.
+    if sys.platform == "darwin" and "BROWSER" not in os.environ:
+        script = f'open location "{link}"'
+        target = lambda: subprocess.run(["osascript", "-"], input=script, text=True, capture_output=True)
+    else:
+        target = lambda: webbrowser.open(link)
+    threading.Thread(target=target, daemon=True).start()
 
 
 def read_messages(session_id, **cursor):
@@ -434,7 +447,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def send_messages(self, session_id, direction, offset):
         if not self.check_key():
-            self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
+            self.send_body(403, "text/plain", b"pair this browser: restart the bridge and it opens its pairing link")
             return
         db = fleet_log.open_log()
         running, last_report = fleet_log.check_ship_running(db, session_id), fleet_log.read_last_report(db, session_id)
@@ -461,7 +474,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/orders/next":
             self.send_next_order(body.get("session_id"))
         elif not self.check_key():
-            self.send_body(403, "text/plain", b"open the link the bridge printed when it started")
+            self.send_body(403, "text/plain", b"pair this browser: restart the bridge and it opens its pairing link")
         elif ANSWER_PATH.match(self.path):
             status = self.server.desk.save_answer(ANSWER_PATH.match(self.path).group(1), body)
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
@@ -634,7 +647,9 @@ def main():
     threading.Thread(target=poll_forever, args=(orders,), daemon=True).start()
     threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
-    print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
+    link = f"http://127.0.0.1:{port}/#pair={server.desk.pairing_code}"
+    print(f"Pairing your default browser; if no page opened, open this link: {link}", flush=True)
+    open_pairing_link(link)
     server.serve_forever()
 
 
