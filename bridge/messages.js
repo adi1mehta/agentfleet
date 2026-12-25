@@ -106,15 +106,17 @@ function describeChecks(waiters) {
 // Reports
 
 function drawReports(card, actions, report, waiting) {
-  const briefing = findBriefing(report.session_id);
-  const open = listShipMessages(report.session_id).filter(message => message.kind === "report");
-  const known = [...open, ...openedReports.values()].filter(({ session_id }) => session_id === report.session_id);
-  const reports = [...new Map([...(briefing?.reports || []), ...known].map(item => [item.id, item])).values()].sort((a, b) => b.id - a.id);
+  const briefing = findBriefing(report.session_id), group = findReportGroup(report.session_id);
+  const matchReportScope = ({ session_id }) => (view.session ? session_id === view.session : findReportGroup(session_id) === group);
+  const open = fleet.messages.filter(message => message.kind === "report" && matchReportScope(message));
+  const known = [...open, ...openedReports.values()].filter(matchReportScope);
+  const reports = [...new Map([...(briefing ? listBriefingReports(briefing) : []), ...known].map(item => [item.id, item])).values()].sort((a, b) => b.id - a.id);
   const listed = view.session ? reports.filter(({ id }) => shownReports.has(id)) : reports;
   if (briefing) drawBriefing(briefing, card);
   if (reports.length === 1) makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
   else {
-    const from = briefing ? "today, newest first" : `from ${findShip(report.session_id)?.name || "a ship that left"}`;
+    const source = findMission(findShip(report.session_id)?.mission)?.name || findShip(report.session_id)?.name || "a ship that left";
+    const from = briefing ? "today, newest first" : `from ${source}`;
     makeElement(briefing ? "h3" : "h2", { text: view.session ? `${listed.length} of ${reports.length} reports open` : `${reports.length} reports ${from}` }, card);
     if (view.session) makeElement("p", { class: "hint", text: "Pick another in the list and it opens here too." }, card);
     const list = makeElement("div", { class: "reports" }, card);
@@ -140,7 +142,8 @@ function drawReport(report, parent) {
     "aria-expanded": String(shown), "aria-label": report.title, "data-field": `report ${report.id}`,
   }, block);
   makeElement("span", { class: "sign", text: shown ? "-" : "+" }, toggle);
-  const text = makeElement("span", { class: "report-title" }, toggle);
+  const text = makeElement("span", { class: "report-title" }, toggle), ship = findShip(report.session_id);
+  if (ship?.mission) text.append(`${ship.name}: `);
   if (!shown) {
     makeElement("b", { text: report.title }, text);
     text.append(` ${report.preview}`);
@@ -151,21 +154,29 @@ function drawReport(report, parent) {
 
 // Briefings
 
-const findBriefing = session => fleet.briefings.find(briefing => briefing.session_id === session);
+const findMissionBriefing = mission => fleet.briefings.find(briefing => briefing.mission === mission);
+const findBriefing = session => {
+  const mission = findShip(session)?.mission;
+  return mission ? findMissionBriefing(mission) : fleet.briefings.find(briefing => briefing.session_id === session);
+};
 const listNewReports = briefing => briefing.reports.filter(({ created_at }) => created_at > briefing.covered_until);
+// Zoomed to a ship on a mission, the mission's briefing lists only that ship's reports; a ship that exited keeps its reports in the mission's.
+const listBriefingReports = briefing => briefing.reports.filter(({ session_id }) => !view.session || session_id === view.session);
 const formatClock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const askedBriefings = new Map();
 
-/** Asks the bridge to take the ship's reports newer than its briefing in now, once for each newest report. */
+/** Asks the bridge to take the reports newer than the ship's or its mission's briefing in now, once for each newest report. */
 function refreshBriefing(session) {
   const briefing = findBriefing(session), newest = Math.max(0, ...(briefing ? listNewReports(briefing).map(({ created_at }) => created_at) : []));
-  if (!newest || askedBriefings.get(session) >= newest) return;
-  askedBriefings.set(session, newest);
-  callBridge(`/api/ships/${session}/briefing`, {}).catch(() => null);
+  const path = briefing?.mission ? `missions/${briefing.mission}` : `ships/${session}`;
+  if (!newest || askedBriefings.get(path) >= newest) return;
+  askedBriefings.set(path, newest);
+  callBridge(`/api/${path}/briefing`, {}).catch(() => null);
 }
 
 function drawBriefing(briefing, parent) {
-  const session = briefing.session_id, block = makeElement("section", { class: "briefing", "data-field": "briefing" }, parent);
+  const ships = briefing.mission ? findMission(briefing.mission)?.ships || [] : [briefing.session_id];
+  const block = makeElement("section", { class: "briefing", "data-field": "briefing" }, parent);
   const unread = briefing.reports.filter(({ read }) => !read).length, fresh = listNewReports(briefing).length;
   const newReports = `${fresh} new ${fresh === 1 ? "report" : "reports"}`;
   makeElement("h2", { text: `Briefing of ${briefing.reports.length} reports today${unread ? `, ${unread} since you looked` : ""}` }, block);
@@ -174,7 +185,7 @@ function drawBriefing(briefing, parent) {
   } else if (fresh) makeElement("p", { class: "hint", text: briefing.updating ? `Updating with ${newReports}.` : `It takes in ${newReports} at the next update.` }, block);
   const text = briefing.text.replace(/^[#*\s]*(Since you last looked|Where it stands)[:*\s]*$/gim, "### $1");
   makeElement("div", { class: "said" }, block).appendChild(formatText(text));
-  const waits = listShipMessages(session).filter(({ kind }) => kind !== "report");
+  const waits = fleet.messages.filter(message => message.kind !== "report" && ships.some(session => checkShipMessage(message, session)));
   if (!waits.length) return;
   makeElement("h3", { text: "Waits on you" }, block);
   const list = makeElement("ul", {}, block);

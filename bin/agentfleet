@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The command sessions use to file, list and close steps only the user can do."""
+"""The command sessions use to file, list and close steps only the user can do, and to start, join and end missions."""
 import argparse
 import os
+import shlex
 import sys
 import time
 
@@ -13,7 +14,11 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
        agentfleet steps
        agentfleet step join <number>
        agentfleet step leave <number> '<why you no longer need it>'
-       agentfleet step close <number> '<why it is settled>'"""
+       agentfleet step close <number> '<why it is settled>'
+       agentfleet mission '<name>'
+       agentfleet mission join '<name>'
+       agentfleet mission end
+       agentfleet missions"""
 HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
 When the user does one, every session waiting on it gets an order to check it.
 
@@ -22,7 +27,13 @@ When the user does one, every session waiting on it gets an order to check it.
 - A step about this machine rather than this repo, like signing in to a tool, takes --machine.
 - File each step on its own, in single quotes. Inside them, put `backticks` around each command or address to copy.
 - A step that has to wait says so in its title: 'After the release: delete the old secret'.
-- Not for a question or an approval, reviewing or merging a pull request, or a step for somebody else."""
+- Not for a question or an approval, reviewing or merging a pull request, or a step for somebody else.
+
+A mission groups the sessions working on one piece of work, so the bridge shows them together and writes one briefing for them.
+- When the user's prompt says you lead a mission, run `agentfleet mission '<name>'`. Tell each session you hand work to that it's on
+  the mission, and to run `agentfleet mission join '<name>'`.
+- Once the mission's work is done, its lead runs `agentfleet mission end`. The user can also end it on the bridge.
+- A session is on one mission at a time. It stays on it when it exits and resumes, until the mission ends."""
 
 
 def write_date(seconds):
@@ -111,9 +122,50 @@ def close_step(db, session_id, step_id, reason):
     return 0
 
 
+def print_missions(missions):
+    if not missions:
+        print("No mission is open.")
+    for mission in missions:
+        ships = ", ".join(member["ship"] + ("" if member["running"] else " (left)") for member in mission["members"])
+        print(f"{mission['name']}, led by {mission['lead_name']}: {ships}")
+
+
+def start_mission(db, session_id, name):
+    mission = fleet_log.start_mission(db, session_id, name)
+    if mission["lead"] == session_id:
+        print(f"You lead the mission {mission['name']}. Tell each session you hand work to that it's on this mission, and to run:\n"
+              f"agentfleet mission join {shlex.quote(mission['name'])}")
+    else:
+        print(f"You joined the mission {mission['name']}, led by {mission['lead_name']}.")
+    return 0
+
+
+def end_mission(db, session_id):
+    mission = fleet_log.find_led_mission(db, session_id)
+    if not mission:
+        joined = fleet_log.find_ship_mission(db, session_id)
+        print(f"Only the lead, {joined['lead_name']}, ends the mission {joined['name']}. Tell it when your part is done." if joined
+              else "This session isn't on an open mission.")
+        return 1
+    fleet_log.end_mission(db, mission["id"])
+    print(f"You ended the mission {mission['name']}.")
+    return 0
+
+
+def join_mission(db, session_id, name):
+    if fleet_log.find_open_mission(db, name):
+        return start_mission(db, session_id, name)
+    missions = fleet_log.list_missions(db)
+    print(f"No open mission is called {name}. The open ones:" if missions else "No mission is open.")
+    if missions:
+        print_missions(missions)
+    print("Ask whoever handed you the work which mission it's on.")
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(prog="agentfleet", usage=USAGE, description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("step", "steps"), help=argparse.SUPPRESS)
+    parser.add_argument("command", choices=("step", "steps", "mission", "missions"), help=argparse.SUPPRESS)
     parser.add_argument("words", nargs="*", help=argparse.SUPPRESS)
     parser.add_argument("--how", default="", help=argparse.SUPPRESS)
     parser.add_argument("--check", default="", help=argparse.SUPPRESS)
@@ -128,8 +180,13 @@ def main():
         parser.error(f"{'leaving' if action == 'leave' else 'closing'} a step takes its number and a reason")
     if arguments.command == "step" and not action and not (len(words) == 1 and words[0] and how and check):
         parser.error("a step takes one title, --how and --check")
-    if arguments.machine and (action or arguments.command == "steps"):
+    if arguments.machine and (action or arguments.command != "step"):
         parser.error("only filing a step takes --machine")
+    joining = arguments.command == "mission" and len(words) == 2 and words[0] == "join"
+    if arguments.command == "mission" and not (joining and words[1] or len(words) == 1 and words[0] not in ("", "join")):
+        parser.error("a mission takes its name in quotes, after join to join it")
+    if arguments.command == "mission" and len(words[-1]) > 200:
+        parser.error("a mission's name has at most 200 characters")
     if len(words[0] if words else "") > 200:
         parser.error("a title has at most 200 characters")
 
@@ -138,7 +195,17 @@ def main():
     with db:
         db.execute("BEGIN IMMEDIATE")
         if session_id:
-            fleet_log.save_ship(db, session_id, used_steps=True)
+            fleet_log.save_ship(db, session_id, **({"used_steps": True} if arguments.command in ("step", "steps") else {}))
+        if arguments.command == "missions":
+            print_missions(fleet_log.list_missions(db))
+            return 0
+        if arguments.command == "mission" and not session_id:
+            print("Only a Claude Code session can start, join or end a mission.")
+            return 1
+        if arguments.command == "mission" and words == ["end"]:
+            return end_mission(db, session_id)
+        if arguments.command == "mission":
+            return join_mission(db, session_id, words[1]) if joining else start_mission(db, session_id, words[0])
         if arguments.command == "steps":
             print_steps(fleet_log.list_open_steps(db))
             return 0

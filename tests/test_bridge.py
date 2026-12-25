@@ -293,9 +293,11 @@ class Bridge:
         with urllib.request.urlopen(self.base + path, timeout=5) as response:
             return response.headers, response.read()
 
-    def wait_for_briefing(self, text, session="s1"):
+    def wait_for_briefing(self, text, session="s1", mission=None):
         for _ in range(100):
-            briefing = next((briefing for briefing in self.read_fleet()["briefings"] if briefing["session_id"] == session), None)
+            briefing = next((
+                briefing for briefing in self.read_fleet()["briefings"] if (briefing["mission"] == mission if mission else briefing["session_id"] == session)
+            ), None)
             if briefing and briefing["text"] == text and not briefing["updating"]:
                 return briefing
             time.sleep(0.1)
@@ -303,6 +305,12 @@ class Bridge:
 
     def update_briefing(self, session="s1"):
         return self.send_request(f"/api/ships/{session}/briefing", "POST", body={})
+
+    def update_mission_briefing(self, mission):
+        return self.send_request(f"/api/missions/{mission['id']}/briefing", "POST", body={})
+
+    def end_mission(self, mission):
+        return self.send_request(f"/api/missions/{mission['id']}/end", "POST", body={})
 
     def read_day(self):
         assert self.send_request("/api/today", "POST", body={}) == 200
@@ -1057,7 +1065,7 @@ def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_blo
 
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
     settings = json.loads((claude_home / "settings.json").read_text())
-    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)"]}
+    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)"]}
     command = fleet.tmp_path / ".local" / "bin" / "agentfleet"
     assert subprocess.run([str(command), "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
 
@@ -4039,3 +4047,307 @@ def test_today_shows_the_days_summary_beside_the_log(fleet, open_page):
         assert "Steps still open\nRevoke the test API key, at api" in card.inner_text() and "Waiting on you now: 1 step, 1 report." in card.inner_text()
         assert "checkout: Refund fix" in card.inner_text() and card.get_by_role("link").all_inner_texts() == ["Search fix"]
     assert len(fleet.read_model_calls()) == 1
+
+
+# Missions
+
+
+def start_mission_ships(fleet):
+    fleet.set_running_sessions(
+        ("s1", "lead", "/work/projects/web", "idle"), ("s2", "accounts-api", "/work/projects/api", "idle"),
+        ("s3", "accounts-infra", "/work/projects/infra", "idle"),
+    )
+
+
+def read_missions(bridge):
+    return [(mission["name"], mission["lead"], mission["ships"]) for mission in bridge.read_fleet()["missions"]]
+
+
+def test_a_lead_starts_a_mission_and_the_sessions_it_hands_work_to_join(fleet):
+    start_mission_ships(fleet)
+    with fleet.start_bridge() as bridge:
+        status, printed = fleet.run_command("mission", "Account pages")
+        assert status == 0 and "You lead the mission Account pages." in printed and "agentfleet mission join 'Account pages'" in printed
+        status, printed = fleet.run_command("mission", "join", "account pages", session="s2")
+        assert status == 0 and "You joined the mission Account pages, led by lead." in printed
+        status, printed = fleet.run_command("mission", "Account pages", session="s3")
+        assert status == 0 and "You joined the mission Account pages, led by lead." in printed
+        assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2", "s3"])]
+        state = bridge.read_fleet()
+        assert {ship["name"]: ship["mission"] for ship in state["ships"]} == dict.fromkeys(("lead", "accounts-api", "accounts-infra"), state["missions"][0]["id"])
+        status, printed = fleet.run_command("missions", session="s2")
+        assert status == 0 and "Account pages, led by lead: lead, accounts-api, accounts-infra" in printed
+        status, printed = fleet.run_command("mission", "join", "Billing", session="s3")
+        assert status == 1 and "No open mission is called Billing." in printed and "Account pages" in printed
+        assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2", "s3"])]
+
+
+def test_a_mission_command_leaves_the_step_check_on(fleet):
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Lead the account pages mission"))
+    assert fleet.run_command("mission", "Account pages")[0] == 0
+    assert fleet.end_turn("Your turn: revoke the test key in the provider's dashboard.")
+
+
+def test_a_mission_hides_while_none_of_its_sessions_runs_and_ends_when_you_press_end(fleet):
+    start_mission_ships(fleet)
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    with fleet.start_bridge() as bridge:
+        [mission] = bridge.read_fleet()["missions"]
+        fleet.set_running_sessions(("s3", "accounts-infra", "/work/projects/infra", "idle"))
+        for session in ("s1", "s2"):
+            fleet.send_hook(build_event("SessionEnd", session=session))
+        assert read_missions(bridge) == []
+        fleet.set_running_sessions(("s2", "accounts-api", "/work/projects/api", "idle"), ("s3", "accounts-infra", "/work/projects/infra", "idle"))
+        fleet.send_hook(build_event("SessionStart", session="s2", source="resume"))
+        assert read_missions(bridge) == [("Account pages", "s1", ["s2"])]
+        unpaired = Bridge(bridge.base, bridge.pairing_code)
+        assert unpaired.read_fleet()["missions"] == [] and unpaired.end_mission(mission) == 403
+        assert bridge.end_mission(mission) == 200
+        assert bridge.end_mission(mission) == 409
+        assert read_missions(bridge) == [] and find_ship(bridge.read_fleet(), "accounts-api")["mission"] is None
+        status, printed = fleet.run_command("mission", "join", "Account pages", session="s3")
+        assert status == 1 and "No mission is open." in printed
+        assert fleet.run_command("mission", "Account pages", session="s3")[0] == 0
+        assert read_missions(bridge) == [("Account pages", "s3", ["s3"])]
+
+
+def test_a_log_from_before_missions_keeps_each_ships_last_orders(fleet):
+    home = Path(fleet.env["AGENTFLEET_HOME"])
+    home.mkdir()
+    with sqlite3.connect(home / "fleet.db") as log:
+        log.execute(
+            "CREATE TABLE ships (session_id TEXT PRIMARY KEY, runtime TEXT NOT NULL DEFAULT 'claude', name TEXT, cwd TEXT, repo TEXT,"
+            " status TEXT NOT NULL DEFAULT 'idle', mission TEXT, updated_at REAL NOT NULL)"
+        )
+        log.execute("INSERT INTO ships (session_id, name, repo, mission, updated_at) VALUES ('s1', 'checkout', 'api', 'Add refunds', 0)")
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    with fleet.start_bridge() as bridge:
+        assert find_ship(bridge.read_fleet(), "checkout")["orders"] == "Add refunds"
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the refund emails"))
+        assert find_ship(bridge.read_fleet(), "checkout")["orders"] == "Now the refund emails"
+
+
+def find_mission_briefing(bridge, mission):
+    return next((briefing for briefing in bridge.read_fleet()["briefings"] if briefing["mission"] == mission["id"]), None)
+
+
+def start_mission_reports(fleet):
+    start_mission_ships(fleet)
+    fleet.end_turn("The old account page is gone.", session="s2")
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    fleet.end_turn("The account page plan is ready.")
+    fleet.end_turn("The accounts endpoint is in.", session="s2")
+
+
+def test_a_missions_ships_share_one_briefing_of_their_reports_since_each_joined(fleet):
+    start_mission_reports(fleet)
+    fleet.end_turn("The infra secret is set.", session="s3")
+    fleet.end_turn("The secret works on staging.", session="s3")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge() as bridge:
+        [mission] = bridge.read_fleet()["missions"]
+        calls = wait_for_model_calls(fleet, 2)
+        bridge.wait_for_briefing(BRIEFING, session="s3")
+        briefing = bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        assert [report["text"] for report in briefing["reports"]] == ["The accounts endpoint is in.", "The account page plan is ready."]
+        assert {(briefing["session_id"], briefing["mission"]) for briefing in bridge.read_fleet()["briefings"]} == {(None, mission["id"]), ("s3", None)}
+        fleet.end_turn("The accounts endpoint has tests.", session="s2")
+        assert bridge.update_mission_briefing(mission) == 202
+        update = wait_for_model_calls(fleet, 3)[2]
+    [first] = [call for call in calls if "Account pages" in call["prompt"]]
+    assert 'ship="lead"' in first["prompt"] and "The account page plan is ready." in first["prompt"]
+    assert 'ship="accounts-api"' in first["prompt"] and "The accounts endpoint is in." in first["prompt"]
+    assert "The old account page is gone." not in first["prompt"] and "The infra secret is set." not in first["prompt"]
+    assert find_flag(update, "--resume") == find_flag(first, "--session-id")
+    assert "The accounts endpoint has tests." in update["prompt"] and "The account page plan is ready." not in update["prompt"]
+
+
+def test_today_takes_a_missions_briefing_once_and_each_ships_reports_from_before_it_joined(fleet):
+    start_mission_reports(fleet)
+    fleet.end_turn("The infra secret is set.", session="s3")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge() as bridge:
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        fleet.end_turn("The accounts endpoint has tests.", session="s2")
+        fleet.answer_model("The account pages are close.")
+        assert bridge.read_day()["text"] == "The account pages are close."
+    prompt = fleet.read_model_calls()[-1]["prompt"]
+    assert prompt.count(BRIEFING) == 1 and prompt.count("The accounts endpoint has tests.") == 1
+    assert "The accounts endpoint is in." not in prompt and "The account page plan is ready." not in prompt
+    assert prompt.count("The old account page is gone.") == 1 and prompt.count("The infra secret is set.") == 1
+
+
+def start_mission_pull_requests(fleet, lead_status="idle"):
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/web", lead_status), ("s2", "accounts-api", "/work/projects/api", "idle"))
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    open_pull_request(fleet, 42, session="s2", cwd="/work/projects/api")
+    open_pull_request(fleet, 7, session="s1", cwd="/work/projects/web")
+
+
+def test_the_lead_hears_when_a_missions_pull_request_merges_and_cleans_up_nothing(fleet):
+    start_mission_pull_requests(fleet)
+    lead, member = start_orders_hook_before_bridge(fleet, "s1"), start_orders_hook_before_bridge(fleet, "s2")
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge():
+        member_notice, lead_notice = fleet.read_order(member), fleet.read_order(lead)
+    assert "Merged. Do your steps for a merge" in member_notice and "https://github.com/acme/api/pull/42" in member_notice
+    assert "accounts-api's pull request merged: https://github.com/acme/api/pull/42" in lead_notice
+    assert "Do your steps" not in lead_notice and "pull/7" not in lead_notice and transcript.NOTICE_INTRODUCTION in lead_notice
+    assert "run `agentfleet mission end`" in lead_notice and "mission end" not in member_notice
+
+
+def test_the_lead_hears_to_end_its_mission_when_its_own_pull_request_merges(fleet):
+    start_mission_pull_requests(fleet)
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 7)
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "Merged. Do your steps for a merge" in notice and "https://github.com/acme/web/pull/7" in notice
+    assert "You lead the mission Account pages: once its work is done, run `agentfleet mission end`." in notice
+
+
+def test_a_lead_that_moved_to_another_mission_still_ends_the_one_it_leads(fleet):
+    start_mission_pull_requests(fleet)
+    fleet.set_running_sessions(
+        ("s1", "lead", "/work/projects/web", "idle"), ("s2", "accounts-api", "/work/projects/api", "idle"),
+        ("s3", "billing", "/work/projects/billing", "idle"),
+    )
+    fleet.run_command("mission", "Billing", session="s3")
+    fleet.run_command("mission", "join", "Billing")
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        assert "You lead the mission Account pages: once its work is done" in fleet.read_order(lead)
+        assert fleet.run_command("mission", "end") == (0, "You ended the mission Account pages.\n")
+        assert read_missions(bridge) == [("Billing", "s3", ["s3", "s1"])]
+
+
+def test_the_lead_ends_its_mission_and_no_other_session_can(fleet):
+    start_mission_ships(fleet)
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    with fleet.start_bridge() as bridge:
+        status, printed = fleet.run_command("mission", "end", session="s2")
+        assert status == 1 and "Only the lead, lead, ends the mission Account pages." in printed
+        assert fleet.run_command("mission", "end", session="s3") == (1, "This session isn't on an open mission.\n")
+        assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2"])]
+        assert fleet.run_command("mission", "end") == (0, "You ended the mission Account pages.\n")
+        assert read_missions(bridge) == []
+        assert fleet.run_command("mission", "end") == (1, "This session isn't on an open mission.\n")
+
+
+def test_the_leads_line_waits_for_its_turn_and_you_can_take_it_back(fleet):
+    start_mission_pull_requests(fleet, lead_status="busy")
+    fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd="/work/projects/web", prompt="Lead the account pages"))
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42, state="CLOSED")
+    with fleet.start_bridge() as bridge:
+        [notice] = [order for order in list_orders(bridge.read_fleet()) if order["ship"] == "lead"]
+        assert notice["text"] == "accounts-api's pull request closed without merging: https://github.com/acme/api/pull/42"
+        assert bridge.cancel_order(notice) == 200
+        fleet.end_turn("The plan is updated.", session="s1", cwd="/work/projects/web")
+        time.sleep(1.5)
+        assert lead.poll() is None
+        assert [order for order in list_orders(bridge.read_fleet()) if order["ship"] == "lead"] == []
+
+
+def test_a_lead_that_vanished_without_ending_hears_nothing(fleet):
+    start_mission_pull_requests(fleet)
+    start_orders_hook_before_bridge(fleet, "s1").kill()
+    fleet.set_running_sessions(("s2", "accounts-api", "/work/projects/api", "idle"))
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        for _ in range(30):
+            if "https://github.com/acme/api/pull/42" not in [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())]:
+                break
+            time.sleep(0.1)
+        assert bridge.read_fleet()["orders"] == []
+
+
+def test_you_send_orders_to_a_missions_lead_from_the_missions_view(fleet, open_page):
+    start_mission_reports(fleet)
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        page.locator(".row", has_text="Briefing").get_by_role("button", name="Show only the mission Account pages").click()
+        orders = page.locator("#orders")
+        expect_text(orders, "To lead, who leads the mission.")
+        orders.get_by_role("textbox", name="Orders for lead").fill("Add the billing page to the plan")
+        orders.get_by_role("button", name="Send").click()
+        assert "Add the billing page to the plan" in fleet.read_order(lead)
+
+
+def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_end_it(fleet, open_page):
+    start_mission_reports(fleet)
+    fleet.end_turn("The infra secret is set.", session="s3")
+    fleet.file_step(session="s2")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        row = page.locator(".row", has_text="Briefing")
+        expect_text(row, "+2 earlier")
+        assert [text.split("\n")[0] for text in page.locator(".row").all_inner_texts()][1:] == ["The infra secret is set.", "Briefing Refunds are in and the emails go out."]
+        row.get_by_role("button", name="Show only accounts-api").click()
+        expect_text(page.locator("#scene"), "on the mission Account pages")
+        page.get_by_role("button", name="All planets").click()
+
+        page.locator(".row", has_text="Briefing").locator(".row-title").click()
+        page.locator(".row", has_text="Briefing").get_by_role("button", name="Show only the mission Account pages").click()
+        expect_text(page.locator("#trail"), "The mission Account pages")
+        card = page.locator("#card")
+        expect_text(card, "Refunds are in and the emails go out.")
+        assert "Led by lead, with lead and accounts-api." in card.inner_text() and "Revoke the test API key" in card.inner_text()
+        assert page.locator(".row").count() == 2
+        card.get_by_role("button", name="End mission").click()
+        page.locator("#trail").get_by_text("The mission Account pages").wait_for(state="detached")
+        buttons = page.get_by_role("button", name="Show only the mission Account pages")
+        buttons.first.wait_for(state="detached")
+        assert bridge.read_fleet()["missions"] == [] and buttons.count() == 0 and "The mission" not in page.locator("#trail").inner_text()
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The infra secret is set."]
+
+
+def test_a_ship_on_a_mission_marks_only_its_own_reports_read_and_leads_to_the_mission(fleet, open_page):
+    start_mission_reports(fleet)
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        scene = page.locator("#scene")
+        scene.get_by_role("button", name="Show only api").click()
+        scene.get_by_role("button", name="Show only accounts-api").click()
+        expect_text(page.locator("#card"), "accounts-api: The accounts endpoint is in.")
+        assert "The account page plan is ready." not in page.locator("#card").inner_text()
+        page.locator(".row", has_text="The accounts endpoint is in.").locator(".row-title").click()
+        expect_text(page.locator("#card"), "1 of 2 reports open")
+        page.locator("#card").get_by_role("button", name="Mark all 2 read").click()
+        wait_for_titles(page)
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The account page plan is ready."]
+
+        scene.get_by_role("button", name="Show only the mission Account pages").click()
+        expect_text(page.locator("#trail"), "The mission Account pages")
+        assert page.locator("#card").get_by_role("button", name="End mission").count() == 1
+
+
+def test_a_missions_row_keeps_the_reports_of_a_ship_that_exited(fleet, open_page):
+    start_mission_reports(fleet)
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        fleet.send_hook(build_event("SessionEnd", session="s2"))
+        expect_text(page.locator("body"), "2 ships at 2 planets")
+        page.locator(".row", has_text="Briefing").locator(".row-title").click()
+        expect_text(page.locator("#card"), "The account page plan is ready.")
+        assert "The accounts endpoint is in." in page.locator("#card").inner_text()
