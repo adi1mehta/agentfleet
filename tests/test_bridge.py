@@ -52,13 +52,16 @@ for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_
 [ -e "$FAKE_PR_STATE_FILE.${PWD##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${PWD##*/}"
 cat "$FAKE_PR_STATE_FILE"
 """
+FAKE_BROWSER = """#!/bin/sh
+echo "$1" >> "$FAKE_OPENED_PAGES"
+"""
 
 
 @pytest.fixture
 def fleet(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH)):
+    for name, body in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH), ("open-page", FAKE_BROWSER)):
         path = bin_dir / name
         path.write_text(body)
         path.chmod(0o755)
@@ -81,6 +84,8 @@ def fleet(tmp_path):
         "FAKE_PR_STATE_FILE": str(pr_file),
         "FAKE_MODEL_CALLS": str(tmp_path / "model-calls.jsonl"),
         "FAKE_MODEL_ANSWER": str(tmp_path / "model-answer.json"),
+        "FAKE_OPENED_PAGES": str(tmp_path / "opened-pages.txt"),
+        "BROWSER": str(bin_dir / "open-page"),
         "AGENTFLEET_BRIDGE_PORT": str(port),
         "CLAUDE_CODE_ENTRYPOINT": "cli",
     }
@@ -95,7 +100,7 @@ class Fleet:
     def __init__(self, env, agents_file, pr_file, bin_dir, tmp_path):
         self.env, self.agents_file, self.pr_file = env, agents_file, pr_file
         self.bin_dir, self.tmp_path = bin_dir, tmp_path
-        self.waiting_hooks = []
+        self.waiting_hooks, self.browser_key = [], None
 
     def set_running_sessions(self, *sessions):
         self.agents_file.write_text(json.dumps([
@@ -186,6 +191,10 @@ class Fleet:
         assert output == "" and process.returncode in (0, 2), errors
         return errors if process.returncode == 2 else None
 
+    def read_opened_pages(self):
+        path = Path(self.env["FAKE_OPENED_PAGES"])
+        return path.read_text().split() if path.exists() else []
+
     def read_decision(self, process):
         process.wait(timeout=10)
         output, errors = process.stdout.read(), process.stderr.read()
@@ -207,12 +216,15 @@ class Fleet:
             lines = queue.Queue()
             threading.Thread(target=lambda: [lines.put(line) for line in process.stdout], daemon=True).start()
             printed = ""
-            while "#pair=" not in printed:
+            while "Bridge on" not in printed:
                 printed += lines.get(timeout=30)
-            bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0])
+            bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0] if "#pair=" in printed else None)
             bridge.stop = lambda: (process.terminate(), process.wait(timeout=5))
-            if paired:
+            if paired and bridge.pairing_code:
                 assert bridge.pair(bridge.pairing_code) == 200
+                self.browser_key = bridge.key
+            elif paired:
+                bridge.key = self.browser_key
             yield bridge
         finally:
             process.terminate()
@@ -1148,6 +1160,27 @@ def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
         assert fleet.read_decision(again) == {"behavior": "allow"}
 
 
+def test_the_bridge_opens_its_page_until_a_browser_pairs_and_keeps_it_paired(fleet):
+    saved = Path(fleet.env["AGENTFLEET_HOME"]) / "bridge-keys"
+    with fleet.start_bridge(paired=False) as bridge:
+        assert fleet.read_opened_pages() == [f"{bridge.base}/#pair={bridge.pairing_code}"]
+    with fleet.start_bridge(paired=False) as bridge:
+        assert fleet.read_opened_pages()[1:] == [f"{bridge.base}/#pair={bridge.pairing_code}"]
+        assert bridge.pair(bridge.pairing_code) == 200
+    with fleet.start_bridge(paired=False) as restarted:
+        assert len(fleet.read_opened_pages()) == 2 and restarted.pairing_code is None
+        restarted.key = bridge.key
+        assert restarted.read_fleet()["paired"] is True
+        session = Bridge(restarted.base, None)
+        session.key = saved.read_text().strip()
+        assert session.read_fleet()["paired"] is False
+    saved.unlink()
+    with fleet.start_bridge(paired=False) as restarted:
+        assert fleet.read_opened_pages()[2:] == [f"{restarted.base}/#pair={restarted.pairing_code}"]
+        restarted.key = bridge.key
+        assert restarted.read_fleet()["paired"] is False
+
+
 def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
     request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
@@ -1176,10 +1209,6 @@ def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
         assert waiting.poll() is None
         assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
         assert fleet.read_decision(waiting) == {"behavior": "allow"}
-    with fleet.start_bridge(paired=False) as restarted:
-        restarted.key = bridge.key
-        assert restarted.read_fleet()["paired"] is False
-        assert restarted.resolve(hail) == 403
 
 
 def test_answering_in_the_terminal_stops_the_waiting_hook(fleet):
@@ -2459,9 +2488,7 @@ def test_a_notice_waits_in_the_ships_box_until_you_take_it_back(fleet, open_page
         queue, box = page.locator("#queued-orders"), page.get_by_role("textbox", name="Orders for checkout")
         queue.get_by_text("From the bridge").wait_for()
         bridge.stop()
-        with fleet.start_bridge(paired=False) as restarted:
-            page.get_by_role("heading", name="Open the link the bridge printed").wait_for()
-            page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
+        with fleet.start_bridge(paired=False):
             box.wait_for()
             page.reload()
             zoom_to_ship(page)
@@ -2497,10 +2524,7 @@ def test_queued_orders_return_to_the_box_when_the_bridge_restarts(fleet, open_pa
         page.get_by_text("Your order didn't reach the bridge.").wait_for()
         box.press_sequentially(", please")
         assert box.input_value() == "And the changelog, please"
-        with fleet.start_bridge(paired=False) as restarted:
-            for each in (page, tab):
-                each.get_by_role("heading", name="Open the link the bridge printed").wait_for()
-            page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
+        with fleet.start_bridge(paired=False):
             box.wait_for()
             page.reload()
             zoom_to_ship(page)
@@ -2589,7 +2613,7 @@ def test_a_tab_that_slept_through_a_restart_puts_its_orders_back(fleet, open_pag
         page.route("**/api/fleet", lambda route: route.abort())
         bridge.stop()
         with fleet.start_bridge(paired=False) as restarted:
-            tab = open_tab(page, f"{restarted.base}/#pair={restarted.pairing_code}")
+            tab = open_tab(page, restarted.base)
             zoom_to_ship(tab)
             tab_box = tab.get_by_role("textbox", name="Orders for checkout")
             tab_box.press_sequentially("Fix the ")
@@ -3532,7 +3556,7 @@ def test_a_check_stays_queued_and_out_of_the_order_box_when_the_bridge_restarts(
         page.locator("#rows").get_by_text("Nothing here needs you.").wait_for()
         bridge.stop()
         with fleet.start_bridge(paired=False) as restarted:
-            page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
+            page.reload()
             page.locator("#rows").get_by_text("Nothing here needs you.").wait_for()
             zoom_to_ship(page)
             expect_text(page.locator("#queued-orders"), "Revoke the test API key")

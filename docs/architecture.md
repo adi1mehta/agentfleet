@@ -20,7 +20,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Briefing | What the bridge writes of a ship's reports of the day once it has two, with a model call that has no tools; read or not, the reports stay under it |
 | Saved prune verdicts | `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`: why the last prune kept each test, so the next one can skip it |
 | Fleet log | `~/.agentfleet/fleet.db`, the SQLite file the hooks write and the bridge reads |
-| Pairing link | The one-time link `serve.py` prints when it starts; the browser that opens it can read conversations, answer, dismiss and send orders |
+| Pairing link | The one-time link `serve.py` opens and prints when it starts with no browser paired; the browser that opens it can read conversations, answer, dismiss and send orders |
 
 ## Setup links every session to the clone, so the main checkout is live
 
@@ -107,7 +107,9 @@ Done and `step close` settle the step at once with `fleet_log.settle_step`, whic
 
 `serve.py` listens on `127.0.0.1:1701`. It refuses a request whose `Host` isn't `127.0.0.1` or `localhost` on its port, and one whose `Origin` names another site, so a page on another site can't read the fleet log or clear entries, even through a DNS name rebound to 127.0.0.1. `~/.agentfleet/` is readable only by its owner.
 
-Every session runs as you and can reach 127.0.0.1, so answers need more than that. When `serve.py` starts it makes a pairing code and a separate page key, both random and kept only in memory, and prints `http://127.0.0.1:1701/#pair=<code>`. The page that opens the link trades the code for the key once (`POST /api/pair`), keeps the key in its own storage and sends it as `X-Bridge-Key`. Without it, every change and conversation is refused, and `/api/fleet` returns names, repos and states only. A restart makes a new code and key.
+Every session runs as you and can reach 127.0.0.1, so answers need more than that. Until a browser has paired, `serve.py` makes a random pairing code, kept only in memory, opens `http://127.0.0.1:1701/#pair=<code>` in the default browser and prints it. The page that opens the link trades the code once for a random key of its own (`POST /api/pair`), keeps the key in its own storage and sends it as `X-Bridge-Key`. Without one, every change and conversation is refused, and `/api/fleet` returns names, repos and states only.
+
+The bridge appends only the key's SHA-256 hash to `~/.agentfleet/bridge-keys`, so the browser stays paired across restarts and a session that reads the file holds nothing it can send. Once the file holds a hash, a start makes no code, since a code nobody opens would sit in the bridge's output for any session to read. Deleting the file unpairs every browser, and the next start makes a code again.
 
 A reply can quote text from anywhere, and the page that shows it can allow commands. So `page.js` formats replies, pull request descriptions and other ships' words with `marked`, shows any HTML in them as text, and passes the result through `DOMPurify`, which keeps text tags and `http(s)` links and drops images. The content policy `serve.py` sends with the page is the second line: no inline scripts or styles, and no requests except to the bridge, which is why the fonts and pictures are served from `bridge/vendor/fonts/` (with their licenses) and `bridge/art/`. Both libraries are copies in `bridge/vendor/`, with their version and license in the first lines; to update one, replace the file with the release's `lib/marked.umd.js` or `dist/purify.min.js`, without its source map line.
 

@@ -1,10 +1,12 @@
 # The bridge
 
-The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701), open the link it prints, and keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
+The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701); the first time, it opens its page in your browser. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
 
-## Pair your browser once per start
+## Pair your browser once
 
-`serve.py` prints `To answer from the page, open this link once: http://127.0.0.1:1701/#pair=<code>`. Opening it gives that browser the bridge's key, and the address bar drops back to `http://127.0.0.1:1701/`. Until then the page shows the map and a list of ships with their repos and states, and asks you to open the link: no messages, conversations or answers. The link works once; a restart prints a new one, and the page asks again.
+Until a browser has paired, `serve.py` opens `http://127.0.0.1:1701/#pair=<code>` in your default browser and prints `To pair a browser, open this link in it: …`. Opening it gives that browser a key of its own, and the address bar drops back to `http://127.0.0.1:1701/`. Until then the page shows the map and a list of ships with their repos and states, and asks you to open the link: no messages, conversations or answers.
+
+The link works once. A paired browser stays paired when the bridge restarts, and once one has paired a restart makes no new link. To pair another browser, or this one again after clearing its storage, delete `bridge-keys` in the fleet home (`~/.agentfleet/`) and restart the bridge: that unpairs every browser, and the bridge opens the link again.
 
 ## One ship can have several messages open at once
 

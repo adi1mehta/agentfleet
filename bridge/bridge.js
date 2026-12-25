@@ -350,7 +350,7 @@ function drawReaderHeading(heading) {
 function describeEmptyReader() {
   const ship = findShip(view.session), reports = fleet.messages.filter(message => message.kind === "report" && matchZoom(message)).length;
   const orders = ship?.orders ? `Your last orders: ${ship.orders}` : "", mission = findMission(view.mission);
-  if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge prints it when you start it, and each link works once."];
+  if (!fleet.paired) return ["Open the link the bridge printed", "It shows what each ship needs and lets you answer here. The bridge opens it for you while no browser is paired. To pair this browser too, delete bridge-keys in ~/.agentfleet and restart the bridge."];
   if (!fleet.ships.length) return ["No ships yet", "Start a Claude Code session and it shows here."];
   if (mission) {
     const ships = listNames(mission.ships.map(session => findShip(session)?.name).filter(Boolean));

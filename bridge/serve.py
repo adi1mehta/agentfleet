@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import traceback
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import briefings
@@ -215,23 +216,43 @@ def read_messages(session_id, **cursor):
         return transcript.build_page([], 0)
 
 
-class AnswerDesk:
-    """The requests hooks wait on and your answers to them, kept in memory: any session can write the fleet log."""
+def hash_key(key):
+    return hashlib.sha256(key.encode()).hexdigest()
 
-    def __init__(self):
+
+def read_key_hashes(path):
+    try:
+        with open(path) as saved:
+            return set(saved.read().split())
+    except FileNotFoundError:
+        return set()
+
+
+class AnswerDesk:
+    """The requests hooks wait on and your answers to them, kept in memory: any session can write the fleet log.
+
+    Only hashes of paired browsers' keys are saved, so a restart keeps them paired and a session reading the file
+    can't answer; once one has paired no code is made, as an unopened code waits in the output for any session.
+    """
+
+    def __init__(self, hashes_path):
         self.lock = threading.Lock()
         self.waits, self.answers = {}, {}
-        self.page_key, self.pairing_code = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
+        self.hashes_path, self.key_hashes = hashes_path, read_key_hashes(hashes_path)
+        self.pairing_code = None if self.key_hashes else secrets.token_urlsafe(16)
 
     def pair_browser(self, code):
         with self.lock:
             if not (isinstance(code, str) and self.pairing_code and hmac.compare_digest(code.encode(), self.pairing_code.encode())):
                 return None
-            self.pairing_code = None
-            return self.page_key
+            self.pairing_code, key = None, secrets.token_urlsafe(32)
+            with os.fdopen(os.open(self.hashes_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as saved:
+                saved.write(hash_key(key) + "\n")
+            self.key_hashes.add(hash_key(key))
+            return key
 
     def check_key(self, key):
-        return bool(key) and hmac.compare_digest(key.encode(), self.page_key.encode())
+        return isinstance(key, str) and bool(key) and hash_key(key) in self.key_hashes
 
     def take_answer(self, request, entry_id, nonce):
         request_key = fleet_log.make_request_key(request["session_id"], request["tool_name"], request["tool_input"])
@@ -630,11 +651,15 @@ def main():
     orders = OrderDesk()
     refresh_fleet(orders, new_pull_requests_only=False)
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
-    server.desk, server.orders, server.briefings, server.start_id = AnswerDesk(), orders, BriefingDesk(), secrets.token_hex(8)
+    desk = AnswerDesk(os.path.join(fleet_log.find_fleet_home(), "bridge-keys"))
+    server.desk, server.orders, server.briefings, server.start_id = desk, orders, BriefingDesk(), secrets.token_hex(8)
     threading.Thread(target=poll_forever, args=(orders,), daemon=True).start()
     threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
+    if desk.pairing_code:
+        link = f"http://127.0.0.1:{port}/#pair={desk.pairing_code}"
+        webbrowser.open(link)
+        print(f"To pair a browser, open this link in it: {link}", flush=True)
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
-    print(f"To answer from the page, open this link once: http://127.0.0.1:{port}/#pair={server.desk.pairing_code}", flush=True)
     server.serve_forever()
 
 
