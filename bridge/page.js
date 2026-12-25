@@ -123,9 +123,13 @@ const REFUSED_PICTURE = "The bridge didn't save a screenshot: it takes PNG, JPEG
 async function savePictures(files) {
   const saved = [];
   for (const file of files) {
-    const url = await readPicture(file);
-    const response = await callBridge("/api/attachments", { type: file.type, data: url.split(",")[1] }).catch(() => null);
-    if (response?.ok) saved.push({ path: (await response.json()).path, url, name: file.name || "screenshot" });
+    try {
+      const url = await readPicture(file);
+      const response = await callBridge("/api/attachments", { type: file.type, data: url.split(",")[1] });
+      if (response.ok) saved.push({ path: (await response.json()).path, url, name: file.name || "screenshot" });
+    } catch {
+      // An unreadable file or no answer from the bridge counts as refused.
+    }
   }
   return { saved, refused: files.length - saved.length };
 }

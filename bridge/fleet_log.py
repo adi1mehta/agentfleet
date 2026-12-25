@@ -539,14 +539,14 @@ def describe_ship(ship, messages, pages, mission_id):
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
     messages = list_messages(db, rows)
-    missions = list_shown_missions(db)
+    missions = list_shown_missions(db) + list_starting_missions(db)
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
     ships = [
         describe_ship(row, [message for message in messages if message["session_id"] == session_id], list_pages(db, session_id), mission_ids.get(session_id))
         for session_id, row in rows.items()
     ]
     return {
-        "ships": ships, "messages": messages, "missions": missions + list_starting_missions(db),
+        "ships": ships, "messages": messages, "missions": missions,
         "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }
 
@@ -724,7 +724,8 @@ def list_notice_sessions(db):
 # Missions
 
 
-MISSION_QUERY = "SELECT missions.*, COALESCE(ships.name, substr(lead, 1, 8)) AS lead_name FROM missions LEFT JOIN ships ON ships.session_id = lead"
+STARTING_LEAD = "a lead the bridge is starting"
+MISSION_QUERY = f"SELECT missions.*, COALESCE(ships.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name FROM missions LEFT JOIN ships ON ships.session_id = lead"
 
 
 def find_open_mission(db, name):
@@ -795,7 +796,7 @@ def list_missions(db):
     """Every open mission with its sessions, the first to join first."""
     missions = {}
     for row in db.execute(
-        "SELECT missions.id, missions.name, lead, COALESCE(leads.name, substr(lead, 1, 8)) AS lead_name, members.session_id,"
+        f"SELECT missions.id, missions.name, lead, COALESCE(leads.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name, members.session_id,"
         " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running"
         " FROM missions JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
         " LEFT JOIN ships AS leads ON leads.session_id = lead WHERE ended_at IS NULL ORDER BY missions.id, joined_at"

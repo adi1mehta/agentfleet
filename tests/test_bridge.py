@@ -4293,6 +4293,8 @@ def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(
         assert fleet.run_command("mission", "join", "Account pages", session="s2") == (0, "You joined the mission Account pages, led by a lead the bridge is starting.\n")
         [mission] = bridge.read_fleet()["missions"]
         assert (mission["name"], mission["starting"], mission["ships"]) == ("Account pages", True, ["s2"])
+        assert find_ship(bridge.read_fleet(), "search")["mission"] == mission["id"]
+        assert fleet.run_command("missions")[1] == "Account pages, led by a lead the bridge is starting: search\n"
         fleet.run_command("mission", "Account pages", session="s1")
         assert read_missions(bridge) == [("Account pages", "s1", ["s2", "s1"])]
 

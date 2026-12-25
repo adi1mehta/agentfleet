@@ -136,7 +136,7 @@ def start_mission(db, session_id, name, leading=True):
         print(f"You lead the mission {mission['name']}. Tell each session you hand work to that it's on this mission, and to run:\n"
               f"agentfleet mission join {shlex.quote(mission['name'])}")
     else:
-        print(f"You joined the mission {mission['name']}, led by {mission['lead_name'] or 'a lead the bridge is starting'}.")
+        print(f"You joined the mission {mission['name']}, led by {mission['lead_name']}.")
     return 0
 
 
