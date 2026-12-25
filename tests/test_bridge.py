@@ -1,3 +1,4 @@
+import base64
 import http.client
 import json
 import os
@@ -31,13 +32,26 @@ SERVER = REPO / "bridge" / "serve.py"
 COMMAND = REPO / "bin" / "agentfleet"
 
 FAKE_CLAUDE = f"""#!{sys.executable}
-import json, os, sys, time
+import json, os, subprocess, sys, time, uuid
 if sys.argv[1:2] == ["agents"]:
     sys.stdout.write(open(os.environ["FAKE_AGENTS_FILE"]).read())
     sys.stdout.flush()
     time.sleep(float(os.environ["FAKE_CLAUDE_SECONDS"]))
     sys.exit()
 args = sys.argv[1:]
+if "--bg" in args:
+    with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
+        calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION")}}) + "\\n")
+    if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"]):
+        sys.exit(open(os.environ["FAKE_BACKGROUND_ERROR"]).read())
+    session = "bg" + uuid.uuid4().hex[:6]
+    agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
+    agents.append({{"sessionId": session, "name": args[args.index("--name") + 1], "cwd": os.getcwd(), "status": "idle", "kind": "bg", "pid": 1, "startedAt": 0}})
+    open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps(agents))
+    event = {{"hook_event_name": "SessionStart", "session_id": session, "cwd": os.getcwd(), "transcript_path": "/dev/null", "source": "startup"}}
+    subprocess.run([sys.executable, {str(HOOK)!r}], input=json.dumps(event), text=True, check=True)
+    print(session)
+    sys.exit()
 with open(os.environ["FAKE_MODEL_CALLS"], "a") as calls:
     calls.write(json.dumps({{"args": args, "prompt": sys.stdin.read(), "cwd": os.getcwd()}}) + "\\n")
 answer = json.load(open(os.environ["FAKE_MODEL_ANSWER"]))
@@ -85,6 +99,8 @@ def fleet(tmp_path):
         "FAKE_MODEL_CALLS": str(tmp_path / "model-calls.jsonl"),
         "FAKE_MODEL_ANSWER": str(tmp_path / "model-answer.json"),
         "FAKE_OPENED_PAGES": str(tmp_path / "opened-pages.txt"),
+        "FAKE_BACKGROUND_CALLS": str(tmp_path / "background-calls.jsonl"),
+        "FAKE_BACKGROUND_ERROR": str(tmp_path / "background-error.txt"),
         "BROWSER": str(bin_dir / "open-page"),
         "AGENTFLEET_BRIDGE_PORT": str(port),
         "CLAUDE_CODE_ENTRYPOINT": "cli",
@@ -126,6 +142,23 @@ class Fleet:
 
     def answer_model(self, result=None, error=None, seconds=0, is_error=False):
         Path(self.env["FAKE_MODEL_ANSWER"]).write_text(json.dumps({"result": result, "error": error, "seconds": seconds, "is_error": is_error}))
+
+    def open_repo(self, name, session):
+        """A repo a session once ran in, which has since exited."""
+        folder = self.tmp_path / "projects" / name
+        (folder / ".git").mkdir(parents=True)
+        self.send_hook(build_event("SessionStart", session=session, cwd=str(folder)))
+        self.send_hook(build_event("SessionEnd", session=session, cwd=str(folder)))
+        return folder
+
+    def refuse_background_sessions(self, error):
+        Path(self.env["FAKE_BACKGROUND_ERROR"]).write_text(error)
+
+    def read_background_calls(self, count=1):
+        path, deadline = Path(self.env["FAKE_BACKGROUND_CALLS"]), time.time() + 5
+        while time.time() < deadline and len(path.read_text().splitlines() if path.exists() else []) < count:
+            time.sleep(0.05)
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def read_model_calls(self):
         calls = Path(self.env["FAKE_MODEL_CALLS"])
@@ -326,6 +359,20 @@ class Bridge:
     def read_day(self):
         assert self.send_request("/api/today", "POST", body={}) == 200
         return json.loads(self.last_body)
+
+    def start_mission(self, name, what, repos, attachments=()):
+        return self.send_request("/api/missions", "POST", body={"name": name, "what": what, "repos": repos, "attachments": list(attachments)})
+
+    def attach(self, content_type, data):
+        return self.send_request("/api/attachments", "POST", body={"type": content_type, "data": data})
+
+    def wait_for_mission(self, name):
+        for _ in range(80):
+            mission = next((mission for mission in self.read_fleet()["missions"] if mission["name"] == name and (mission["lead"] or mission["error"])), None)
+            if mission:
+                return mission
+            time.sleep(0.1)
+        raise AssertionError(f"the mission {name} never got a lead or an error")
 
 
 def find_ship(fleet_state, name):
@@ -4166,6 +4213,79 @@ def test_a_log_from_before_missions_keeps_each_ships_last_orders(fleet):
 
 def find_mission_briefing(bridge, mission):
     return next((briefing for briefing in bridge.read_fleet()["briefings"] if briefing["mission"] == mission["id"]), None)
+
+
+def read_first_prompt(call):
+    return call["args"][call["args"].index("--") + 1]
+
+
+def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
+    web, api = fleet.open_repo("web", "old1"), fleet.open_repo("api", "old2")
+    fleet.set_running_sessions(("s1", "removed", "/work/projects/removed", "idle"))
+    with fleet.start_bridge() as bridge:
+        assert [(repo["name"], repo["folder"]) for repo in bridge.read_fleet()["repos"]] == [("api", str(api)), ("web", str(web))]
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", ["web", "api"]) == 200
+        mission = bridge.wait_for_mission("Account pages")
+        [call] = fleet.read_background_calls()
+        assert call["cwd"] == str(web) and call["mission"] == str(mission["id"])
+        assert call["args"][:4] == ["--bg", "--name", "Account pages lead", "--add-dir"]
+        prompt = read_first_prompt(call)
+        assert prompt.startswith("Move the account pages to the new API.\n\nYou lead the mission \"Account pages\"") and f"api ({api})" in prompt
+        bridge.wait_for_ship("Account pages lead")
+        lead = next(ship for ship in bridge.read_fleet()["ships"] if ship["name"] == "Account pages lead")
+        assert read_missions(bridge) == [("Account pages", lead["session_id"], [lead["session_id"]])] and lead["mission"] == mission["id"]
+
+
+def test_a_folder_never_opened_in_claude_code_shows_how_to_open_it_once(fleet):
+    web = fleet.open_repo("web", "old1")
+    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    with fleet.start_bridge() as bridge:
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", ["web"]) == 200
+        mission = bridge.wait_for_mission("Account pages")
+        assert mission["starting"] and f"cd {web} && claude ." in mission["error"]
+        assert bridge.end_mission(mission) == 200 and bridge.read_fleet()["missions"] == []
+
+
+def test_a_mission_needs_a_free_name_and_a_repo_claude_code_has_opened(fleet):
+    fleet.open_repo("web", "old1")
+    with fleet.start_bridge(paired=False) as bridge:
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["web"]) == 403
+        bridge.pair(bridge.pairing_code)
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["billing"]) == 400
+        assert bridge.start_mission("Account pages", "Move the account pages.", []) == 400
+        assert bridge.start_mission(" ", "Move the account pages.", ["web"]) == 400
+        assert bridge.start_mission("Account pages", "", ["web"]) == 400
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["web"]) == 200
+        assert bridge.start_mission("account pages", "Move them again.", ["web"]) == 409
+        assert len(fleet.read_background_calls()) == 1
+
+
+def test_a_lead_started_from_the_bridge_can_move_to_another_mission(fleet):
+    fleet.open_repo("web", "old1")
+    fleet.set_running_sessions(("s2", "billing", "/work/projects/api", "idle"))
+    with fleet.start_bridge() as bridge:
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["web"]) == 200
+        lead = bridge.wait_for_mission("Account pages")["lead"]
+        fleet.run_command("mission", "Billing", session="s2")
+        assert fleet.run_command("mission", "join", "Billing", session=lead)[0] == 0
+        fleet.env["AGENTFLEET_MISSION"] = fleet.read_background_calls()[0]["mission"]
+        fleet.send_hook(build_event("SessionStart", session=lead, cwd=str(fleet.tmp_path / "projects" / "web"), source="resume"))
+        assert read_missions(bridge) == [("Billing", "s2", ["s2", lead])]
+
+
+def test_a_screenshot_is_saved_for_you_alone_and_named_in_the_leads_first_prompt(fleet):
+    fleet.open_repo("web", "old1")
+    picture = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+    with fleet.start_bridge() as bridge:
+        assert bridge.attach("image/png", base64.b64encode(picture).decode()) == 200
+        path = Path(json.loads(bridge.last_body)["path"])
+        assert path.read_bytes() == picture and path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
+        assert bridge.attach("text/html", base64.b64encode(b"<script>").decode()) == 400
+        assert bridge.attach("image/png", "not base64!") == 400
+        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["web"], [str(fleet.tmp_path / "pr.json")]) == 400
+        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["web"], [str(path)]) == 200
+        [call] = fleet.read_background_calls()
+        assert call["args"][3:5] == ["--add-dir", str(path.parent)] and f"Screenshots: {path}" in read_first_prompt(call)
 
 
 def start_mission_reports(fleet):

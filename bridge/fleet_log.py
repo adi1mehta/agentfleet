@@ -18,7 +18,7 @@ ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
-    ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"),
+    ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -147,15 +147,29 @@ def make_request_key(session_id, tool_name, tool_input):
     return hashlib.sha256(request.encode()).hexdigest()[:32]
 
 
-def name_repo(cwd):
+def find_repo_folder(cwd):
     path = folder = cwd.split("/.claude/worktrees/")[0].rstrip("/")
     while folder:
         if os.path.exists(os.path.join(folder, ".git")):
-            path = folder
-            break
+            return folder
         folder = folder.rpartition("/")[0]
+    return path
+
+
+def name_repo(cwd):
+    path = find_repo_folder(cwd)
     name = os.path.basename(path)
     return os.path.basename(os.path.dirname(path)) if name == "main" else name
+
+
+def list_repo_folders(db):
+    """Each repo a session ever ran in, with the folder a new session starts in, the last used first."""
+    repos = {}
+    for row in db.execute("SELECT cwd FROM ships WHERE cwd IS NOT NULL ORDER BY updated_at DESC"):
+        folder = find_repo_folder(row["cwd"])
+        if os.path.isdir(os.path.join(folder, ".git")):
+            repos.setdefault(name_repo(folder), folder)
+    return repos
 
 
 def save_ship(db, session_id, cwd=None, **fields):
@@ -543,7 +557,10 @@ def read_fleet(db):
         describe_ship(row, [message for message in messages if message["session_id"] == session_id], list_pages(db, session_id), mission_ids.get(session_id))
         for session_id, row in rows.items()
     ]
-    return {"planets": list_planets(db, ships, messages), "ships": ships, "messages": messages, "missions": missions}
+    return {
+        "planets": list_planets(db, ships, messages), "ships": ships, "messages": messages, "missions": missions + list_starting_missions(db),
+        "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
+    }
 
 
 def read_ship(db, session_id):
@@ -746,6 +763,29 @@ def start_mission(db, session_id, name):
     return mission
 
 
+def add_mission(db, name, repos):
+    """A mission the bridge starts: it has no lead until its lead's session starts and claims it."""
+    return db.execute("INSERT INTO missions (name, lead, repos, started_at) VALUES (?, '', ?, ?)", (name, json.dumps(repos), time.time())).lastrowid
+
+
+def claim_mission(db, session_id, mission_id):
+    # Only a mission still waiting for its lead, so a session that resumes or compacts stays on the mission it moved to.
+    if db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = '' AND ended_at IS NULL", (session_id, mission_id)).rowcount:
+        join_mission(db, session_id, mission_id)
+
+
+def save_mission_error(db, mission_id, error):
+    db.execute("UPDATE missions SET error = ? WHERE id = ?", (error, mission_id))
+
+
+def list_starting_missions(db):
+    return [
+        {"id": row["id"], "name": row["name"], "lead": None, "ships": [], "repos": json.loads(row["repos"] or "[]"), "starting": True,
+         "started_at": row["started_at"], "error": row["error"]}
+        for row in db.execute("SELECT * FROM missions WHERE lead = '' AND ended_at IS NULL ORDER BY id")
+    ]
+
+
 def join_mission(db, session_id, mission_id):
     """A session is on one mission at a time, and its reports count toward it from when it joined."""
     db.execute(
@@ -776,6 +816,6 @@ def list_missions(db):
 def list_shown_missions(db):
     """The open missions with a running session; one whose sessions all left shows again when one resumes."""
     return [
-        {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships}
+        {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None}
         for mission in list_missions(db) if (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]
