@@ -100,7 +100,7 @@ class Fleet:
     def __init__(self, env, agents_file, pr_file, bin_dir, tmp_path):
         self.env, self.agents_file, self.pr_file = env, agents_file, pr_file
         self.bin_dir, self.tmp_path = bin_dir, tmp_path
-        self.waiting_hooks, self.browser_key = [], None
+        self.waiting_hooks = []
 
     def set_running_sessions(self, *sessions):
         self.agents_file.write_text(json.dumps([
@@ -191,8 +191,10 @@ class Fleet:
         assert output == "" and process.returncode in (0, 2), errors
         return errors if process.returncode == 2 else None
 
-    def read_opened_pages(self):
-        path = Path(self.env["FAKE_OPENED_PAGES"])
+    def wait_for_opened_pages(self, count):
+        path, deadline = Path(self.env["FAKE_OPENED_PAGES"]), time.time() + 5
+        while time.time() < deadline and len(path.read_text().split() if path.exists() else []) < count:
+            time.sleep(0.05)
         return path.read_text().split() if path.exists() else []
 
     def read_decision(self, process):
@@ -216,15 +218,12 @@ class Fleet:
             lines = queue.Queue()
             threading.Thread(target=lambda: [lines.put(line) for line in process.stdout], daemon=True).start()
             printed = ""
-            while "Bridge on" not in printed:
+            while "#pair=" not in printed:
                 printed += lines.get(timeout=30)
-            bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0] if "#pair=" in printed else None)
+            bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0])
             bridge.stop = lambda: (process.terminate(), process.wait(timeout=5))
-            if paired and bridge.pairing_code:
+            if paired:
                 assert bridge.pair(bridge.pairing_code) == 200
-                self.browser_key = bridge.key
-            elif paired:
-                bridge.key = self.browser_key
             yield bridge
         finally:
             process.terminate()
@@ -1160,25 +1159,12 @@ def test_you_allow_or_deny_a_command_from_the_bridge(fleet):
         assert fleet.read_decision(again) == {"behavior": "allow"}
 
 
-def test_the_bridge_opens_its_page_until_a_browser_pairs_and_keeps_it_paired(fleet):
-    saved = Path(fleet.env["AGENTFLEET_HOME"]) / "bridge-keys"
+def test_each_start_opens_its_own_pairing_link(fleet):
     with fleet.start_bridge(paired=False) as bridge:
-        assert fleet.read_opened_pages() == [f"{bridge.base}/#pair={bridge.pairing_code}"]
+        assert fleet.wait_for_opened_pages(1) == [f"{bridge.base}/#pair={bridge.pairing_code}"]
     with fleet.start_bridge(paired=False) as bridge:
-        assert fleet.read_opened_pages()[1:] == [f"{bridge.base}/#pair={bridge.pairing_code}"]
+        assert fleet.wait_for_opened_pages(2)[1:] == [f"{bridge.base}/#pair={bridge.pairing_code}"]
         assert bridge.pair(bridge.pairing_code) == 200
-    with fleet.start_bridge(paired=False) as restarted:
-        assert len(fleet.read_opened_pages()) == 2 and restarted.pairing_code is None
-        restarted.key = bridge.key
-        assert restarted.read_fleet()["paired"] is True
-        session = Bridge(restarted.base, None)
-        session.key = saved.read_text().strip()
-        assert session.read_fleet()["paired"] is False
-    saved.unlink()
-    with fleet.start_bridge(paired=False) as restarted:
-        assert fleet.read_opened_pages()[2:] == [f"{restarted.base}/#pair={restarted.pairing_code}"]
-        restarted.key = bridge.key
-        assert restarted.read_fleet()["paired"] is False
 
 
 def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
@@ -1209,6 +1195,10 @@ def test_only_the_browser_you_paired_can_answer_or_dismiss(fleet):
         assert waiting.poll() is None
         assert bridge.answer(hail["request"]["key"], {"behavior": "allow"}) == 200
         assert fleet.read_decision(waiting) == {"behavior": "allow"}
+    with fleet.start_bridge(paired=False) as restarted:
+        restarted.key = bridge.key
+        assert restarted.read_fleet()["paired"] is False
+        assert restarted.resolve(hail) == 403
 
 
 def test_answering_in_the_terminal_stops_the_waiting_hook(fleet):
@@ -2408,7 +2398,7 @@ def test_an_unpaired_page_lists_ships_without_their_messages(fleet, open_page):
     fleet.send_hook(build_event("Stop", last_assistant_message="The token is set."))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge, paired=False) as page:
         assert page.locator("#rows").inner_text().startswith("checkout at api. Report in")
-        assert page.get_by_role("heading", name="Open the link the bridge printed").is_visible()
+        assert page.get_by_role("heading", name="This browser isn't paired").is_visible()
         assert "token" not in page.locator("body").inner_text()
         assert page.get_by_role("searchbox").count() == 0
 
@@ -2488,7 +2478,9 @@ def test_a_notice_waits_in_the_ships_box_until_you_take_it_back(fleet, open_page
         queue, box = page.locator("#queued-orders"), page.get_by_role("textbox", name="Orders for checkout")
         queue.get_by_text("From the bridge").wait_for()
         bridge.stop()
-        with fleet.start_bridge(paired=False):
+        with fleet.start_bridge(paired=False) as restarted:
+            page.get_by_role("heading", name="This browser isn't paired").wait_for()
+            page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
             box.wait_for()
             page.reload()
             zoom_to_ship(page)
@@ -2524,7 +2516,10 @@ def test_queued_orders_return_to_the_box_when_the_bridge_restarts(fleet, open_pa
         page.get_by_text("Your order didn't reach the bridge.").wait_for()
         box.press_sequentially(", please")
         assert box.input_value() == "And the changelog, please"
-        with fleet.start_bridge(paired=False):
+        with fleet.start_bridge(paired=False) as restarted:
+            for each in (page, tab):
+                each.get_by_role("heading", name="This browser isn't paired").wait_for()
+            page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
             box.wait_for()
             page.reload()
             zoom_to_ship(page)
@@ -2572,6 +2567,22 @@ def open_tab(page, address):
     return tab
 
 
+def test_a_restart_pairs_your_open_tab_through_the_tab_it_opens(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.locator("#controls").wait_for()
+        bridge.stop()
+        with fleet.start_bridge(paired=False) as restarted:
+            page.get_by_role("heading", name="This browser isn't paired").wait_for()
+            link = fleet.wait_for_opened_pages(2)[-1]
+            with page.context.expect_page() as opened:
+                page.evaluate("link => window.open(link)", link)
+            opened.value.wait_for_event("close")
+            page.locator("#controls").wait_for()
+            pair_api(restarted, page)
+            assert restarted.read_fleet()["paired"] is True
+
+
 def test_two_tabs_share_what_you_typed(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
@@ -2613,7 +2624,7 @@ def test_a_tab_that_slept_through_a_restart_puts_its_orders_back(fleet, open_pag
         page.route("**/api/fleet", lambda route: route.abort())
         bridge.stop()
         with fleet.start_bridge(paired=False) as restarted:
-            tab = open_tab(page, restarted.base)
+            tab = open_tab(page, f"{restarted.base}/#pair={restarted.pairing_code}")
             zoom_to_ship(tab)
             tab_box = tab.get_by_role("textbox", name="Orders for checkout")
             tab_box.press_sequentially("Fix the ")
@@ -3556,7 +3567,7 @@ def test_a_check_stays_queued_and_out_of_the_order_box_when_the_bridge_restarts(
         page.locator("#rows").get_by_text("Nothing here needs you.").wait_for()
         bridge.stop()
         with fleet.start_bridge(paired=False) as restarted:
-            page.reload()
+            page.goto(f"{restarted.base}/#pair={restarted.pairing_code}")
             page.locator("#rows").get_by_text("Nothing here needs you.").wait_for()
             zoom_to_ship(page)
             expect_text(page.locator("#queued-orders"), "Revoke the test API key")

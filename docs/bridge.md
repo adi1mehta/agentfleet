@@ -1,12 +1,12 @@
 # The bridge
 
-The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701); the first time, it opens its page in your browser. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
+The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701); it opens its page in your default browser. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
 
-## Pair your browser once
+## The bridge pairs your default browser each time it starts
 
-Until a browser has paired, `serve.py` opens `http://127.0.0.1:1701/#pair=<code>` in your default browser and prints `To pair a browser, open this link in it: …`. Opening it gives that browser a key of its own, and the address bar drops back to `http://127.0.0.1:1701/`. Until then the page shows the map and a list of ships with their repos and states, and asks you to open the link: no messages, conversations or answers.
+Each start makes a one-time link, `http://127.0.0.1:1701/#pair=<code>`, opens it in your default browser (in the background on macOS) and prints it. The page that opens it trades the code for the bridge's key, and the address bar drops back to `http://127.0.0.1:1701/`. A bridge tab already open in that browser reads the key from the browser's storage, so it is paired again too, and the new tab then closes itself if the browser lets it. An unpaired page shows the map and a list of ships with their repos and states under "This browser isn't paired": no messages, conversations or answers.
 
-The link works once. A paired browser stays paired when the bridge restarts, and once one has paired a restart makes no new link. To pair another browser, or this one again after clearing its storage, delete `bridge-keys` in the fleet home (`~/.agentfleet/`) and restart the bridge: that unpairs every browser, and the bridge opens the link again.
+The link works once, so a browser other than your default pairs only by opening the printed link before the default browser does; when no page opens, as over SSH, open it yourself.
 
 ## One ship can have several messages open at once
 
@@ -192,7 +192,7 @@ The box at the bottom of the reader sends orders to the ship you are looking at:
 
 ## Restarting the bridge keeps ships in reach
 
-The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once you open its new pairing link. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone. Notices are kept in the fleet log, so they wait for their ships; a pull request that merged while the bridge was off is noticed at the next start.
+The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once the tab it opens has paired your browser. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone. Notices are kept in the fleet log, so they wait for their ships; a pull request that merged while the bridge was off is noticed at the next start.
 
 ## Known limits
 
