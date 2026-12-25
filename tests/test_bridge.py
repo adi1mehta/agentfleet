@@ -4430,7 +4430,7 @@ def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, 
         form.get_by_role("button", name="web").click()
         page.route("**/api/attachments", lambda route: (page.wait_for_timeout(1500), route.continue_()))
         give_picture(form, "paste", "logo.png")
-        expect_text(form.get_by_role("button", name="Saving screenshots…"), "Saving")
+        assert form.get_by_role("button", name="Saving screenshots…").is_disabled()
         form.get_by_role("button", name="Start mission").click()
         assert "Screenshots: " in read_first_prompt(fleet.read_background_calls()[0])
 
