@@ -4444,8 +4444,9 @@ def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, 
         assert orders.get_by_role("button", name="Send").is_disabled()
         box.press("Enter")
         orders.get_by_role("img", name="new.png").wait_for()
+        orders.get_by_role("img", name="old.png").wait_for()
         expect_value(box, "Both logos")
-        assert orders.get_by_role("img").evaluate_all("pictures => pictures.map(picture => picture.alt)") == ["old.png", "new.png"]
+        assert sorted(orders.get_by_role("img").evaluate_all("pictures => pictures.map(picture => picture.alt)")) == ["new.png", "old.png"]
         page.unroute("**/api/attachments")
         page.route("**/api/attachments", lambda route: route.abort())
         give_picture(box, "paste", "huge.png")

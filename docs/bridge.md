@@ -89,8 +89,8 @@ New mission at the top opens a form: what the mission is for, its repos, its nam
 | Who acts | Where | What happens |
 |---|---|---|
 | You type what it's for | The form | The name fills in from its first sentence, until you type a name yourself |
-| You pick repos | The form | The repos list every repo a session ran in, newest first, once Claude Code was opened there. The lead starts in the first one you pick, and its first prompt names the others' folders |
-| You paste or drop screenshots | The form | Each is saved in `~/.agentfleet/attachments/`, readable only by you, and shows as a thumbnail with × to remove it |
+| You pick repos | The form | The repos list every repo a session ran in, newest first. The form shows the folder the lead starts in, the first one you pick, and its first prompt names the others' folders |
+| You paste or drop screenshots | The form | Each is saved in `~/.agentfleet/attachments/`, readable only by you, and shows as a thumbnail with × to remove it. Start mission waits while one is saving, and one the bridge refuses, such as a picture over 11 MB, is named in the form |
 | You press Start mission | The bridge | The mission shows as "Starting" in the strip and the list, and opens. The bridge runs `claude --bg` in the first repo with what you typed, the repos and the screenshots' paths as its first prompt, and the lead joins the mission as its lead within seconds |
 | A mission by that name is open, or something is missing | The form | It says so and starts nothing |
 | Claude Code was never opened in the first repo, or `claude --bg` fails | The reader | The mission says "Its lead didn't start" with why, such as `cd ~/projects/web && claude .` to open the folder once; Dismiss drops it |
