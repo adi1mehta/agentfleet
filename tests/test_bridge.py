@@ -3328,7 +3328,7 @@ def test_a_step_keeps_its_repo_when_its_ship_moves(fleet, open_page):
         pair_api(bridge, page)
         wait_for_titles(page, "Revoke the test API key")
         expect_text(page.locator("#card"), "One session at web.")
-        assert page.locator(".row-source").inner_text() == "checkout at api"
+        assert page.locator(".row-source").inner_text() == "Step 1 · checkout at api"
         page.locator(".row-title", has_text="Revoke the test API key").click()
         expect_text(page.locator("#reader-heading"), "at api")
         [step] = list_steps(bridge.read_fleet())
@@ -3544,7 +3544,7 @@ def test_a_step_card_names_its_waiting_ships_and_a_machine_step_waits_on_its_mis
         expect_text(page.locator("#card .waiters"), "Waiting: checkout (left), search")
         page.get_by_text("When you press Done, search gets an order to check it. checkout has left.").wait_for()
         back.click()
-        assert page.locator(".row", has_text="Sign in").locator(".row-source").inner_text() == "search on this machine"
+        assert page.locator(".row", has_text="Sign in").locator(".row-source").inner_text() == "Step 2 · search on this machine"
         page.locator(".row-title", has_text="Sign in to the deploy tool").click()
         expect_text(page.locator("#reader-heading"), "on this machine")
         fleet.run_command("step", "Sign in to the package registry", "--how", "Run `registry login`", "--check", "It prints your name", "--machine", session="s2")
