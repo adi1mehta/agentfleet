@@ -209,7 +209,7 @@ def poll_forever(orders):
             last_pr_check = time.time()
 
 
-def open_page(link):
+def open_pairing_link(link):
     # In the background on macOS, so a restart doesn't pull the browser to the front; never waits, as a
     # terminal browser named in BROWSER would hold up the start.
     if sys.platform == "darwin" and "BROWSER" not in os.environ:
@@ -647,7 +647,7 @@ def main():
     print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     link = f"http://127.0.0.1:{port}/#pair={server.desk.pairing_code}"
     print(f"Pairing your default browser; if no page opened, open this link: {link}", flush=True)
-    open_page(link)
+    open_pairing_link(link)
     server.serve_forever()
 
 
