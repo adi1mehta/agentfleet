@@ -210,12 +210,14 @@ def poll_forever(orders):
 
 
 def open_pairing_link(link):
-    # In the background on macOS, so a restart doesn't pull the browser to the front; never waits, as a
-    # terminal browser named in BROWSER would hold up the start.
+    # On macOS through osascript's standard input, so the code never shows in the process list for a session to
+    # take; in a thread, so a terminal browser named in BROWSER can't hold up the start.
     if sys.platform == "darwin" and "BROWSER" not in os.environ:
-        subprocess.Popen(["open", "-g", link], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        script = f'open location "{link}"'
+        target = lambda: subprocess.run(["osascript", "-"], input=script, text=True, capture_output=True)
     else:
-        threading.Thread(target=webbrowser.open, args=(link,), daemon=True).start()
+        target = lambda: webbrowser.open(link)
+    threading.Thread(target=target, daemon=True).start()
 
 
 def read_messages(session_id, **cursor):
