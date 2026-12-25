@@ -51,7 +51,7 @@ async function takeBackOrder(order, button) {
   const { session_id: session } = order;
   button.disabled = true;
   if (order.step_id && !order.notice && findShip(session)) {
-    await restoreMessages([order.step_id]);
+    await restoreMessages({ ids: [order.step_id] });
     button.disabled = false;
     return;
   }

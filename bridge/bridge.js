@@ -133,7 +133,7 @@ function openShip(key, session) {
 
 function openMessage(message) {
   lastClear = null;
-  Object.assign(view, { open: message, talking: null, day: null });
+  Object.assign(view, { mission: findShownMission()?.key || null, open: message, talking: null, day: null });
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
 }
@@ -209,7 +209,7 @@ async function restoreMessages({ ids, open, mission }) {
   forgetReports(ids);
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
-  if (view.open?.id === before && findShownMission()?.key === mission && open) view.open = open;
+  if (view.open?.id === before && [mission, null].includes(view.mission) && open) Object.assign(view, { mission, open });
   await refreshBridge();
 }
 
