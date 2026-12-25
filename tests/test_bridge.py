@@ -4269,6 +4269,22 @@ def test_a_lead_that_vanished_without_ending_hears_nothing(fleet):
         assert bridge.read_fleet()["orders"] == []
 
 
+def test_you_send_orders_to_a_missions_lead_from_the_missions_view(fleet, open_page):
+    start_mission_reports(fleet)
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        page.locator(".row", has_text="Briefing").get_by_role("button", name="Show only the mission Account pages").click()
+        orders = page.locator("#orders")
+        expect_text(orders, "To lead, who leads the mission.")
+        orders.get_by_role("textbox", name="Orders for lead").fill("Add the billing page to the plan")
+        orders.get_by_role("button", name="Send").click()
+        assert "Add the billing page to the plan" in fleet.read_order(lead)
+
+
 def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_end_it(fleet, open_page):
     start_mission_reports(fleet)
     fleet.end_turn("The infra secret is set.", session="s3")

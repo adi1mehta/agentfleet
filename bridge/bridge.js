@@ -391,7 +391,7 @@ function drawReader() {
   if (shownMessage !== open?.id) findElement("reader").scrollTop = 0;
   shownMessage = open?.id;
   redrawElement("reader-heading", [talking, view.session, open, ship, messages.map(({ id }) => id)], drawReaderHeading);
-  drawOrders(ship || (open ? null : findShip(view.session)));
+  drawOrders(ship || (open ? null : findShip(view.session || findMission(view.mission)?.lead)));
   if (talking) {
     // Both show the same unsent answers, so the card is drawn again when the conversation closes.
     delete drawn.card;

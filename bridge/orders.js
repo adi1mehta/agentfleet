@@ -93,6 +93,7 @@ function drawReturnedOrders() {
 
 function drawOrderBox(ship, box) {
   const { session_id: session, name } = ship;
+  if (view.mission) makeElement("p", { class: "hint", text: `To ${name}, who leads the mission.` }, box);
   if (orderNotices[session]) makeElement("p", { class: "hint", role: "status", text: orderNotices[session] }, box);
   if (!ship.listening) {
     if (readDraft(session)) makeElement("p", { class: "kept-draft", text: readDraft(session) }, box);
@@ -126,7 +127,7 @@ function drawOrders(ship) {
   const { session_id: session, name, listening } = ship, queued = listQueuedOrders(session);
   pauseClicks("queued-orders", queued.map(({ id }) => id));
   redrawElement("queued-orders", [session, queued, ship.in_turn], list => drawQueuedOrders(ship, list));
-  redrawElement("order-box", [session, name, listening, orderNotices[session]], box => drawOrderBox(ship, box));
+  redrawElement("order-box", [session, name, listening, orderNotices[session], view.mission], box => drawOrderBox(ship, box));
   const typed = findElement("order-box").querySelector("textarea");
   if (typed) typed.placeholder = ship.in_turn ? `Orders for ${name}, once its turn ends` : `Orders for ${name}`;
 }
