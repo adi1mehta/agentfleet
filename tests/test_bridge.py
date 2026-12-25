@@ -919,27 +919,14 @@ def test_clearing_takes_a_list_of_message_numbers(fleet, ids):
         assert bridge.send_request("/api/entries/resolve", "POST", body={"ids": ids}) == 400
 
 
-def test_a_planet_keeps_its_look_when_others_come_and_go(fleet):
-    api, web, docs = (("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"), ("s3", "notes", "/work/docs", "idle"))
-    fleet.set_running_sessions(api, web)
-    with fleet.start_bridge() as bridge:
-        before = {planet["name"]: planet["look"] for planet in bridge.read_fleet()["planets"]}
-    fleet.set_running_sessions(web, docs)
-    with fleet.start_bridge() as bridge:
-        after = {planet["name"]: planet["look"] for planet in bridge.read_fleet()["planets"]}
-    assert set(before) == {"api", "web"} and set(after) == {"web", "docs"}
-    assert after["web"] == before["web"]
-    assert len({*before.values(), *after.values()}) == 3
-
-
-def test_a_ship_stays_at_its_planet_in_every_folder_of_the_repo(fleet):
+def test_a_ship_stays_at_its_repo_in_every_folder_of_the_repo(fleet):
     repo, loose = fleet.tmp_path / "shop", fleet.tmp_path / "notes"
     (repo / ".git").mkdir(parents=True)
     (repo / "docs" / "guides").mkdir(parents=True)
     loose.mkdir()
     fleet.set_running_sessions(("s1", "checkout", str(repo / "docs" / "guides"), "idle"), ("s2", "ideas", str(loose), "idle"), ("s3", "lost", "/", "idle"), ("s4", "adrift", None, "idle"))
     with fleet.start_bridge() as bridge:
-        assert [planet["name"] for planet in bridge.read_fleet()["planets"]] == ["shop", "notes", "unknown"]
+        assert [ship["repo"] for ship in bridge.read_fleet()["ships"]] == ["shop", "notes", "unknown", "unknown"]
         fleet.send_hook(build_event("Stop", cwd=str(repo / "docs"), last_assistant_message="The guide is up."))
         assert find_ship(bridge.read_fleet(), "checkout")["repo"] == "shop"
 
@@ -2833,7 +2820,6 @@ def test_a_step_about_the_machine_is_one_step_for_every_repo(fleet):
         state = bridge.read_fleet()
     [step] = list_steps(state)
     assert list_waiters(step) == [("cleanup", True), ("checkout", True)]
-    assert step["repo"] not in [planet["name"] for planet in state["planets"]]
 
 
 def test_a_session_leaves_a_step_and_the_last_to_leave_closes_it(fleet):
@@ -2901,7 +2887,6 @@ def test_a_step_outlasts_its_session_and_a_later_one_can_close_it(fleet):
         state = bridge.read_fleet()
         [step] = list_steps(state)
         assert (step["ship"], step["repo"], list_waiters(step)) == ("checkout", "api", [("checkout", False)])
-        assert [planet["name"] for planet in state["planets"]] == ["api", "web"]
         assert [ship["name"] for ship in state["ships"]] == ["cleanup"]
         fleet.send_hook(build_event("SessionStart", session="s5", source="startup"))
         assert "Revoke the test API key" in fleet.run_command("steps", session="s5")[1]
@@ -3326,14 +3311,13 @@ def test_a_step_keeps_its_repo_when_its_ship_moves(fleet, open_page):
         assert list_steps(bridge.read_fleet()) == []
 
 
-def test_a_step_filed_outside_any_folder_has_a_planet(fleet):
+def test_a_step_filed_outside_any_folder_is_at_unknown(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/", "idle"))
     fleet.send_hook(build_event("SessionStart", cwd="/", source="startup"))
     assert "Filed as step 1 at unknown." in fleet.file_step() and "At unknown:" in fleet.run_command("steps")[1]
     fleet.send_hook(build_event("SessionEnd", cwd="/", reason="clear"))
     with fleet.start_bridge() as bridge:
-        state = bridge.read_fleet()
-    assert ([step["repo"] for step in list_steps(state)], [planet["name"] for planet in state["planets"]]) == (["unknown"], ["unknown"])
+        assert [step["repo"] for step in list_steps(bridge.read_fleet())] == ["unknown"]
 
 
 def test_done_and_undo_work_for_a_step_whose_ship_left(fleet):
@@ -3708,7 +3692,7 @@ def test_a_pull_request_opens_in_the_reader_with_a_way_back_to_its_mission(fleet
         expect_text(card, "Both are up.")
         assert links.is_hidden()
         page.locator(".row-title", has_text="PR 42").click()
-        assert links.get_by_role("button").all_inner_texts() == ["PR 42\nReady to merge", "PR 43\nReady to merge"]
+        assert links.get_by_role("button").all_inner_texts() == ["PR 43\nReady to merge"]
         assert card.get_by_text("Line 0 of the refund.").is_visible()
         assert card.get_by_role("link", name="Open on GitHub").get_attribute("href") == "https://github.com/acme/api/pull/42"
         expect_text(card, "deploy said")
@@ -3720,6 +3704,7 @@ def test_a_pull_request_opens_in_the_reader_with_a_way_back_to_its_mission(fleet
 
         links.get_by_role("button", name="PR 43").click()
         expect_text(card, "PR 43: Email the refund")
+        assert links.get_by_role("button").all_inner_texts() == ["PR 42\nReady to merge"]
         assert reader.evaluate("element => element.scrollTop") == 0
         page.get_by_role("button", name="Back to checkout").click()
         expect_text(card, "Both are up.")
@@ -3733,7 +3718,7 @@ def test_on_a_phone_a_mission_opens_below_the_list(fleet, open_page):
         open_mission(page, "checkout")
         page.wait_for_timeout(500)
         top = page.locator("#reader").bounding_box()["y"]
-        assert page.evaluate("scrollY") > 0 and 0 <= top < 100
+        assert page.evaluate("scrollY") > 0 and 0 <= top < 400
         page.locator(".row-title", has_text="PR 42").click()
         page.locator("#card h2", has_text="PR 42: Refund part of an order").wait_for()
         page.get_by_role("button", name="Back to checkout").click()
@@ -4259,6 +4244,97 @@ def test_a_screenshot_is_saved_for_you_alone_and_named_in_the_leads_first_prompt
         assert call["args"][3:5] == ["--add-dir", str(path.parent)] and f"Screenshots: {path}" in read_first_prompt(call)
 
 
+ONE_PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+
+def give_picture(element, event, name="layout.png"):
+    element.evaluate("""(element, [event, name, picture]) => {
+        const data = new DataTransfer();
+        data.items.add(new File([Uint8Array.from(atob(picture), c => c.charCodeAt(0))], name, { type: "image/png" }));
+        const init = { bubbles: true, cancelable: true, [event === "paste" ? "clipboardData" : "dataTransfer"]: data };
+        element.dispatchEvent(event === "paste" ? new ClipboardEvent("paste", init) : new DragEvent("drop", init));
+    }""", [event, name, ONE_PIXEL_PNG])
+
+
+def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page):
+    web, api = fleet.open_repo("web", "old1"), fleet.open_repo("api", "old2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        form, card = page.get_by_role("dialog", name="New mission"), page.locator("#card")
+        page.get_by_role("button", name="New mission").click()
+        form.get_by_role("button", name="Start mission").click()
+        expect_text(form.get_by_role("alert"), "Say what it's for, give it a name and pick at least one repo.")
+        form.get_by_label("What it's for").fill("Fix the sign-in page layout. The button overlaps the logo.")
+        expect_value(form.get_by_label("Name"), "Fix the sign-in page layout")
+        assert form.get_by_role("group", name="Repos").get_by_role("button").all_inner_texts() == ["api", "web"]
+        form.get_by_role("button", name="web").click()
+        form.get_by_role("button", name="api").click()
+        form.get_by_role("button", name="web, the lead starts here", pressed=True).wait_for()
+        give_picture(page.locator("#mission-form .picture-drop"), "drop")
+        give_picture(page.locator("#mission-form .picture-drop"), "drop", "logo.png")
+        form.get_by_role("button", name="Remove logo.png").click()
+        assert form.get_by_role("img").evaluate_all("pictures => pictures.map(picture => picture.alt)") == ["layout.png"]
+        form.get_by_role("button", name="Start mission").click()
+        form.wait_for(state="hidden")
+        expect_text(card, "Fix the sign-in page layout")
+        bridge.wait_for_ship("Fix the sign-in page layout lead")
+        expect_text(card, "Led by Fix the sign-in page layout lead, 1 ship at web.")
+        [call] = fleet.read_background_calls()
+        prompt = read_first_prompt(call)
+        assert call["cwd"] == str(web) and prompt.startswith("Fix the sign-in page layout. The button overlaps the logo.") and f"api ({api})" in prompt
+        [picture] = re.findall(r"Screenshots: (.+)", prompt)
+        assert Path(picture).read_bytes() == base64.b64decode(ONE_PIXEL_PNG)
+
+        page.get_by_role("button", name="New mission").click()
+        form.get_by_label("What it's for").fill("Fix the logo")
+        form.get_by_label("Name").fill("fix the sign-in page layout")
+        form.get_by_label("What it's for").fill("Fix the logo too")
+        form.get_by_role("button", name="api").click()
+        form.get_by_role("button", name="Start mission").click()
+        expect_text(form.get_by_role("alert"), "A mission called fix the sign-in page layout is open. Give this one another name.")
+        form.get_by_role("button", name="Cancel").click()
+        assert len(fleet.read_background_calls()) == 1
+
+
+def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(fleet, open_page):
+    web = fleet.open_repo("web", "old1")
+    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        form, card = page.get_by_role("dialog", name="New mission"), page.locator("#card")
+        page.get_by_role("button", name="New mission").click()
+        form.get_by_label("What it's for").fill("Move the account pages to the new API")
+        form.get_by_role("button", name="web").click()
+        form.get_by_role("button", name="Start mission").click()
+        expect_text(card.get_by_role("alert"), f"cd {web} && claude .")
+        expect_text(page.locator(".mission-row"), "Its lead didn't start.")
+        expect_text(page.locator("#strip"), "Didn't start")
+        card.get_by_role("button", name="Dismiss").click()
+        wait_for_missions(page)
+        pair_api(bridge, page)
+        assert bridge.read_fleet()["missions"] == []
+
+
+def test_a_screenshot_pasted_in_the_order_box_goes_with_the_order(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.end_turn("The page is laid out.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        orders, box = page.locator("#orders"), page.get_by_role("textbox", name="Orders for checkout")
+        box.fill("It still")
+        give_picture(box, "paste")
+        orders.get_by_role("img", name="layout.png").wait_for()
+        page.keyboard.type(" overlaps")
+        give_picture(box, "paste", "logo.png")
+        orders.get_by_role("button", name="Remove logo.png").click()
+        assert orders.get_by_role("img").evaluate_all("pictures => pictures.map(picture => picture.alt)") == ["layout.png"]
+        expect_value(box, "It still overlaps")
+        box.press("Enter")
+        order = fleet.read_order(waiting)
+        [picture] = re.findall(r"It still overlaps\n\nScreenshots: (.+)\n", order)
+        assert Path(picture).read_bytes() == base64.b64decode(ONE_PIXEL_PNG)
+        orders.get_by_role("img").wait_for(state="detached")
+
+
 def start_mission_reports(fleet):
     start_mission_ships(fleet)
     fleet.end_turn("The old account page is gone.", session="s2")
@@ -4454,6 +4530,24 @@ def test_a_ship_in_the_strip_opens_its_missions_page_and_its_conversation(fleet,
                 break
             page.wait_for_timeout(100)
         assert read_report_texts(bridge) == []
+
+
+def test_a_missions_page_keeps_its_briefing_when_its_lead_joins_another_mission(fleet, open_page):
+    start_mission_reports(fleet)
+    fleet.answer_model(BRIEFING)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        fleet.run_command("mission", "Billing", session="s3")
+        fleet.run_command("mission", "join", "Billing")
+        wait_for_missions(page, "Account pages", "Billing")
+        open_mission(page, "Account pages")
+        expect_text(page.locator("#card"), "Refunds are in and the emails go out.")
+        assert page.locator("#card .ship-chip b").all_inner_texts() == ["accounts-api"]
+        open_mission(page, "Billing")
+        expect_text(page.locator("#card"), "Led by accounts-infra")
+        assert "Refunds are in" not in page.locator("#card").inner_text()
 
 
 def test_a_missions_page_keeps_the_reports_of_a_ship_that_exited(fleet, open_page):

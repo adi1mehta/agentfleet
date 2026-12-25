@@ -38,8 +38,8 @@ The reader shows the mission you opened, or the first in the list until you open
 - **Nothing opens by itself.** A message opens when you click it, in the mission's place, with "Back to Account pages" above it. Answering it opens the mission's next hail, step or docking request, and once none is left, the mission again.
 - **Reports count as read once you leave the mission,** for another mission or Today, after you opened it. The mission the reader shows before you open any isn't marked, and sending its lead a prompt reads them too.
 - **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
-- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next. The same happens when the pull requests and pages above it appear, change size or go.
-- **Undo** shows under the list after you dismiss a message, until you open another message; it puts the message back without leaving the mission you are on.
+- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next. The same happens when the pull requests and pages above it appear, change size or go, and on a mission's page when a row in "Waits on you" comes or goes.
+- **Undo** shows under the list after you dismiss a message, until you open another message. It puts the message back and opens it again, unless you went to another message or mission meanwhile.
 - **"Open the conversation"** puts the ship's conversation in the reader, with its hails at the end, beside the list.
 
 ## A briefing folds a ship's reports of the day into one
@@ -103,7 +103,7 @@ The Today button next to the summary at the top shows, across ships, what merged
 
 ## A ship's pull requests and pages show above its messages
 
-Above a message or a conversation, the reader has a button for each pull request the ship has open, with how it stands. Beside them are links to the two pages the ship made or changed last, each opening in a new tab; "+3 pages" lists the rest until the reader shows another ship. Pages show only there: they add nothing to the list or its counts.
+Above a message or a conversation, the reader has a button for each pull request the ship has open, except one already open in the reader, with how it stands. Beside them are links to the two pages the ship made or changed last, each opening in a new tab; "+3 pages" lists the rest until the reader shows another ship. Pages show only there: they add nothing to the list or its counts.
 
 - **A pull request's button opens it in the reader,** as its row in the mission does: its title, "Open on GitHub", how it stands, its size, what other ships last said about it, and its description, with "Back to Account pages" above it.
 - **What other ships said:** each other ship's latest report or question, since the pull request opened, that names it by link or `repo#N`, also once read or after that ship left. Only the paragraphs, or the list items, that name it show.

@@ -107,8 +107,10 @@ function drawOrderBox(ship, box, leading) {
   const send = makeButton("Send", () => sendOrder(ship), { "data-field": `send orders ${session}` }, box);
   const updateSend = () => { send.disabled = !typed.value.trim() && !pictures.length; };
   const redrawPictures = () => {
-    delete drawn["order-box"];
     drawBridge();
+    const box = findElement("order-box").querySelector("textarea");
+    box?.focus();
+    box?.setSelectionRange(box.value.length, box.value.length);
   };
   typed.value = readDraft(session);
   updateSend();
@@ -116,6 +118,7 @@ function drawOrderBox(ship, box, leading) {
     saveDraft(session, typed.value);
     updateSend();
   });
+  typed.addEventListener("dragover", event => event.preventDefault());
   for (const kind of ["paste", "drop"]) {
     typed.addEventListener(kind, async event => {
       const files = listEventPictures(event);

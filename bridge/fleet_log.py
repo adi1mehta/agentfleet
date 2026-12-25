@@ -536,18 +536,6 @@ def describe_ship(ship, messages, pages, mission_id):
     }
 
 
-def list_planets(db, ships, messages):
-    """The repos with a running ship or an open step, each with a number that stays its own: the order the log first saw them in.
-
-    A step about the machine has no planet: the map shows it at a starbase."""
-    repos = [row["planet"] for row in db.execute(
-        "SELECT COALESCE(NULLIF(repo, ''), 'unknown') AS planet, rowid AS place, 0 AS later FROM ships"
-        " UNION ALL SELECT repo, id, 1 FROM entries WHERE kind = 'step' AND repo != ? ORDER BY later, place", (MACHINE_PLACE,),
-    )]
-    shown = {ship["repo"] for ship in ships} | {message["repo"] for message in messages}
-    return [{"name": repo, "look": look} for look, repo in enumerate(dict.fromkeys(repos)) if repo in shown]
-
-
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
     messages = list_messages(db, rows)
@@ -558,7 +546,7 @@ def read_fleet(db):
         for session_id, row in rows.items()
     ]
     return {
-        "planets": list_planets(db, ships, messages), "ships": ships, "messages": messages, "missions": missions + list_starting_missions(db),
+        "ships": ships, "messages": messages, "missions": missions + list_starting_missions(db),
         "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }
 
@@ -607,7 +595,7 @@ def read_last_report(db, session_id):
 # Steps only you can do
 
 
-def find_planet(db, session_id, cwd):
+def find_session_repo(db, session_id, cwd):
     ship = db.execute("SELECT repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
     repo = ship["repo"] if ship and ship["repo"] is not None else name_repo(cwd)
     return repo or "unknown"

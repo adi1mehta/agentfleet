@@ -132,10 +132,10 @@ const listNewReports = briefing => briefing.reports.filter(({ created_at }) => c
 const formatClock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const askedBriefings = new Map();
 
-/** Asks the bridge to take the reports newer than the ship's or its mission's briefing in now, once for each newest report. */
-function refreshBriefing(session) {
-  const briefing = findBriefing(session), newest = Math.max(0, ...(briefing ? listNewReports(briefing).map(({ created_at }) => created_at) : []));
-  const path = briefing?.mission ? `missions/${briefing.mission}` : `ships/${session}`;
+/** Asks the bridge to take the reports newer than a briefing in now, once for each newest report. */
+function refreshBriefing(briefing) {
+  const newest = Math.max(0, ...listNewReports(briefing).map(({ created_at }) => created_at));
+  const path = briefing.mission ? `missions/${briefing.mission}` : `ships/${briefing.session_id}`;
   if (!newest || askedBriefings.get(path) >= newest) return;
   askedBriefings.set(path, newest);
   callBridge(`/api/${path}/briefing`, {}).catch(() => null);

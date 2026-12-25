@@ -218,7 +218,7 @@ def main():
             return join_step(db, session_id, int(words[1]))
         if action == "leave":
             return leave_step(db, session_id, int(words[1]), words[2])
-        place = fleet_log.MACHINE_PLACE if arguments.machine else fleet_log.find_planet(db, session_id, os.getcwd())
+        place = fleet_log.MACHINE_PLACE if arguments.machine else fleet_log.find_session_repo(db, session_id, os.getcwd())
         return file_step(db, session_id, place, words[0], {"how": how, "check": check})
 
 

@@ -52,6 +52,8 @@ function listMissions() {
 }
 
 const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission) || missions[0];
+// A mission's briefing is its own, whichever mission its lead is on now; a mission of one has its ship's.
+const findEntryBriefing = entry => entry?.mission ? findMissionBriefing(entry.mission.id) : entry?.lead && findBriefing(entry.lead);
 
 // A reply on a step goes to a ship of the mission you opened it from, else to its writer, else to any waiting ship that takes orders.
 const findStepShip = step => {
@@ -82,8 +84,7 @@ function describeMissionLine(entry) {
 }
 
 function describeFirstLine(entry) {
-  const briefing = entry.lead && findBriefing(entry.lead);
-  return briefing?.preview || listWaits(entry)[0]?.title || entry.messages[0]?.title || findShip(entry.lead)?.orders || "";
+  return findEntryBriefing(entry)?.preview || listWaits(entry)[0]?.title || entry.messages[0]?.title || findShip(entry.lead)?.orders || "";
 }
 
 // What you do
@@ -118,9 +119,9 @@ function leaveMission(nextKey) {
 function pickMission(key) {
   leaveMission(key);
   Object.assign(view, { mission: key, open: null, talking: null, day: null });
-  const entry = findShownMission();
+  const entry = listMissions().find(each => each.key === key), briefing = findEntryBriefing(entry);
   for (const report of (entry?.messages || []).filter(message => message.kind === "report")) openedReports.set(report.id, report);
-  if (entry?.lead) refreshBriefing(entry.lead);
+  if (briefing) refreshBriefing(briefing);
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
 }
@@ -194,7 +195,7 @@ async function finishStep(step) {
 
 /** Takes messages off the page at once, with a way to undo it, and opens the next one. */
 function dropMessages(ids, text, waits, open) {
-  lastClear = { ids, text, open };
+  lastClear = { ids, text, open, mission: findShownMission()?.key };
   forgetReports(ids);
   fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
   if (view.open && ids.includes(view.open.id)) openNextMessage(waits);
@@ -202,13 +203,13 @@ function dropMessages(ids, text, waits, open) {
   refreshBridge();
 }
 
-/** Puts messages back and opens `open` again, unless you went somewhere else meanwhile. */
-async function restoreMessages(ids, open) {
-  const before = view.open?.id, { mission } = view;
+/** Puts messages back and opens `open` again, unless you went to another message or mission meanwhile. */
+async function restoreMessages({ ids, open, mission }) {
+  const before = view.open?.id;
   forgetReports(ids);
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
-  if (view.open?.id === before && view.mission === mission && open) view.open = open;
+  if (view.open?.id === before && findShownMission()?.key === mission && open) view.open = open;
   await refreshBridge();
 }
 
@@ -236,9 +237,9 @@ function drawInbox() {
   findElement("undo-bar").hidden = !lastClear;
   redrawElement("undo-bar", lastClear, bar => {
     if (!lastClear) return;
-    const { ids, text, open } = lastClear;
-    makeElement("span", { text }, bar);
-    makeButton("Undo", () => restoreMessages(ids, open), { "data-field": "undo" }, bar);
+    const clear = lastClear;
+    makeElement("span", { text: clear.text }, bar);
+    makeButton("Undo", () => restoreMessages(clear), { "data-field": "undo" }, bar);
   });
   const missions = listMissions(), shown = findShownMission(missions);
   const rows = missions.filter(matchMission).map(entry => describeMissionRow(entry, shown));
@@ -307,7 +308,7 @@ function drawMissionChips(entry, parent) {
 }
 
 function drawMissionReports(entry, parent) {
-  const briefing = entry.lead && findBriefing(entry.lead), reports = briefing ? briefing.reports : entry.messages.filter(({ kind }) => kind === "report");
+  const briefing = findEntryBriefing(entry), reports = briefing ? briefing.reports : entry.messages.filter(({ kind }) => kind === "report");
   if (briefing) drawBriefing(briefing, parent);
   else if (reports.length) makeElement("h3", { text: `${KINDS.report.describe(reports.length)} since you looked` }, parent);
   const list = makeElement("div", { class: "reports" }, parent);
@@ -361,8 +362,9 @@ function drawReader() {
     drawWaitingHails();
     return;
   }
-  pauseClicks("card", [card, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
-  const briefing = entry?.lead && findBriefing(entry.lead);
+  const waits = !open && !view.day && listWaits(entry).map(({ id }) => id);
+  pauseClicks("card", [card, waits, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
+  const briefing = findEntryBriefing(entry);
   const content = open ? [open, waiting, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, notices[open.id], sentAnswers.get(open.id)]
     : view.day ? [view.day, countKinds(fleet.messages)] : [fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports]];
   redrawElement("card", content, element => open ? drawMessage(open, element) : view.day ? drawDay(view.day, element) : drawMissionPage(element, entry));
