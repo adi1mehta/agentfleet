@@ -1873,6 +1873,7 @@ def test_an_api_error_holds_back_a_waiting_notice(fleet):
 
 
 def test_an_unpaired_page_sees_names_and_states_only(fleet):
+    fleet.open_repo("payroll", "s0")
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.write_transcript(write_prompt("Deploy with the staging token"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Deploy with the staging token"))
@@ -1887,7 +1888,7 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
         paired.wait_for_briefing("Since you last looked\nThe staging token is set.")
         [ship] = bridge.read_fleet()["ships"]
         assert (ship["name"], ship["repo"], ship["state"]) == ("checkout", "api", "hailing")
-        assert b"deploy" not in bridge.last_body.lower() and b"token" not in bridge.last_body.lower()
+        assert all(word not in bridge.last_body.lower() for word in (b"deploy", b"token", b"payroll"))
         assert bridge.send_request("/api/ships/s1/messages") == 403
 
 
