@@ -1,5 +1,7 @@
 const DRAFT_KEY = "orderDraft ";
 const orderNotices = {};
+const orderPictures = {};
+const savingPictures = {};
 
 // Kept in the browser under each ship, so what you typed outlives a reload and is the same in every tab.
 const readDraft = session => localStorage.getItem(DRAFT_KEY + session) || "";
@@ -28,9 +30,12 @@ function returnLostOrders(nextFleet) {
 }
 
 async function sendOrder({ session_id: session, name }) {
-  const text = readDraft(session), step = !view.talking && view.open?.kind === "step" ? { step_id: view.open.id } : {};
+  if (savingPictures[session]) return;
+  const text = [readDraft(session), describePictures(orderPictures[session] || [])].filter(Boolean).join("\n\n");
+  const step = !view.talking && view.open?.kind === "step" ? { step_id: view.open.id } : {};
   if (!text) return;
   saveDraft(session, "");
+  delete orderPictures[session];
   delete drawn["order-box"];
   orderNotices[session] = "";
   drawBridge();
@@ -48,7 +53,7 @@ async function takeBackOrder(order, button) {
   const { session_id: session } = order;
   button.disabled = true;
   if (order.step_id && !order.notice && findShip(session)) {
-    await restoreMessages([order.step_id]);
+    await restoreMessages({ ids: [order.step_id] });
     button.disabled = false;
     return;
   }
@@ -59,7 +64,7 @@ async function takeBackOrder(order, button) {
   if (response?.ok) fleet.orders = fleet.orders.filter(({ id }) => id !== order.id);
   if (response?.ok && ship && !order.notice) {
     returnOrder(session, order.text);
-    if ((view.talking || view.open?.session_id || view.session) !== session) zoomTo(ship.repo, session);
+    if (findOrdersSession() !== session) openShip(findShipKey(session), session);
   }
   drawBridge();
   await refreshBridge();
@@ -91,9 +96,9 @@ function drawReturnedOrders() {
   });
 }
 
-function drawOrderBox(ship, box) {
-  const { session_id: session, name } = ship;
-  if (view.mission) makeElement("p", { class: "hint", text: `To ${name}, who leads the mission.` }, box);
+function drawOrderBox(ship, box, leading) {
+  const { session_id: session, name } = ship, pictures = orderPictures[session] || [];
+  if (leading) makeElement("p", { class: "hint", text: `To ${name}, who leads the mission.` }, box);
   if (orderNotices[session]) makeElement("p", { class: "hint", role: "status", text: orderNotices[session] }, box);
   if (!ship.listening) {
     if (readDraft(session)) makeElement("p", { class: "kept-draft", text: readDraft(session) }, box);
@@ -102,12 +107,31 @@ function drawOrderBox(ship, box) {
   }
   const typed = makeElement("textarea", { class: "typed", rows: 1, "aria-label": `Orders for ${name}`, "data-field": `orders ${session}` }, box);
   const send = makeButton("Send", () => sendOrder(ship), { "data-field": `send orders ${session}` }, box);
-  const updateSend = () => { send.disabled = !typed.value.trim(); };
+  const updateSend = () => { send.disabled = Boolean(savingPictures[session]) || (!typed.value.trim() && !pictures.length); };
   typed.value = readDraft(session);
   updateSend();
   typed.addEventListener("input", () => {
     saveDraft(session, typed.value);
     updateSend();
+  });
+  typed.addEventListener("dragover", event => event.preventDefault());
+  for (const kind of ["paste", "drop"]) {
+    typed.addEventListener(kind, async event => {
+      const files = listEventPictures(event);
+      if (!files.length) return;
+      event.preventDefault();
+      savingPictures[session] = (savingPictures[session] || 0) + 1;
+      drawBridge();
+      const { saved, refused } = await savePictures(files);
+      savingPictures[session] -= 1;
+      orderPictures[session] = [...(orderPictures[session] || []), ...saved];
+      if (refused) orderNotices[session] = REFUSED_PICTURE;
+      drawBridge();
+    });
+  }
+  if (pictures.length) drawPictures(pictures, box, index => {
+    pictures.splice(index, 1);
+    drawBridge();
   });
   typed.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -118,7 +142,7 @@ function drawOrderBox(ship, box) {
 }
 
 /** The box for the ship in the reader. A picker or a permission prompt has its own buttons, so its card goes without. */
-function drawOrders(ship) {
+function drawOrders(ship, leading) {
   const { open, talking } = view;
   const answering = !talking && open && checkWaiting(open) && (open.kind === "picker" || open.kind === "permission");
   const shown = Boolean(fleet.paired && ship && !answering);
@@ -127,9 +151,10 @@ function drawOrders(ship) {
   const { session_id: session, name, listening } = ship, queued = listQueuedOrders(session);
   pauseClicks("queued-orders", queued.map(({ id }) => id));
   redrawElement("queued-orders", [session, queued, ship.in_turn], list => drawQueuedOrders(ship, list));
-  redrawElement("order-box", [session, name, listening, orderNotices[session], view.mission], box => drawOrderBox(ship, box));
+  const pictures = (orderPictures[session] || []).map(({ path }) => path);
+  redrawElement("order-box", [session, name, listening, orderNotices[session], leading, pictures, savingPictures[session]], box => drawOrderBox(ship, box, leading));
   const typed = findElement("order-box").querySelector("textarea");
-  if (typed) typed.placeholder = ship.in_turn ? `Orders for ${name}, once its turn ends` : `Orders for ${name}`;
+  if (typed) typed.placeholder = `${ship.in_turn ? `Orders for ${name}, once its turn ends` : `Orders for ${name}`}. Paste a screenshot to attach it.`;
 }
 
 window.addEventListener("storage", ({ key }) => {

@@ -28,10 +28,9 @@ function drawMessage(message, parent) {
   const card = makeElement("article", { class: "message", style: { "--kind": `var(--${findKind(message)})` } }, parent);
   const actions = makeElement("div", { class: "actions" });
   if (message.kind === "pr") drawPullRequest(card, actions, message);
-  else if (message.kind === "report") drawReports(card, actions, message, waiting);
   else if (message.kind === "step") drawStep(card, actions, message, waiting);
   else drawHail(card, actions, message, waiting);
-  if (waiting && message.kind !== "report") {
+  if (waiting) {
     makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title: DISMISS_TITLES[findKind(message)], "data-field": `dismiss ${message.id}` }, actions);
   }
   if (!waiting) makeElement("p", { class: "hint", text: describeOutcome(message) }, card);
@@ -44,7 +43,7 @@ function drawMessage(message, parent) {
 function describeOutcome(message) {
   if (message.kind === "step") return "Done, dismissed or closed by a session, so it left the list.";
   if (!findShip(message.session_id)) return "This ship left, so its messages left the list.";
-  return message.kind === "report" ? "Read, so it left the list." : "Answered or closed, so it left the list.";
+  return "Answered or closed, so it left the list.";
 }
 
 function drawPullRequest(card, actions, pullRequest) {
@@ -79,6 +78,7 @@ function drawStepText(title, text, card) {
 }
 
 function drawStep(card, actions, step, waiting) {
+  makeElement("p", { class: "kicker", text: `Step ${step.id}` }, card);
   makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
   drawStepText("How", step.options.how, card);
   drawStepText("What you should see after", step.options.check, card);
@@ -105,36 +105,6 @@ function describeChecks(waiters) {
 
 // Reports
 
-function drawReports(card, actions, report, waiting) {
-  const briefing = findBriefing(report.session_id), group = findReportGroup(report.session_id);
-  const matchReportScope = ({ session_id }) => (view.session ? session_id === view.session : findReportGroup(session_id) === group);
-  const open = fleet.messages.filter(message => message.kind === "report" && matchReportScope(message));
-  const known = [...open, ...openedReports.values()].filter(matchReportScope);
-  const reports = [...new Map([...(briefing ? listBriefingReports(briefing) : []), ...known].map(item => [item.id, item])).values()].sort((a, b) => b.id - a.id);
-  const listed = view.session ? reports.filter(({ id }) => shownReports.has(id)) : reports;
-  if (briefing) drawBriefing(briefing, card);
-  if (reports.length === 1) makeElement("div", { class: "said" }, card).appendChild(formatText(report.text));
-  else {
-    const source = findMission(findShip(report.session_id)?.mission)?.name || findShip(report.session_id)?.name || "a ship that left";
-    const from = briefing ? "today, newest first" : `from ${source}`;
-    makeElement(briefing ? "h3" : "h2", { text: view.session ? `${listed.length} of ${reports.length} reports open` : `${reports.length} reports ${from}` }, card);
-    if (view.session) makeElement("p", { class: "hint", text: "Pick another in the list and it opens here too." }, card);
-    const list = makeElement("div", { class: "reports" }, card);
-    for (const item of listed) drawReport(item, list);
-  }
-  if (open.length) {
-    const label = open.length === 1 ? "Mark read" : `Mark all ${open.length} read`;
-    makeButton(label, () => markReportsRead(open), { class: "primary", "data-field": "mark-read" }, actions);
-  }
-  if (reports.length > 1 && waiting) {
-    const all = reports.every(({ id }) => shownReports.has(id));
-    makeButton(all ? "Close all" : "Open all", () => {
-      for (const item of reports) showReport(item, !all);
-      drawBridge();
-    }, { "data-field": "open-all" }, actions);
-  }
-}
-
 function drawReport(report, parent) {
   const shown = shownReports.has(report.id);
   const block = makeElement("article", { "data-open": shown && "", "data-report": report.id }, parent);
@@ -160,22 +130,19 @@ const findBriefing = session => {
   return mission ? findMissionBriefing(mission) : fleet.briefings.find(briefing => briefing.session_id === session);
 };
 const listNewReports = briefing => briefing.reports.filter(({ created_at }) => created_at > briefing.covered_until);
-// Zoomed to a ship on a mission, the mission's briefing lists only that ship's reports; a ship that exited keeps its reports in the mission's.
-const listBriefingReports = briefing => briefing.reports.filter(({ session_id }) => !view.session || session_id === view.session);
 const formatClock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const askedBriefings = new Map();
 
-/** Asks the bridge to take the reports newer than the ship's or its mission's briefing in now, once for each newest report. */
-function refreshBriefing(session) {
-  const briefing = findBriefing(session), newest = Math.max(0, ...(briefing ? listNewReports(briefing).map(({ created_at }) => created_at) : []));
-  const path = briefing?.mission ? `missions/${briefing.mission}` : `ships/${session}`;
+/** Asks the bridge to take the reports newer than a briefing in now, once for each newest report. */
+function refreshBriefing(briefing) {
+  const newest = Math.max(0, ...listNewReports(briefing).map(({ created_at }) => created_at));
+  const path = briefing.mission ? `missions/${briefing.mission}` : `ships/${briefing.session_id}`;
   if (!newest || askedBriefings.get(path) >= newest) return;
   askedBriefings.set(path, newest);
   callBridge(`/api/${path}/briefing`, {}).catch(() => null);
 }
 
 function drawBriefing(briefing, parent) {
-  const ships = briefing.mission ? findMission(briefing.mission)?.ships || [] : [briefing.session_id];
   const block = makeElement("section", { class: "briefing", "data-field": "briefing" }, parent);
   const unread = briefing.reports.filter(({ read }) => !read).length, fresh = listNewReports(briefing).length;
   const newReports = `${fresh} new ${fresh === 1 ? "report" : "reports"}`;
@@ -185,11 +152,6 @@ function drawBriefing(briefing, parent) {
   } else if (fresh) makeElement("p", { class: "hint", text: briefing.updating ? `Updating with ${newReports}.` : `It takes in ${newReports} at the next update.` }, block);
   const text = briefing.text.replace(/^[#*\s]*(Since you last looked|Where it stands)[:*\s]*$/gim, "### $1");
   makeElement("div", { class: "said" }, block).appendChild(formatText(text));
-  const waits = fleet.messages.filter(message => message.kind !== "report" && ships.some(session => checkShipMessage(message, session)));
-  if (!waits.length) return;
-  makeElement("h3", { text: "Waits on you" }, block);
-  const list = makeElement("ul", {}, block);
-  for (const message of waits) makeButton(message.title, () => openMessage(message), { "data-field": `waits ${message.id}` }, makeElement("li", {}, list));
 }
 
 // The day's summary
@@ -207,7 +169,7 @@ function drawDay(day, parent) {
     item.append(`${pull.ship}: `);
     if (!drawGitHubLink(pull, item, { text: pull.title || pull.url })) item.append(pull.title || pull.url);
   };
-  const describeStep = (step, item) => item.append(`${step.text}, ${describePlace(step.repo)}`);
+  const describeStep = (step, item) => item.append(`Step ${step.id}: ${step.text}, ${describePlace(step.repo)}`);
   for (const [title, items, describe] of [
     ["Merged", day.merged, describePull], ["Closed without merging", day.closed, describePull],
     ["Steps done", day.steps_done, describeStep], ["Steps still open", day.steps_open, describeStep],

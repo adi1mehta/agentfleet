@@ -130,8 +130,8 @@ def print_missions(missions):
         print(f"{mission['name']}, led by {mission['lead_name']}: {ships}")
 
 
-def start_mission(db, session_id, name):
-    mission = fleet_log.start_mission(db, session_id, name)
+def start_mission(db, session_id, name, leading=True):
+    mission = fleet_log.start_mission(db, session_id, name, leading)
     if mission["lead"] == session_id:
         print(f"You lead the mission {mission['name']}. Tell each session you hand work to that it's on this mission, and to run:\n"
               f"agentfleet mission join {shlex.quote(mission['name'])}")
@@ -154,7 +154,7 @@ def end_mission(db, session_id):
 
 def join_mission(db, session_id, name):
     if fleet_log.find_open_mission(db, name):
-        return start_mission(db, session_id, name)
+        return start_mission(db, session_id, name, leading=False)
     missions = fleet_log.list_missions(db)
     print(f"No open mission is called {name}. The open ones:" if missions else "No mission is open.")
     if missions:
@@ -218,7 +218,7 @@ def main():
             return join_step(db, session_id, int(words[1]))
         if action == "leave":
             return leave_step(db, session_id, int(words[1]), words[2])
-        place = fleet_log.MACHINE_PLACE if arguments.machine else fleet_log.find_planet(db, session_id, os.getcwd())
+        place = fleet_log.MACHINE_PLACE if arguments.machine else fleet_log.find_session_repo(db, session_id, os.getcwd())
         return file_step(db, session_id, place, words[0], {"how": how, "check": check})
 
 

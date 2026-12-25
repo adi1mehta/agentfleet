@@ -18,7 +18,7 @@ ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
-    ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"),
+    ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -147,15 +147,29 @@ def make_request_key(session_id, tool_name, tool_input):
     return hashlib.sha256(request.encode()).hexdigest()[:32]
 
 
-def name_repo(cwd):
+def find_repo_folder(cwd):
     path = folder = cwd.split("/.claude/worktrees/")[0].rstrip("/")
     while folder:
         if os.path.exists(os.path.join(folder, ".git")):
-            path = folder
-            break
+            return folder
         folder = folder.rpartition("/")[0]
+    return path
+
+
+def name_repo(cwd):
+    path = find_repo_folder(cwd)
     name = os.path.basename(path)
     return os.path.basename(os.path.dirname(path)) if name == "main" else name
+
+
+def list_repo_folders(db):
+    """Each repo a session ever ran in, with the folder a new session starts in, the last used first."""
+    repos = {}
+    for row in db.execute("SELECT cwd FROM ships WHERE cwd IS NOT NULL ORDER BY updated_at DESC"):
+        folder = find_repo_folder(row["cwd"])
+        if os.path.exists(os.path.join(folder, ".git")):
+            repos.setdefault(name_repo(folder), folder)
+    return repos
 
 
 def save_ship(db, session_id, cwd=None, **fields):
@@ -522,28 +536,19 @@ def describe_ship(ship, messages, pages, mission_id):
     }
 
 
-def list_planets(db, ships, messages):
-    """The repos with a running ship or an open step, each with a number that stays its own: the order the log first saw them in.
-
-    A step about the machine has no planet: the map shows it at a starbase."""
-    repos = [row["planet"] for row in db.execute(
-        "SELECT COALESCE(NULLIF(repo, ''), 'unknown') AS planet, rowid AS place, 0 AS later FROM ships"
-        " UNION ALL SELECT repo, id, 1 FROM entries WHERE kind = 'step' AND repo != ? ORDER BY later, place", (MACHINE_PLACE,),
-    )]
-    shown = {ship["repo"] for ship in ships} | {message["repo"] for message in messages}
-    return [{"name": repo, "look": look} for look, repo in enumerate(dict.fromkeys(repos)) if repo in shown]
-
-
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
     messages = list_messages(db, rows)
-    missions = list_shown_missions(db)
+    missions = list_shown_missions(db) + list_starting_missions(db)
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
     ships = [
         describe_ship(row, [message for message in messages if message["session_id"] == session_id], list_pages(db, session_id), mission_ids.get(session_id))
         for session_id, row in rows.items()
     ]
-    return {"planets": list_planets(db, ships, messages), "ships": ships, "messages": messages, "missions": missions}
+    return {
+        "ships": ships, "messages": messages, "missions": missions,
+        "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
+    }
 
 
 def read_ship(db, session_id):
@@ -590,7 +595,7 @@ def read_last_report(db, session_id):
 # Steps only you can do
 
 
-def find_planet(db, session_id, cwd):
+def find_session_repo(db, session_id, cwd):
     ship = db.execute("SELECT repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
     repo = ship["repo"] if ship and ship["repo"] is not None else name_repo(cwd)
     return repo or "unknown"
@@ -719,7 +724,8 @@ def list_notice_sessions(db):
 # Missions
 
 
-MISSION_QUERY = "SELECT missions.*, COALESCE(ships.name, substr(lead, 1, 8)) AS lead_name FROM missions LEFT JOIN ships ON ships.session_id = lead"
+STARTING_LEAD = "a lead the bridge is starting"
+MISSION_QUERY = f"SELECT missions.*, COALESCE(ships.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name FROM missions LEFT JOIN ships ON ships.session_id = lead"
 
 
 def find_open_mission(db, name):
@@ -737,13 +743,40 @@ def find_led_mission(db, session_id):
     return db.execute(MISSION_QUERY + " WHERE lead = ? AND ended_at IS NULL ORDER BY missions.id DESC", (session_id,)).fetchone()
 
 
-def start_mission(db, session_id, name):
+def start_mission(db, session_id, name, leading=True):
     """Start a mission that you lead, or join the open one by that name, and return it."""
     if not find_open_mission(db, name):
         db.execute("INSERT INTO missions (name, lead, started_at) VALUES (?, ?, ?)", (name, session_id, time.time()))
     mission = find_open_mission(db, name)
+    if leading:
+        # The bridge's lead whose start variable never reached its hook still leads the mission it was started for.
+        db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = ''", (session_id, mission["id"]))
     join_mission(db, session_id, mission["id"])
-    return mission
+    return find_open_mission(db, name)
+
+
+def add_mission(db, name, repos):
+    """A mission the bridge starts: it has no lead until its lead's session starts and claims it."""
+    return db.execute("INSERT INTO missions (name, lead, repos, started_at) VALUES (?, '', ?, ?)", (name, json.dumps(repos), time.time())).lastrowid
+
+
+def claim_mission(db, session_id, mission_id):
+    # Only a mission still waiting for its lead, so a session that resumes or compacts stays on the mission it moved to.
+    if db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = '' AND ended_at IS NULL", (session_id, mission_id)).rowcount:
+        join_mission(db, session_id, mission_id)
+
+
+def save_mission_error(db, mission_id, error):
+    db.execute("UPDATE missions SET error = ? WHERE id = ?", (error, mission_id))
+
+
+def list_starting_missions(db):
+    running = "SELECT session_id FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left' ORDER BY joined_at"
+    return [
+        {"id": row["id"], "name": row["name"], "lead": None, "ships": [member["session_id"] for member in db.execute(running, (row["id"],))],
+         "repos": json.loads(row["repos"] or "[]"), "starting": True, "started_at": row["started_at"], "error": row["error"]}
+        for row in db.execute("SELECT * FROM missions WHERE lead = '' AND ended_at IS NULL ORDER BY id")
+    ]
 
 
 def join_mission(db, session_id, mission_id):
@@ -763,7 +796,7 @@ def list_missions(db):
     """Every open mission with its sessions, the first to join first."""
     missions = {}
     for row in db.execute(
-        "SELECT missions.id, missions.name, lead, COALESCE(leads.name, substr(lead, 1, 8)) AS lead_name, members.session_id,"
+        f"SELECT missions.id, missions.name, lead, COALESCE(leads.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name, members.session_id,"
         " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running"
         " FROM missions JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
         " LEFT JOIN ships AS leads ON leads.session_id = lead WHERE ended_at IS NULL ORDER BY missions.id, joined_at"
@@ -776,6 +809,6 @@ def list_missions(db):
 def list_shown_missions(db):
     """The open missions with a running session; one whose sessions all left shows again when one resumes."""
     return [
-        {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships}
-        for mission in list_missions(db) if (ships := [member["session_id"] for member in mission["members"] if member["running"]])
+        {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None}
+        for mission in list_missions(db) if mission["lead"] and (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]

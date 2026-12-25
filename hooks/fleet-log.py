@@ -159,6 +159,8 @@ def record_event(db, event):
         fleet_log.save_ship(db, session, status="working", in_turn=True)
     if name == "SessionStart":
         fleet_log.save_ship(db, session, cwd)
+        if os.environ.get("AGENTFLEET_MISSION", "").isdigit():
+            fleet_log.claim_mission(db, session, int(os.environ["AGENTFLEET_MISSION"]))
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
             fleet_log.save_ship(db, session, status="idle")

@@ -104,6 +104,45 @@ async function callBridge(path, body) {
   }
 }
 
+// Screenshots
+
+const PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const listEventPictures = event => [...((event.clipboardData || event.dataTransfer)?.files || [])].filter(file => PICTURE_TYPES.includes(file.type));
+const describePictures = pictures => (pictures.length ? `Screenshots: ${pictures.map(({ path }) => path).join(", ")}` : "");
+
+const readPicture = file => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = reject;
+  reader.readAsDataURL(file);
+});
+
+const REFUSED_PICTURE = "The bridge didn't save a screenshot: it takes PNG, JPEG, GIF and WebP pictures up to 11 MB.";
+
+/** Saves pictures on the bridge, where only you can read them, with each one's path and a preview, and counts the ones it refused. */
+async function savePictures(files) {
+  const saved = [];
+  for (const file of files) {
+    try {
+      const url = await readPicture(file);
+      const response = await callBridge("/api/attachments", { type: file.type, data: url.split(",")[1] });
+      if (response.ok) saved.push({ path: (await response.json()).path, url, name: file.name || "screenshot" });
+    } catch {
+      // An unreadable file or no answer from the bridge counts as refused.
+    }
+  }
+  return { saved, refused: files.length - saved.length };
+}
+
+function drawPictures(pictures, parent, remove) {
+  const list = makeElement("div", { class: "pictures" }, parent);
+  pictures.forEach((picture, index) => {
+    const item = makeElement("span", { class: "picture" }, list);
+    makeElement("img", { src: picture.url, alt: picture.name }, item);
+    makeButton("×", () => remove(index), { "aria-label": `Remove ${picture.name}`, "data-field": `remove picture ${index}` }, item);
+  });
+}
+
 const bridgeTabs = new BroadcastChannel("bridge-tabs");
 bridgeTabs.addEventListener("message", event => event.data === "anyone here?" && bridgeTabs.postMessage("here"));
 

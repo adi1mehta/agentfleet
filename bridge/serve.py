@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """The bridge: a local page with every session as a ship, what it waits on you for, and its conversation."""
 import argparse
+import base64
+import binascii
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import shlex
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -21,10 +25,10 @@ import transcript
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
 PAGE_FILES = (
-    "index.html", "bridge.css", "page.js", "map.js", "messages.js", "viewscreen.js", "conversation.js", "orders.js", "bridge.js",
-    "vendor/marked.umd.js", "vendor/purify.min.js",
+    "index.html", "bridge.css", "page.js", "strip.js", "messages.js", "pull-requests.js", "conversation.js", "orders.js", "new-mission.js",
+    "bridge.js", "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
-    "art/sky.png", "art/planets.png", "art/ships.png", "art/icons.png", "art/starbase.png",
+    "art/sky.png", "art/ships.png", "art/icons.png",
 )
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -49,6 +53,13 @@ ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
+PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+PICTURE_BYTES = 11_000_000
+LEAD_PROMPT = """{what}
+
+You lead the mission "{name}", which the user started on the bridge, in {repos}. Once its work is done, run `agentfleet mission end`."""
+UNTRUSTED_FOLDER = "Claude Code was never opened in {folder}, so it can't start a session there. Open it there once: cd {folder} && claude ."
+
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 
 {quote}
@@ -218,6 +229,55 @@ def open_pairing_link(link):
     else:
         target = lambda: webbrowser.open(link)
     threading.Thread(target=target, daemon=True).start()
+
+
+def find_attachments_folder():
+    return os.path.join(fleet_log.find_fleet_home(), "attachments")
+
+
+def save_attachment(content_type, data):
+    """Save a pasted picture where only you can read it, and return its path."""
+    try:
+        picture = base64.b64decode(data, validate=True)
+    except (binascii.Error, TypeError, ValueError):
+        return None
+    if content_type not in PICTURE_TYPES or not 0 < len(picture) <= PICTURE_BYTES:
+        return None
+    folder = find_attachments_folder()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    path = os.path.join(folder, secrets.token_hex(12) + PICTURE_TYPES[content_type])
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+        file.write(picture)
+    return path
+
+
+def write_lead_prompt(what, name, folders, attachments):
+    repos = [f"{repo} ({folder})" for repo, folder in folders.items()]
+    prompt = LEAD_PROMPT.format(what=what, name=name, repos=", ".join(repos[:-1]) + " and " + repos[-1] if len(repos) > 1 else repos[0])
+    return prompt + (f"\n\nScreenshots: {', '.join(attachments)}" if attachments else "")
+
+
+def start_lead(mission_id, name, folder, prompt):
+    """Start the lead in the background; its SessionStart hook reads the mission from the variable and claims it."""
+    attachments = find_attachments_folder()
+    os.makedirs(attachments, mode=0o700, exist_ok=True)
+    command = ["claude", "--bg", "--name", f"{name} lead", "--add-dir", attachments, "--", prompt]
+    try:
+        result = subprocess.run(
+            command, cwd=folder, env={**os.environ, "AGENTFLEET_MISSION": str(mission_id)}, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=120,
+        )
+        error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as failure:
+        error = str(failure)
+    if error and "not trusted" in error.lower():
+        error = UNTRUSTED_FOLDER.format(folder=shlex.quote(folder))
+    if error:
+        db = fleet_log.open_log()
+        with db:
+            fleet_log.save_mission_error(db, mission_id, error[-2000:])
+        db.close()
 
 
 def read_messages(session_id, **cursor):
@@ -433,7 +493,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], orders=[], briefings=[], missions=[])
+            state.update(messages=[], orders=[], briefings=[], missions=[], repos=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
@@ -484,6 +544,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
+        elif self.path == "/api/missions":
+            self.start_mission(body)
+        elif self.path == "/api/attachments":
+            path = save_attachment(body.get("type"), body.get("data"))
+            self.send_json(200, {"path": path}) if path else self.send_body(400, "text/plain", b"not a picture")
         elif MISSION_PATH.match(self.path):
             self.change_mission(*MISSION_PATH.match(self.path).groups())
         elif BRIEFING_PATH.match(self.path):
@@ -563,6 +628,35 @@ class BridgeHandler(BaseHTTPRequestHandler):
             db.close()
             return 200 if told else 409
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
+
+    def start_mission(self, body):
+        name, what, repos, attachments = (body.get(key) for key in ("name", "what", "repos", "attachments"))
+        db = fleet_log.open_log()
+        known = {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
+        folder = os.path.realpath(find_attachments_folder())
+        valid = (
+            isinstance(name, str) and 0 < len(name.strip()) <= 200 and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
+            and isinstance(repos, list) and repos and all(isinstance(repo, str) and repo in known for repo in repos)
+            and isinstance(attachments or [], list) and all(
+                isinstance(path, str) and os.path.dirname(os.path.realpath(path)) == folder and os.path.isfile(path) for path in attachments or []
+            )
+        )
+        if not valid:
+            db.close()
+            self.send_body(400, "text/plain", b"bad request")
+            return
+        name, folders = name.strip(), {known[repo]: repo for repo in dict.fromkeys(repos)}
+        try:
+            with db:
+                mission_id = fleet_log.add_mission(db, name, list(folders))
+        except sqlite3.IntegrityError:
+            self.send_body(409, "text/plain", b"a mission by that name is open")
+            return
+        finally:
+            db.close()
+        prompt = write_lead_prompt(what.strip(), name, folders, attachments or [])
+        threading.Thread(target=start_lead, args=(mission_id, name, next(iter(folders.values())), prompt), daemon=True).start()
+        self.send_json(200, {"id": mission_id})
 
     def change_mission(self, mission_id, change):
         if change == "briefing":

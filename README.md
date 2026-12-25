@@ -2,7 +2,7 @@
 
 <p align="center"><img src="https://media.giphy.com/media/eNjn0dffKMVzWJJrXH/giphy.gif" width="360" alt="Kirk buried in tribbles"><br><sub>GIFs from the official Star Trek channel on GIPHY</sub></p>
 
-One set of instructions, skills and hooks for every Claude Code and Codex session you run, and a bridge: a local page with a map of your sessions and an inbox for what they need from you, so no question gets buried while five sessions run.
+One set of instructions, skills and hooks for every Claude Code and Codex session you run, and a bridge: a local page with your sessions grouped by mission and what each mission needs from you, so no question gets buried while five sessions run.
 
 ## Install
 
@@ -29,7 +29,7 @@ To update, `git pull` in the clone; Codex also needs `./setup --host codex` agai
 python3 bridge/serve.py
 ```
 
-Start it yourself, in your own terminal: it opens its page in your default browser, which lets that browser answer, and each restart pairs that browser again. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Each repo is a planet and each Claude Code session a ship at it. The list beside the map holds their questions, the steps only you can do, pull requests and reports; click a planet or a ship and the map zooms to it and the list shows only its messages. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
+Start it yourself, in your own terminal: it opens its page in your default browser, which lets that browser answer, and each restart pairs that browser again. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Each Claude Code session is a ship, and the ships on one piece of work are a mission. The list holds the missions by what waits on you: questions, the steps only you can do, pull requests and reports; open one to read its briefing and answer what waits. New mission starts a lead session in the background, with screenshots if you paste them. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
 
 ## Prime directives
 

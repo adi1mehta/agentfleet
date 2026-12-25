@@ -1,42 +1,50 @@
 # The bridge
 
-The bridge is a local page with a pixel map of your Claude Code sessions, an inbox for what they need from you, and a box to send each one orders. Each repo is a planet, and each session is a ship at it. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701); it opens its page in your default browser. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
+The bridge is a local page for the missions your Claude Code sessions work on: a strip of every ship grouped by mission, a list of missions by what waits on you, and a reader with the mission you opened, its messages and a box to send orders. Each session is a ship, at the repo it works in. New mission starts a lead session in the background, without a terminal. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701); it opens its page in your default browser. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
 
 ## The bridge pairs your default browser each time it starts
 
-Each start makes a one-time link, `http://127.0.0.1:1701/#pair=<code>`, opens it in your default browser and prints it. The page that opens it trades the code for the bridge's key, and the address bar drops back to `http://127.0.0.1:1701/`. A bridge tab already open in that browser reads the key from the browser's storage, so it is paired again too, and the new tab then closes itself if the browser lets it. An unpaired page shows the map and a list of ships with their repos and states under "This browser isn't paired": no messages, conversations or answers.
+Each start makes a one-time link, `http://127.0.0.1:1701/#pair=<code>`, opens it in your default browser and prints it. The page that opens it trades the code for the bridge's key, and the address bar drops back to `http://127.0.0.1:1701/`. A bridge tab already open in that browser reads the key from the browser's storage, so it is paired again too, and the new tab then closes itself if the browser lets it. An unpaired page shows the strip and the list of missions with their ships, repos and states under "This browser isn't paired": no messages, conversations, answers or New mission.
 
 The link works once. To keep the bridge in another browser, start it with `BROWSER='open -a <App> %s'`; to open the link yourself, as over SSH, start it with `BROWSER=true`, which opens nothing, and open the printed link.
 
-## One ship can have several messages open at once
+## The list holds missions, by what waits on you
 
-The list on the left holds every open message. Its groups show in this order:
+A session on no mission is a mission of one, named after its ship. The list on the left holds every mission in this order, and the search box above it keeps the missions that have every word you type in their name, a ship's name or repo, or the text of what waits on you, such as a pull request's description.
 
-| Group | Holds | Order |
+| Place | Missions | Order among them |
 |---|---|---|
-| Hailing you | Each question, picker and permission prompt that has stopped a ship | Longest wait first |
-| Your steps | Each thing a session found that only you can do, such as revoking a key; it stays until you do it, also after its ship left | Longest wait first |
-| Asking to dock | Each open pull request a ship created, from the ship's next report, with how it stands on GitHub | Longest wait first |
-| Reports in | Each turn's final message you haven't read; a ship's reports, or those of the ships on a mission, share one row with "+3 earlier" until you zoom to a ship, and that row is their briefing once there is one | Newest first |
+| Your steps | A row of the steps no running session waits on, such as one whose ship left; steps about this machine go here too | First, while there is one |
+| Starting | A mission you started whose lead hasn't joined yet, or whose lead couldn't start | As you started them |
+| Waiting on you | A mission with a hail, then a step, then a docking request | Longest wait first |
+| Reports in | A mission with reports you haven't read | Newest report first |
+| Quiet | Nothing waits on you; the row is dimmed | Missions with a lead, then missions of one |
 
-A hail's row leads with the picker's short label and its question. A report's row shows its first sentence and how the text goes on. The tabs above the list show one group at a time, and the search box keeps the messages that have every word you type in their text, ship or repo, or in a pull request's description.
+Each row has the mission's name, a mark for each kind of message waiting, who leads it and where its ships are, and the first line of its briefing or of what waits longest. The strip above shows the same missions left to right, each ship a button colored by its state: red while anything of it waits on you. Clicking a mission's name there opens it, and clicking a ship opens its mission and its conversation.
 
-## Clicking a planet or a ship zooms the map and filters the list
+## Opening a mission shows its briefing and what waits on you
 
-Click one on the map, or its name in a message. The map zooms to it, and the list, the counts and the search cover only that planet or ship. The path in the map's corner, such as "All planets", "api", "checkout", zooms back out. A ship stays at its repo's planet in every folder of the repo and in the worktrees under its `.claude/worktrees/`. A planet with an open step stays on the map when no ship is there, and a step about the machine shows at a starbase in the map's top left corner. A planet keeps its look while other ships come and go, and a ship's engine burns while it is under way.
+The reader shows the mission you opened, or the first in the list until you open one:
 
-## A message opens as its own block
+| Part | Shows |
+|---|---|
+| Heading | Its name, who leads it and where its ships are |
+| Ships | A chip for each ship with its role and state; clicking one opens its conversation |
+| Briefing | The mission's briefing, or for a mission of one its ship's, with the day's reports folded under it, one click each, and any unread report it doesn't cover, such as an API error; with no briefing yet, the reports since you looked |
+| Waits on you | Its hails, steps and docking requests, each opening in the reader where you answer it |
+| End mission | Ends it; a mission of one has "Open the conversation" instead |
+| Order box | Sends to its lead, and says so |
 
-- **What opens by itself:** the first hail, step or docking request, when nothing else is open, you aren't typing an order and you haven't zoomed to a mission. A report never does, since opening it is what marks it read.
+- **Nothing opens by itself.** A message opens when you click it, in the mission's place, with "Back to Account pages" above it. Answering it opens the mission's next hail, step or docking request, and once none is left, the mission again.
+- **Reports count as read once you leave the mission,** for another mission or Today, after you opened it. The mission the reader shows before you open any isn't marked, and sending its lead a prompt reads them too.
 - **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
-- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next. The same happens when the pull requests and pages above it, or the viewscreen above a conversation, appear, change size or go.
-- **Reports:** zoom to a ship, click several, and each opens beside the rest. When you open another ship's message or zoom away, the ones you opened count as read and the others stay. "Mark read" and "Mark all 5 read" clear them without opening.
-- **Undo** shows under the list after you dismiss a message or use a "Mark" button, until you open another message or change tabs. A report you have read is still in its ship's conversation.
-- **"Open the conversation"** puts the ship's conversation in the map's place, with its hails at the end.
+- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next. The same happens when the pull requests and pages above it appear, change size or go, and on a mission's page when a row in "Waits on you" comes or goes.
+- **Undo** shows under the list after you dismiss a message, until you open another message. It puts the message back and opens it again, unless you went to another message or mission meanwhile.
+- **"Open the conversation"** puts the ship's conversation in the reader, with its hails at the end, beside the list.
 
 ## A briefing folds a ship's reports of the day into one
 
-Once a ship has two reports in a day, the bridge writes it a briefing, and the ship's row in the list says "Briefing" with its first sentence. Opening it shows:
+Once a ship has two reports in a day, the bridge writes it a briefing, and its mission's row in the list shows the briefing's first sentence. Opening the mission shows:
 
 | Part | Says | Comes from |
 |---|---|---|
@@ -44,48 +52,62 @@ Once a ship has two reports in a day, the bridge writes it a briefing, and the s
 | Where it stands | What is done, what is in progress and what it waits on | The model |
 | Waits on you | The ship's hails, steps and pull requests, each opening where you answer it | The fleet log |
 
-Under it is every report of the day, folded, one click each. Opening the briefing counts its reports as read once you go to another ship or zoom away, as opening a report does; they stay under the briefing, which zooming to the ship shows again. Sending the ship a prompt reads them too, and the briefing stays.
+Under it is every report of the day, folded, one click each. Opening the mission counts its reports as read once you go to another mission; they stay under the briefing, which opening the mission shows again. Sending the ship a prompt reads them too, and the briefing stays.
 
 | When | What happens |
 |---|---|
 | A ship's second report of the day arrives | The bridge starts its briefing; one report alone shows as itself |
 | More reports arrive | The briefing is rewritten at most every 30 minutes, and only when new reports came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
-| You open the briefing, or zoom to its ship, while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
+| You open its mission while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
 | The new reports change nothing you need, such as notes that the ship waits for its tests | The briefing stays as it was |
 | A pull request of the ship merges or closes, or a step it waits on is done or closed | The next update gets it from the fleet log |
 | A new day starts | Today's briefing starts from yesterday's last one and takes in the reports, merges and steps that came after it, so open work carries over; until a ship has two reports today, its reports show as themselves |
 | The model call fails, offline or at your plan's limit | The last briefing stays with "Not updated since 10:30" and why; it's tried again 30 minutes later, or when you open it |
 
-The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each ship, or each mission, has one model session a day, resumed with only its new reports. A briefing knows only what the reports and the log say, and may repeat words a report quotes, such as a pull request description; it goes only to the paired page.
+The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each ship, or each mission, has one model session a day, resumed with only its new reports. A mission still starting gets none until its lead joins; its page lists its ships' unread reports. A briefing knows only what the reports and the log say, and may repeat words a report quotes, such as a pull request description; it goes only to the paired page.
 
 ## A mission shows the sessions on one piece of work as one
 
-When your prompt says a session leads a mission, it runs `agentfleet mission 'Account pages'` and tells each session it hands work to to run `agentfleet mission join 'Account pages'`. Ships on no mission work as above.
+You start a mission with New mission on the bridge, or a session you tell to lead one runs `agentfleet mission 'Account pages'` and tells each session it hands work to to run `agentfleet mission join 'Account pages'`.
 
 | Who acts | Where | What happens |
 |---|---|---|
 | The lead runs `agentfleet mission 'Account pages'` | Its terminal | The mission starts with it as lead, and the command prints how the others join. A name that is already open joins that mission instead and says who leads |
 | A session runs `agentfleet mission join 'Account pages'` | Its terminal | It's on the mission, and its reports count toward the mission from now. A session is on one mission at a time, so joining another moves it. A name that isn't open fails and lists the open missions |
 | A session runs `agentfleet missions` | Its terminal | Each open mission with its lead and ships, "(left)" after one that exited |
-| The mission's ships report | The list | Their reports share one row, with "on Account pages" after the ship. Once the mission has two reports, the row is its briefing, written from all of its ships' reports since each joined, with the ship of each; its ships get no briefing of their own |
-| You click "on Account pages", in a row or under a ship's name | The list and the reader | The list, its counts and the search cover only the mission's ships, and the path says "The mission Account pages". The reader shows its lead and ships, its briefing and End mission, and nothing opens by itself until you pick a message. The order box under it sends to the lead, and says so. The map shows every planet |
-| You zoom to a ship on a mission | The map and the reader | The line under its name names the mission, in place of your last orders, and leads to it. The reader shows the mission's briefing, but its report list and Mark all read cover only that ship's reports |
+| The mission's ships report | The list | Their reports go to the mission's row, with the ship before each. Once the mission has two reports, it has a briefing, written from all of its ships' reports since each joined, with the ship of each; its ships get no briefing of their own |
+| You open the mission, in the list or the strip | The reader | Its lead and ships, its briefing, what waits on you and End mission. The order box under it sends to the lead, and says so |
 | A pull request of a ship on the mission merges or closes | The ship and the lead | The ship gets its notice as always. The lead gets a line with the ship and the link, to update its plan; it cleans up nothing. Every notice the lead gets, its own pull requests' included, ends by asking it to run `agentfleet mission end` once the mission's work is done |
 | The lead runs `agentfleet mission end` | Its terminal | The mission ends as with End mission; a lead that moved to another mission still ends the one it leads. Another session on the mission that runs it is told who leads, and the mission stays open |
-| A ship on the mission exits, and maybe resumes | The list | It stays on the mission, and its reports stay in the mission's row. While none of the mission's ships runs, the mission is hidden, and it shows again when one resumes |
-| You press End mission | The reader | The mission ends, and its ships' reports go back to their own rows and briefings. Starting a mission by the same name starts a new one |
+| A ship on the mission exits, and maybe resumes | The list | It stays on the mission, and its reports stay with the mission. While none of the mission's ships runs, the mission is hidden, and it shows again when one resumes |
+| You press End mission | The reader | The mission ends, the reports you opened on it count as read, and each of its ships becomes a mission of one with its own briefing. Starting a mission by the same name starts a new one |
+
+## New mission starts its lead in the background
+
+New mission at the top opens a form: what the mission is for, its repos, its name, and screenshots.
+
+| Who acts | Where | What happens |
+|---|---|---|
+| You type what it's for | The form | The name fills in from its first sentence, until you type a name yourself |
+| You pick repos | The form | The repos list every repo a session ran in, newest first. The form shows the folder the lead starts in, the first one you pick, and its first prompt names the others' folders |
+| You paste or drop screenshots | The form | Each is saved in `~/.agentfleet/attachments/`, readable only by you, and shows as a thumbnail with × to remove it. Start mission waits while one is saving. When the bridge refuses one, such as a picture over 11 MB, the form says so and leaves it out |
+| You press Start mission | The bridge | The mission shows as "Starting" in the strip and the list, and opens. The bridge runs `claude --bg` in the first repo with what you typed, the repos and the screenshots' paths as its first prompt, and the lead joins the mission as its lead within seconds |
+| A mission by that name is open, or something is missing | The form | It says so and starts nothing |
+| Claude Code was never opened in the first repo, or `claude --bg` fails | The reader | The mission says "Its lead didn't start" with why, such as `cd ~/projects/web && claude .` to open the folder once; Dismiss drops it |
+
+A screenshot pasted or dropped on a ship's order box goes with the order the same way: a thumbnail above the box until you send, and the order ends with the screenshots' paths. Send and Enter wait while one is saving, and a refused one is left out with a note under the box.
 
 ## Today writes the day's summary
 
-The Today button next to the summary at the top shows, across ships, what merged or closed today, the steps done and still open, and what waits on you, all from the fleet log, under a few sentences the model writes from each ship's or mission's briefing and the reports newer than it, or its reports when it has none. A ship's reports from after it joined an open mission go in with the mission's. Pressing Today again while it's being written does nothing. A day with no report, merge, close or done step says so without a model call. The summary is written only when you press the button.
+The Today button next to the summary at the top shows, across ships, what merged or closed today, the steps done and still open with their numbers, and what waits on you, all from the fleet log, under a few sentences the model writes from each ship's or mission's briefing and the reports newer than it, or its reports when it has none. A ship's reports from after it joined an open mission go in with the mission's. Pressing Today again while it's being written does nothing. A day with no report, merge, close or done step says so without a model call. The summary is written only when you press the button.
 
 ## A ship's pull requests and pages show above its messages
 
 Above a message or a conversation, the reader has a button for each pull request the ship has open, except one already open in the reader, with how it stands. Beside them are links to the two pages the ship made or changed last, each opening in a new tab; "+3 pages" lists the rest until the reader shows another ship. Pages show only there: they add nothing to the list or its counts.
 
-- **A pull request's button opens the viewscreen in the map's place:** its title, "Open on GitHub", how it stands, its size, what other ships last said about it, and its description. The message stays below it, and a conversation goes under it. It closes with ×, a second click on the button, zooming, opening another ship's message or that pull request's own card, or the pull request leaving the list. Up to 900 pixels wide, the button opens the pull request's card in the message's place instead.
+- **A pull request's button opens it in the reader,** as its row in the mission does: its title, "Open on GitHub", how it stands, its size, what other ships last said about it, and its description, with "Back to Account pages" above it.
 - **What other ships said:** each other ship's latest report or question, since the pull request opened, that names it by link or `repo#N`, also once read or after that ship left. Only the paragraphs, or the list items, that name it show.
-- **How it stands** shows on its button, its row in the list and its card, as the first label that fits. Nothing shows until GitHub first answers, and the ship isn't told about failed checks.
+- **How it stands** shows on its button, its row in the mission and its card, as the first label that fits. Nothing shows until GitHub first answers, and the ship isn't told about failed checks.
 
 | Label | When |
 |---|---|
@@ -100,21 +122,21 @@ Above a message or a conversation, the reader has a button for each pull request
 
 | You see | It comes from | It clears when |
 |---|---|---|
-| A ship on the map | `claude agents --json`, read every few seconds, and the `SessionStart` hook | The session exits (`SessionEnd`) or drops out of `claude agents`; its log stays, so a resumed session that still has a pull request open asks to dock again |
-| A ship under way, with your prompt's first line when you zoom to it | `UserPromptSubmit`; a prompt that a background task or another session sent starts a turn without replacing your line or reading the reports | The turn ends (`Stop`) and no background task runs |
+| A ship in the strip | `claude agents --json`, read every few seconds, and the `SessionStart` hook | The session exits (`SessionEnd`) or drops out of `claude agents`; its log stays, so a resumed session that still has a pull request open asks to dock again |
+| A ship under way, with your prompt's first line on its mission's row | `UserPromptSubmit`; a prompt that a background task or another session sent starts a turn without replacing your line or reading the reports | The turn ends (`Stop`) and no background task runs |
 | A question hail | `Stop` reads the turn's final message: the text under a Questions heading, a numbered line ending in "?" in its last section, or a last paragraph ending in "?". The first time, the ship goes back to ask with a picker instead, so the hail shows only when it left the question in its text again | You send the session an order or your next prompt, answer a picker it opens, or dismiss it; it ends another turn on a question; or it exits. A turn that a background task or another session started leaves it open |
 | A picker hail, with each question, its short label and its options | `PreToolUse` on `AskUserQuestion` | You send an answer or dismiss it on the bridge, it's answered or fails in the terminal (`PostToolUse`, `PostToolUseFailure`), the next prompt, or the turn ends |
 | A permission hail naming the tool and its command, file or URL | `PermissionRequest`; a `permission_prompt` `Notification` adds one only when no picker or permission hail is open | You allow, deny or dismiss it on the bridge, the tool runs or fails, the next prompt, or the turn ends; the same request asked again replaces it. An agent's prompt stays through its ship's prompts and turns, and clears at the end of a turn by which the agent has stopped |
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
 | A step, with how to do it, what you should see after and the ships waiting on it | A session that runs `agentfleet step`, also while the bridge is off; `agentfleet step join` adds a ship | You press Done or Dismiss, a session closes it with `agentfleet step close`, or the last ship waiting on it leaves with `agentfleet step leave`. Reading it, your prompts, a ship's exit and a restart of the bridge leave it |
 | A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link. When the output kept no link, as with `\| tail -1`, the hook asks `gh pr view` for the open pull request of the command's `--head` branch in its `--repo`, if GitHub made it in the last 10 minutes. It asks from the folder of the last `cd` before `gh pr create` in the command, or else from the session's folder, so it finds a pull request a ship opened in another repo. Its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
-| A mission, with "on Account pages" after each of its ships | `agentfleet mission` and `agentfleet mission join` | You press End mission, or its lead runs `agentfleet mission end`; it's hidden while none of its ships runs |
+| A mission in the strip and the list | New mission, or `agentfleet mission` and `agentfleet mission join` | You press End mission, or Dismiss on one whose lead didn't start, or its lead runs `agentfleet mission end`; it's hidden while none of its ships runs |
 | "From the bridge" above a ship's order box, with the links of its pull requests that merged or closed | The check that finds a pull request merged or closed, for the session that opened it and for its mission's lead, each when a hook of theirs waits for orders | The ship takes it when its turn ends, after any order you typed; you press ×; or, when the session exits or an API error ends its turn first, it moves under the list as "Not taken" until you dismiss it |
 | A check above a ship's order box, "Queued" or "Sending" | You press Done on a step the ship waits on, when a hook of the ship waits for orders | As a notice, after any notice; × puts the step back in the list |
 | "From the bridge" with a step another session closed, and its reason | `agentfleet step close`, for each other ship waiting on the step whose hook waits for orders | As a notice |
 | How a pull request stands, its size and description | `gh pr view`, with its title and then about once a minute | Each check replaces it; a check that fails keeps the last answer |
-| A page link above a ship's messages | `PostToolUse` on a Claude tool that creates or changes a page: `Artifact`, or an MCP tool ending in `publish_files`, `publish_version`, `edit_version` or `create_from_type`, whose result has the page's link, title and version. Only `https://claude.ai/` links show | Never; it shows while its ship is on the map. A change moves the page to the front, also one whose result leaves out the title because others wrote part of the page |
-| A report | `Stop`: a final message with no question, or one that goes back to the ship because it leaves you a step; or `StopFailure`: the API error that ended the turn, as a report of its own | You leave its ship after opening it, mark it read, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits. An API error also leaves when its ship starts another turn, whoever starts it: you, a background task, another session or the bridge. The fleet log keeps it, and the ship's other reports stay |
+| A page link above a ship's messages | `PostToolUse` on a Claude tool that creates or changes a page: `Artifact`, or an MCP tool ending in `publish_files`, `publish_version`, `edit_version` or `create_from_type`, whose result has the page's link, title and version. Only `https://claude.ai/` links show | Never; it shows while its ship is in the strip. A change moves the page to the front, also one whose result leaves out the title because others wrote part of the page |
+| A report | `Stop`: a final message with no question, or one that goes back to the ship because it leaves you a step; or `StopFailure`: the API error that ended the turn, as a report of its own | You leave its mission after opening it, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; the pull request it names (by link, `repo#N` or `#N`) merges or closes; or the session exits. An API error also leaves when its ship starts another turn, whoever starts it: you, a background task, another session or the bridge. The fleet log keeps it, and the ship's other reports stay |
 
 ## Steps only you can do wait for you
 
@@ -132,12 +154,13 @@ agentfleet step close 15 'The key expired by itself'
 
 | You or a session | What you see after |
 |---|---|
-| A session files a step | It joins "Your steps" at its planet, or "on this machine" with `--machine`, which the map shows at a starbase in its top left corner. The session gets its number, every other open step on this machine, and how to join one and leave its own as the same |
+| A session files a step | It waits on its ship's mission, at its repo, or "on this machine" with `--machine`. Once no running ship waits on it, it moves to the "Your steps" row at the top of the list. The session gets its number, every other open step on this machine, and how to join one and leave its own as the same |
 | A session runs `agentfleet steps` | Every open step on this machine, by repo and then "This machine", with how to do it, what to see after and the ships waiting on it; a ship that left shows "(left)" |
 | A session joins a step, with `agentfleet step join 12` or by filing a title already open at the same place | Its ship joins the step's waiting ships, and filing also gives the step its text. The step keeps its place and age |
 | A session leaves a step with `agentfleet step leave 12 'why'` | Its ship is off the step. When it was the last one, the step closes with that reason |
 | A ship waiting on a step exits | The step stays, and its card shows that ship struck through, "(left)" |
 | A session ends its turn with a step in its reply, didn't run the command in that turn and waits on no step | The ship goes back once to file it, and the list still shows the reply. A ship with nothing to file says so |
+| You look at a step | Its number shows on its row, as "Step 12 · checkout at api", and on its page, so the number a session names in a report is the one you see; searching the number finds its mission |
 | You open a step | How to do it, what you should see after, the ships waiting on it, and which of them will check: each whose hook takes orders from the bridge, with why the others won't. Each command in backticks and each address has a Copy button, which copies exactly the text shown. An address that could read as another site, for example through a lookalike letter, shows as the browser opens it |
 | You press Done | The step leaves the list, and each waiting ship that takes orders gets one to check it: at once, or "Queued" until its turn ends. The checks wait in the fleet log, so a restart of the bridge keeps them |
 | A ship checks and it isn't right | The ship files the step again with what it found, which is a new step; the other ships' checks still go |
@@ -165,7 +188,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 
 ## Answering from the bridge
 
-- **A picker** shows each question with its options and what each means; "(pick any)" marks a multi-select question. Type in the box under a question to give your own answer, or to ask something back: for a single-choice question it replaces the option you picked, for a multi-select one it joins them. Enter sends, and Shift+Enter starts a new line. Send stays greyed out until every question has an answer, and what you typed stays while you look at other messages. The card says "Sent" until the ship takes the answer, then the next hail or docking request opens. The session gets your answer as if you had picked it in the terminal.
+- **A picker** shows each question with its options and what each means; "(pick any)" marks a multi-select question. Type in the box under a question to give your own answer, or to ask something back: for a single-choice question it replaces the option you picked, for a multi-select one it joins them. Enter sends, and Shift+Enter starts a new line. Send stays greyed out until every question has an answer, and what you typed stays while you look at other messages. The card says "Sent" until the ship takes the answer, then the mission's next hail, step or docking request opens. The session gets your answer as if you had picked it in the terminal.
 - **A permission prompt** shows the session's description and the tool's full input: a `Bash` command in full with any other settings under it (such as `run_in_background`), any other tool's input as JSON. Characters that are invisible, look like a space or reorder the text around them show as their code, such as `\u{202e}`. Allow runs it once; Deny tells the session "The user denied this on the bridge." Neither changes the session's permission rules.
 - **Dismiss** takes a hail, a step or a pull request off the bridge without answering it. A picker or permission prompt stays open in the terminal, and its waiting hook stops, so after Undo you answer it there; a pull request stays open on GitHub.
 - **The terminal still works.** The prompt is on screen there the whole time; answering it there clears the hail and stops the waiting hook.
@@ -173,7 +196,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 
 ## Sending orders
 
-The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or that you zoomed to; zoomed to a mission, its lead. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. An order sent while a step is open starts with the step it answers, `About step 12, "Revoke the test API key":`, since the ship may have filed it long before. It goes to the ship you zoomed to if that ship waits on the step, else to the session that wrote the step's text, else to any waiting ship that takes orders. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, the same in every tab and after a reload.
+The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or the lead of the mission you opened. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. An order sent while a step is open starts with the step it answers, `About step 12, "Revoke the test API key":`, since the ship may have filed it long before. It goes to a ship of the mission you opened it from if one waits on the step, else to the session that wrote the step's text, else to any waiting ship that takes orders. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, the same in every tab and after a reload.
 
 | You see | It means |
 |---|---|
@@ -205,7 +228,7 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **A prefixed command isn't recognized as creating a PR,** for example `timeout 30 gh pr create`.
 - **A bare `#N` in a report counts as the ship's pull request with that number,** whichever repo was meant, so the report is read when that one merges.
 - **A step is noticed in a reply only when its wording is clear,** such as "Your steps:" over something to revoke, or a command to type after "!". Others stay in the report.
-- **Two repos whose folders have the same name are one planet,** so a step with the same title in both is one step, with the text of the last one filed.
+- **Two repos whose folders have the same name are one repo,** so a step with the same title in both is one step, with the text of the last one filed.
 - **A command run together with others can need your approval,** for example `agentfleet steps; echo "$?"`. By itself it never does.
 - **A pull request leaves the list with its ship.** It comes back if you resume the session, and so do the ship's pages.
 - **A ship is told about its pull request only if a hook of it waits for orders when the bridge sees it merge or close.** A session that has exited, or runs in an editor, isn't told, also once you resume it or a hook starts later. Only the session that opened the pull request is told, and the lead of its mission.
@@ -215,9 +238,10 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **Denying a background agent's prompt in the terminal leaves its hail** until the agent stops and its ship's next turn ends.
 - **Pressing Esc while a background task runs** leaves the ship under way until the task or its next turn ends.
 - **Denying in the terminal, or pressing Esc,** leaves the hail until your next prompt or the turn ends.
-- **Closing the tab leaves the reports you opened unread,** since only going to another ship or zooming away marks them.
+- **Closing the tab leaves the reports you opened unread,** since only going to another mission marks them.
 - **Undo can bring back a hail you have since answered in the terminal.** It clears with your next prompt, or you dismiss it again.
 - **A `claude -p` run that hits a permission prompt can wait while the bridge runs,** until you answer it on the bridge or the bridge marks its ship gone. With no bridge it is denied at once.
+- **A lead started from the bridge needs its first repo opened in Claude Code once,** in a terminal, since `claude --bg` won't start in a folder you never trusted.
 - **The pairing link doesn't stop everything:** see `docs/architecture.md` for what it leaves open.
 
 ## Checking a change

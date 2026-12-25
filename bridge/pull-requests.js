@@ -8,7 +8,7 @@ const PULL_REQUEST_STATES = [
   [() => true, "plain", () => "Ready for review"],
 ];
 
-const findReaderSession = () => view.talking || view.open?.session_id || view.session;
+const findReaderSession = () => view.talking || view.open?.session_id;
 
 /** How a pull request stands, once GitHub has answered about it. */
 function drawPullRequestState({ options: details }, parent, describe = label => label) {
@@ -40,21 +40,9 @@ function drawPullRequestDetails(pullRequest, parent) {
 
 // Above a message: what its ship made
 
-function showPullRequest(pullRequest) {
-  if (matchMedia("(max-width: 900px)").matches) {
-    openMessage(pullRequest);
-    return;
-  }
-  view.screen = view.screen === pullRequest.id ? null : pullRequest.id;
-  findElement("viewscreen").scrollTop = 0;
-  drawBridge();
-}
-
 function drawShipLinks(box, pullRequests, pages) {
   for (const pullRequest of pullRequests) {
-    const link = makeButton(undefined, () => showPullRequest(pullRequest), {
-      class: "ship-link", "aria-pressed": String(view.screen === pullRequest.id), title: pullRequest.title, "data-field": `link ${pullRequest.id}`,
-    }, box);
+    const link = makeButton(undefined, () => openMessage(pullRequest), { class: "ship-link", title: pullRequest.title, "data-field": `link ${pullRequest.id}` }, box);
     makeElement("span", { class: "icon dock", "aria-hidden": "true" }, link);
     makeElement("b", { text: `PR ${pullRequest.url.split("/").pop()}` }, link);
     drawPullRequestState(pullRequest, link);
@@ -75,30 +63,11 @@ function drawShipLinks(box, pullRequests, pages) {
   }
 }
 
-// In the map's place: one of those pull requests
-
-function drawScreen(screen, pullRequest) {
-  const bar = makeElement("div", { class: "screen-bar" }, screen);
-  makeElement("h2", { text: pullRequest.title }, bar);
-  drawGitHubLink(pullRequest, bar);
-  makeButton("×", () => {
-    view.screen = null;
-    drawBridge();
-    findElement("ship-links").querySelector(`[data-field="link ${pullRequest.id}"]`)?.focus();
-  }, { "aria-label": "Close", "data-field": "close-screen" }, bar);
-  drawPullRequestDetails(pullRequest, makeElement("div", { class: "message" }, screen));
-}
-
-function drawViewscreen() {
+function drawLinks() {
   const session = findReaderSession(), openCard = view.talking ? null : view.open?.id;
   if (view.allPagesOf !== session) view.allPagesOf = null;
   const pullRequests = listShipMessages(session).filter(({ id, kind }) => kind === "pr" && id !== openCard);
-  const pullRequest = pullRequests.find(({ id }) => id === view.screen);
-  if (!pullRequest) view.screen = null;
   // Any local process can write the fleet log, so a page's title links only to where Claude's pages are.
   const pages = (findShip(session)?.pages || []).filter(({ url }) => url.startsWith("https://claude.ai/"));
-  redrawElement("ship-links", [view.screen, view.allPagesOf === session, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages));
-  document.querySelector("main").toggleAttribute("data-screen", Boolean(pullRequest));
-  findElement("viewscreen").hidden = !pullRequest;
-  redrawElement("viewscreen", pullRequest, screen => pullRequest && drawScreen(screen, pullRequest));
+  redrawElement("ship-links", [view.allPagesOf === session, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages));
 }
