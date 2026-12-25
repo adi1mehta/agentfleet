@@ -4222,6 +4222,7 @@ def test_the_lead_ends_its_mission_and_no_other_session_can(fleet):
         assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2"])]
         assert fleet.run_command("mission", "end") == (0, "You ended the mission Account pages.\n")
         assert read_missions(bridge) == []
+        assert fleet.run_command("mission", "end") == (1, "This session isn't on an open mission.\n")
 
 
 def test_the_leads_line_waits_for_its_turn_and_you_can_take_it_back(fleet):
