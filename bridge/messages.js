@@ -78,6 +78,7 @@ function drawStepText(title, text, card) {
 }
 
 function drawStep(card, actions, step, waiting) {
+  makeElement("p", { class: "kicker", text: `Step ${step.id}` }, card);
   makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
   drawStepText("How", step.options.how, card);
   drawStepText("What you should see after", step.options.check, card);

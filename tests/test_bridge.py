@@ -3397,8 +3397,11 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         page.context.grant_permissions(["clipboard-read", "clipboard-write"])
         card = page.locator("#card")
         expect_text(page.locator("#summary"), "Waiting on you: 2 steps.")
+        revoke, create = list_steps(bridge.read_fleet())
         open_mission(page, "checkout")
+        expect_text(page.locator(".row", has_text="Revoke the test API key").locator(".row-source"), f"Step {revoke['id']} · checkout at api")
         page.locator(".row-title", has_text="Revoke the test API key").click()
+        expect_text(card.locator(".kicker"), f"Step {revoke['id']}")
         expect_text(card, "The key is listed as revoked")
         expect_text(card, "Nobody checks it when you press Done. checkout can't take orders right now.")
         page.get_by_role("button", name="Copy cloud login --profile staging").click()
@@ -3414,8 +3417,9 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         assert page.evaluate("navigator.clipboard.readText()") == "make\\u{202e}tset"
         page.locator("#search").fill("stage tset")
         wait_for_missions(page, "search")
+        page.locator("#search").fill(str(create["id"]))
+        wait_for_missions(page, "search")
 
-        _, create = list_steps(bridge.read_fleet())
         fleet.run_command("step", "close", str(create["id"]), "It exists already")
         card.get_by_text("Done, dismissed or closed by a session").wait_for()
         assert page.get_by_role("button", name="Done", exact=True).count() == 0

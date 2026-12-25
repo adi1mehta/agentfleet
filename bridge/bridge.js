@@ -64,7 +64,7 @@ const findStepShip = step => {
 
 function describeMessageText(message) {
   const ship = findShip(message.session_id);
-  const details = message.kind === "step" ? [...Object.values(message.options), ...message.waiters.map(waiter => waiter.ship)] : [message.options?.body];
+  const details = message.kind === "step" ? [`step ${message.id}`, ...Object.values(message.options), ...message.waiters.map(waiter => waiter.ship)] : [message.options?.body];
   return [message.title, message.text, ...details, message.url, message.ship || ship?.name, findRepo(message)].join(" ");
 }
 
@@ -284,7 +284,8 @@ function drawRow(message, container) {
   makeAge(message.created_at, title);
   const source = makeElement("div", { class: "row-source" }, row);
   const ships = message.kind === "step" ? message.waiters.map(waiter => waiter.ship) : [message.ship || findShip(message.session_id)?.name || "a ship that left"];
-  makeElement("span", { text: `${listNames(ships)} ${describePlace(findRepo(message))}` }, source);
+  const number = message.kind === "step" ? `Step ${message.id} · ` : "";
+  makeElement("span", { text: `${number}${listNames(ships)} ${describePlace(findRepo(message))}` }, source);
   if (message.kind === "pr") drawPullRequestState(message, source);
 }
 

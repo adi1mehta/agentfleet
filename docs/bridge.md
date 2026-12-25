@@ -160,6 +160,7 @@ agentfleet step close 15 'The key expired by itself'
 | A session leaves a step with `agentfleet step leave 12 'why'` | Its ship is off the step. When it was the last one, the step closes with that reason |
 | A ship waiting on a step exits | The step stays, and its card shows that ship struck through, "(left)" |
 | A session ends its turn with a step in its reply, didn't run the command in that turn and waits on no step | The ship goes back once to file it, and the list still shows the reply. A ship with nothing to file says so |
+| You look at a step | Its number shows on its row, as "Step 12 · checkout at api", and on its page, so the number a session names in a report is the one you see; searching the number finds its mission |
 | You open a step | How to do it, what you should see after, the ships waiting on it, and which of them will check: each whose hook takes orders from the bridge, with why the others won't. Each command in backticks and each address has a Copy button, which copies exactly the text shown. An address that could read as another site, for example through a lookalike letter, shows as the browser opens it |
 | You press Done | The step leaves the list, and each waiting ship that takes orders gets one to check it: at once, or "Queued" until its turn ends. The checks wait in the fleet log, so a restart of the bridge keeps them |
 | A ship checks and it isn't right | The ship files the step again with what it found, which is a new step; the other ships' checks still go |
