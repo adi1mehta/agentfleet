@@ -141,12 +141,11 @@ def start_mission(db, session_id, name):
 
 
 def end_mission(db, session_id):
-    mission = fleet_log.find_ship_mission(db, session_id)
+    mission = fleet_log.find_led_mission(db, session_id)
     if not mission:
-        print("This session isn't on an open mission.")
-        return 1
-    if mission["lead"] != session_id:
-        print(f"Only the lead, {mission['lead_name']}, ends the mission {mission['name']}. Tell it when your part is done.")
+        joined = fleet_log.find_ship_mission(db, session_id)
+        print(f"Only the lead, {joined['lead_name']}, ends the mission {joined['name']}. Tell it when your part is done." if joined
+              else "This session isn't on an open mission.")
         return 1
     fleet_log.end_mission(db, mission["id"])
     print(f"You ended the mission {mission['name']}.")

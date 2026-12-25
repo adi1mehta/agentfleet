@@ -301,7 +301,7 @@ def write_notice(rows, mission):
     ]
     if members:
         sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in members)]))
-    if mission and mission["lead"] == rows[0]["session_id"]:
+    if mission:
         sections.append(MISSION_END_NOTICE.format(name=mission["name"]))
     return "\n\n".join(sections)
 
@@ -515,7 +515,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         fleet_log.record_order(db, session_id, order)
                         reply = {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
                     elif notice := fleet_log.take_notice(db, session_id):
-                        reply = {"order": write_notice(notice, fleet_log.find_ship_mission(db, session_id)), "notice": "pull_request"}
+                        reply = {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
                     elif step := fleet_log.take_step_message(db, session_id):
                         reply = {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
                     else:

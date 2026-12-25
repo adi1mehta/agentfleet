@@ -69,8 +69,8 @@ When your prompt says a session leads a mission, it runs `agentfleet mission 'Ac
 | You click "on Account pages", in a row or under a ship's name | The list and the reader | The list, its counts and the search cover only the mission's ships, and the path says "The mission Account pages". The reader shows its lead and ships, its briefing and End mission, and nothing opens by itself until you pick a message. The map shows every planet |
 | You zoom to a ship on a mission | The map and the reader | The line under its name names the mission, in place of your last orders, and leads to it. The reader shows the mission's briefing, but its report list and Mark all read cover only that ship's reports |
 | A pull request of a ship on the mission merges or closes | The ship and the lead | The ship gets its notice as always. The lead gets a line with the ship and the link, to update its plan; it cleans up nothing. Every notice the lead gets, its own pull requests' included, ends by asking it to run `agentfleet mission end` once the mission's work is done |
-| The lead runs `agentfleet mission end` | Its terminal | The mission ends as with End mission. Another session that runs it is told who leads, and the mission stays open |
-| A ship on the mission exits, and maybe resumes | The list | It stays on the mission. While none of the mission's ships runs, the mission is hidden, and it shows again when one resumes |
+| The lead runs `agentfleet mission end` | Its terminal | The mission ends as with End mission; a lead that moved to another mission still ends the one it leads. Another session on the mission that runs it is told who leads, and the mission stays open |
+| A ship on the mission exits, and maybe resumes | The list | It stays on the mission, and its reports stay in the mission's row. While none of the mission's ships runs, the mission is hidden, and it shows again when one resumes |
 | You press End mission | The reader | The mission ends, and its ships' reports go back to their own rows and briefings. Starting a mission by the same name starts a new one |
 
 ## Today writes the day's summary
@@ -206,7 +206,7 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **Two repos whose folders have the same name are one planet,** so a step with the same title in both is one step, with the text of the last one filed.
 - **A command run together with others can need your approval,** for example `agentfleet steps; echo "$?"`. By itself it never does.
 - **A pull request leaves the list with its ship.** It comes back if you resume the session, and so do the ship's pages.
-- **A ship is told about its pull request only if a hook of it waits for orders when the bridge sees it merge or close.** A session that has exited, or runs in an editor, isn't told, also once you resume it or a hook starts later. Only the session that opened the pull request is told.
+- **A ship is told about its pull request only if a hook of it waits for orders when the bridge sees it merge or close.** A session that has exited, or runs in an editor, isn't told, also once you resume it or a hook starts later. Only the session that opened the pull request is told, and the lead of its mission.
 - **Only pages made with Claude's own tools show above a ship's messages,** not a file it wrote or a page it put on another site.
 - **A command that opens a pull request without printing its link, and without `--head`,** is looked up on the branch checked out in the session's folder, so one opened from another folder is missed.
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.

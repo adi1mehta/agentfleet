@@ -4211,6 +4211,22 @@ def test_the_lead_hears_to_end_its_mission_when_its_own_pull_request_merges(flee
     assert "You lead the mission Account pages: once its work is done, run `agentfleet mission end`." in notice
 
 
+def test_a_lead_that_moved_to_another_mission_still_ends_the_one_it_leads(fleet):
+    start_mission_pull_requests(fleet)
+    fleet.set_running_sessions(
+        ("s1", "lead", "/work/projects/web", "idle"), ("s2", "accounts-api", "/work/projects/api", "idle"),
+        ("s3", "billing", "/work/projects/billing", "idle"),
+    )
+    fleet.run_command("mission", "Billing", session="s3")
+    fleet.run_command("mission", "join", "Billing")
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        assert "You lead the mission Account pages: once its work is done" in fleet.read_order(lead)
+        assert fleet.run_command("mission", "end") == (0, "You ended the mission Account pages.\n")
+        assert read_missions(bridge) == [("Billing", "s3", ["s3", "s1"])]
+
+
 def test_the_lead_ends_its_mission_and_no_other_session_can(fleet):
     start_mission_ships(fleet)
     fleet.run_command("mission", "Account pages")
@@ -4279,10 +4295,7 @@ def test_a_missions_reports_share_one_row_that_zooms_to_the_mission_where_you_en
         card.get_by_role("button", name="End mission").click()
         page.locator("#trail").get_by_text("The mission Account pages").wait_for(state="detached")
         buttons = page.get_by_role("button", name="Show only the mission Account pages")
-        for _ in range(60):
-            if not buttons.count():
-                break
-            page.wait_for_timeout(100)
+        buttons.first.wait_for(state="detached")
         assert bridge.read_fleet()["missions"] == [] and buttons.count() == 0 and "The mission" not in page.locator("#trail").inner_text()
         assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The infra secret is set."]
 

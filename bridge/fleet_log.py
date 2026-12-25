@@ -719,18 +719,22 @@ def list_notice_sessions(db):
 # Missions
 
 
+MISSION_QUERY = "SELECT missions.*, COALESCE(ships.name, substr(lead, 1, 8)) AS lead_name FROM missions LEFT JOIN ships ON ships.session_id = lead"
+
+
 def find_open_mission(db, name):
-    return db.execute(
-        "SELECT missions.*, COALESCE(ships.name, substr(lead, 1, 8)) AS lead_name FROM missions LEFT JOIN ships ON ships.session_id = lead"
-        " WHERE missions.name = ? COLLATE NOCASE AND ended_at IS NULL", (name,),
-    ).fetchone()
+    return db.execute(MISSION_QUERY + " WHERE missions.name = ? COLLATE NOCASE AND ended_at IS NULL", (name,)).fetchone()
 
 
 def find_ship_mission(db, session_id):
     return db.execute(
-        "SELECT missions.*, COALESCE(ships.name, substr(lead, 1, 8)) AS lead_name FROM mission_members JOIN missions ON missions.id = mission_id"
-        " LEFT JOIN ships ON ships.session_id = lead WHERE mission_members.session_id = ? AND ended_at IS NULL", (session_id,),
+        MISSION_QUERY + " JOIN mission_members AS members ON members.mission_id = missions.id WHERE members.session_id = ? AND ended_at IS NULL", (session_id,),
     ).fetchone()
+
+
+def find_led_mission(db, session_id):
+    # A lead that moved to another mission still leads its own, the newest first.
+    return db.execute(MISSION_QUERY + " WHERE lead = ? AND ended_at IS NULL ORDER BY missions.id DESC", (session_id,)).fetchone()
 
 
 def start_mission(db, session_id, name):
