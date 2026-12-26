@@ -19,7 +19,7 @@ ADDED_COLUMNS = (
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
     ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
-    ("ships", "queue_offset", "INTEGER"),
+    ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS ships (
     orders_hook TEXT,
     orders_returned_at REAL,
     last_order TEXT,
+    bridge_order TEXT,
     updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
@@ -246,17 +247,19 @@ def quote_mention(url, text):
 
 
 def list_words(db, pull_request):
-    """What each other ship last said about the pull request since it opened, newest first."""
+    """What its own ship said at the end of the turn that opened it, then what each other ship last said about it, newest first."""
     rows = db.execute(
         "SELECT session_id, text, entries.created_at, COALESCE(name, substr(session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
-        " WHERE kind IN ('report', 'question') AND session_id != ? AND entries.created_at > ? ORDER BY entries.id DESC",
-        (pull_request["session_id"], pull_request["created_at"]),
+        " WHERE kind IN ('report', 'question') AND entries.created_at > ? ORDER BY entries.id DESC",
+        (pull_request["created_at"],),
     )
-    words = {}
+    own, words = None, {}
     for row in rows:
-        if row["session_id"] not in words and find_pull_request_mention(pull_request["url"], row["text"]):
+        if row["session_id"] == pull_request["session_id"]:
+            own = dict(row)
+        elif row["session_id"] not in words and find_pull_request_mention(pull_request["url"], row["text"]):
             words[row["session_id"]] = {**row, "text": quote_mention(pull_request["url"], row["text"])}
-    return list(words.values())
+    return [own, *words.values()] if own else list(words.values())
 
 
 def resolve_entries(db, session_id, kinds):
@@ -308,8 +311,9 @@ def record_order(db, session_id, order):
 
 
 def save_last_order(db, session_id, order):
-    """The order becomes the ship's last, and clears the question and reports that were open when you sent it."""
-    save_ship(db, session_id, last_order=read_first_line(order["text"])[:200])
+    """The order becomes the ship's last, and the one its next report answers, and clears the question and reports that were open when you sent it."""
+    first_line = read_first_line(order["text"])[:200]
+    save_ship(db, session_id, last_order=first_line, bridge_order=first_line)
     db.execute(
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'report') AND created_at < ? AND resolved_at IS NULL",
         (time.time(), session_id, order["sent_at"]),

@@ -1,13 +1,13 @@
 const REFRESH_MS = 2000;
 const KINDS = {
   hail: { describe: count => `${count} ${count === 1 ? "hail" : "hails"}` },
-  step: { describe: count => `${count} ${count === 1 ? "step" : "steps"}` },
   dock: { describe: count => `${count} to dock` },
+  step: { describe: count => `${count} ${count === 1 ? "step" : "steps"}` },
   report: { describe: count => `${count} ${count === 1 ? "report" : "reports"}` },
 };
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
 const STEPS_KEY = "steps";
-const view = { mission: null, open: null, picked: false, talking: null, words: "", allPagesOf: null, day: null };
+const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null };
 const openedReports = new Map();
 const shownReports = new Set();
 let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], repos: [] };
@@ -26,7 +26,10 @@ const findShipKey = session => (findShip(session)?.mission ? `m${findShip(sessio
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
 const checkShipMessage = (message, session) => message.kind === "step" ? message.waiters.some(waiter => waiter.session_id === session) : message.session_id === session;
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
-const listWaits = entry => (entry?.messages || []).filter(message => message.kind !== "report");
+// A reply to your order comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
+const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
+const rankItem = message => (checkReply(message) ? 0 : Object.keys(KINDS).indexOf(findKind(message)) + 1);
+const listWaits = entry => (entry?.messages || []).filter(message => message.kind !== "report" || checkReply(message)).sort((a, b) => rankItem(a) - rankItem(b));
 const MACHINE_PLACE = "/";
 const describePlace = repo => repo === MACHINE_PLACE ? "on this machine" : `at ${repo}`;
 const listNames = names => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
@@ -68,7 +71,7 @@ const findStepShip = step => {
 
 function describeMessageText(message) {
   const ship = findShip(message.session_id);
-  const details = message.kind === "step" ? [`step ${message.id}`, ...Object.values(message.options), ...message.waiters.map(waiter => waiter.ship)] : [message.options?.body];
+  const details = message.kind === "step" ? [`step ${message.id}`, ...Object.values(message.options), ...message.waiters.map(waiter => waiter.ship)] : [];
   return [message.title, message.text, ...details, message.url, message.ship || ship?.name, findRepo(message)].join(" ");
 }
 
@@ -85,10 +88,6 @@ function describeMissionLine(entry) {
   if (!entry.mission) return `One session at ${ships[0].repo}. ${STATES[ships[0].state]}.`;
   const lead = findShip(entry.lead)?.name;
   return `${lead ? `Led by ${lead}, ` : ""}${ships.length} ${ships.length === 1 ? "ship" : "ships"} at ${listNames(repos)}.`;
-}
-
-function describeFirstLine(entry) {
-  return findEntryBriefing(entry)?.preview || listWaits(entry)[0]?.title || entry.messages[0]?.title || findShip(entry.lead)?.orders || "";
 }
 
 // What you do
@@ -122,12 +121,22 @@ function leaveMission(nextKey) {
 /** Opens a mission on what waits longest. Its reports count as read once you leave, if nothing waited above them. */
 function pickMission(key) {
   leaveMission(key);
-  Object.assign(view, { mission: key, open: null, picked: false, talking: null, day: null });
+  Object.assign(view, { mission: key, open: null, picked: false, overview: false, talking: null, day: null });
   const entry = listMissions().find(each => each.key === key), briefing = findEntryBriefing(entry);
   if (!listWaits(entry).length) markReportsOpened(entry);
   if (briefing) refreshBriefing(briefing);
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
+}
+
+/** Shows the mission's briefing, ships and reports in the reader; its reports count as read once you leave. */
+function openOverview(entry) {
+  lastClear = null;
+  Object.assign(view, { mission: entry.key, open: null, picked: true, overview: true, talking: null, day: null });
+  markReportsOpened(entry);
+  const briefing = findEntryBriefing(entry);
+  if (briefing) refreshBriefing(briefing);
+  drawBridge();
 }
 
 function openShip(key, session) {
@@ -137,15 +146,20 @@ function openShip(key, session) {
 
 function openMessage(message) {
   lastClear = null;
-  Object.assign(view, { mission: findShownMission()?.key || null, open: message, picked: true, talking: null, day: null });
+  Object.assign(view, { mission: findShownMission()?.key || null, open: message, picked: true, overview: false, talking: null, day: null });
+  if (checkReply(message)) openedReports.set(message.id, message);
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
 }
 
-/** The card a mission's page opens on: the one you picked, else what waits longest. None opens while you type an order, since a picker would hide the box. */
+/** The card a mission's page opens on: the one you picked, else the first item. None opens while you type an order, since a picker would hide the box. */
 function chooseCard() {
-  if (view.day || view.open || checkTyping()) return;
-  Object.assign(view, { open: listWaits(findShownMission())[0] || null, picked: false });
+  const first = listWaits(findShownMission())[0];
+  // A reply to your order takes the place of a card the page opened for you, since it is what you wait for.
+  const reply = checkReply(first || {}) && view.open?.id !== first.id && !view.picked;
+  if (view.day || (view.open && !reply) || view.overview || checkTyping()) return;
+  Object.assign(view, { open: first || null, picked: false });
+  if (reply) openedReports.set(first.id, first);
 }
 
 function markReportsOpened(entry) {
@@ -154,7 +168,7 @@ function markReportsOpened(entry) {
 
 /** After a card, the reader stays on its mission while anything there waits on you, then goes on to the next mission that does, or stays on the reports, read if you answered here. */
 function openNextWait(key, answered) {
-  view.open = null;
+  Object.assign(view, { open: null, overview: false });
   const missions = listMissions(), shown = missions.find(entry => entry.key === key), next = missions.find(entry => listWaits(entry).length);
   if (!shown) return;
   if (!listWaits(shown).length && next) return void (leaveMission(next.key), view.mission = null);
@@ -166,7 +180,7 @@ async function openDay() {
   if (view.day?.loading) return;
   leaveMission(null);
   const day = { loading: true };
-  Object.assign(view, { open: null, talking: null, day });
+  Object.assign(view, { open: null, overview: false, talking: null, day });
   drawBridge();
   const response = await callBridge("/api/today", {}).catch(() => null);
   if (view.day !== day) return;
@@ -237,26 +251,35 @@ async function restoreMessages({ ids, open, mission }) {
   await refreshBridge();
 }
 
-// The list
+// The open mission's items
 
-function describeMissionRow(entry, shown) {
-  return {
-    key: entry.key, name: entry.name, line: describeMissionLine(entry), first: describeFirstLine(entry), counts: countKinds(entry.messages),
-    open: entry.key === shown?.key, quiet: !entry.messages.length && !entry.mission?.starting, failed: Boolean(entry.mission?.error),
-  };
+function describeOverviewLine(entry) {
+  const reports = entry.messages.filter(({ kind }) => kind === "report").length;
+  return findEntryBriefing(entry)?.preview || (reports ? `${KINDS.report.describe(reports)} since you looked.` : findShip(entry.lead)?.orders || "Its ships and their reports.");
 }
 
-function drawMissionRow(row, container) {
-  const element = makeElement("div", { class: "mission-row", "data-open": row.open && "", "data-quiet": row.quiet && "", "data-failed": row.failed && "" }, container);
-  const button = makeButton(undefined, () => pickMission(row.key), { class: "mission-title", "data-field": `mission ${row.key}` }, element);
-  makeElement("b", { text: row.name }, button);
-  drawMarks(row.counts, button);
-  makeElement("span", { class: "mission-line", text: row.line }, element);
-  if (row.first) makeElement("span", { class: "mission-first", text: row.first }, element);
+function drawOverviewRow(entry, container) {
+  const row = makeElement("div", { class: "row overview", "data-open": !view.open && !view.day && "" }, container);
+  makeElement("span", { class: "icon report", "aria-hidden": "true" }, row);
+  const title = makeButton(undefined, () => openOverview(entry), { class: "overview-title", "data-field": "overview" }, row);
+  const text = makeElement("span", { class: "row-text" }, title);
+  makeElement("b", { text: "Briefing" }, text);
+  text.append(` ${describeOverviewLine(entry)}`);
+}
+
+function drawItems(entry, items, container) {
+  if (!fleet.paired) return;
+  if (!entry) return void makeElement("p", { class: "empty", text: "No ships yet." }, container);
+  const head = makeElement("div", { class: "mission-head", "data-failed": Boolean(entry.mission?.error) && "" }, container);
+  makeElement("h2", { text: entry.name }, head);
+  makeElement("p", { class: "mission-line", text: describeMissionLine(entry) }, head);
+  if (entry.key !== STEPS_KEY) drawOverviewRow(entry, container);
+  for (const message of items) drawRow(message, container);
+  if (!items.length) makeElement("p", { class: "empty", text: "Nothing waits on you here." }, container);
 }
 
 function drawInbox() {
-  findElement("controls").hidden = !fleet.paired;
+  findElement("search").hidden = !fleet.paired;
   drawReturnedOrders();
   findElement("undo-bar").hidden = !lastClear;
   redrawElement("undo-bar", lastClear, bar => {
@@ -265,12 +288,9 @@ function drawInbox() {
     makeElement("span", { text: clear.text }, bar);
     makeButton("Undo", () => restoreMessages(clear), { "data-field": "undo" }, bar);
   });
-  const missions = listMissions(), shown = findShownMission(missions);
-  const rows = missions.filter(matchMission).map(entry => describeMissionRow(entry, shown));
-  redrawElement("rows", [rows, view.words, missions.length], container => {
-    if (!rows.length) makeElement("p", { class: "empty", text: view.words ? `No mission has "${view.words}".` : "No ships yet." }, container);
-    for (const row of rows) drawMissionRow(row, container);
-  });
+  const entry = findShownMission(), items = listWaits(entry);
+  const shown = [fleet.paired, entry?.key, entry?.name, entry && [describeMissionLine(entry), describeOverviewLine(entry)], items, view.open?.id, Boolean(view.day)];
+  redrawElement("rows", shown, container => drawItems(entry, items, container));
 }
 
 // The reader
@@ -293,7 +313,7 @@ async function stopWorker(ship) {
 }
 
 function drawRow(message, container) {
-  const row = makeElement("div", { class: "row" }, container);
+  const row = makeElement("div", { class: "row", "data-open": view.open?.id === message.id && "", "data-reply": checkReply(message) && "" }, container);
   makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
   const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
   const text = makeElement("span", { class: "row-text" }, title);
@@ -301,8 +321,10 @@ function drawRow(message, container) {
   if (message.preview) text.append(` ${message.preview}`);
   makeAge(message.created_at, title);
   const source = makeElement("div", { class: "row-source" }, row);
-  makeElement("span", { text: `${message.kind === "step" ? `Step ${message.id} · ` : ""}${describeSource(message)}` }, source);
-  if (message.kind === "pr") drawPullRequestState(message, source);
+  makeElement("span", { text: `${message.kind === "step" ? `Step ${message.id} · ` : checkReply(message) ? "Reply · " : ""}${describeSource(message)}` }, source);
+  if (message.kind !== "pr") return;
+  drawPullRequestState(message, source);
+  drawGitHubLink(message, source, { class: "row-link", text: "GitHub ↗", "aria-label": `${message.title} on GitHub` });
 }
 
 // A worker's agent shows beside its name, since its hails and pull requests come to you under the mission.
@@ -362,19 +384,15 @@ function drawMissionPage(card, entry) {
     for (const text of lines) makeElement("p", { class: "hint", text }, page);
     return;
   }
+  if (view.open) return void drawCard(view.open, page);
   const kind = entry.key === STEPS_KEY ? "Steps" : entry.mission?.starting ? "Mission, starting" : entry.mission ? "Mission" : "Mission of one";
   makeElement("p", { class: "kicker", text: kind }, page);
   makeElement("h2", { text: entry.name }, page);
   makeElement("p", { class: "hint", text: describeMissionLine(entry) }, page);
   if (entry.mission?.error) makeElement("p", { class: "form-error", role: "alert", text: entry.mission.error }, page);
   else if (entry.mission?.starting) makeElement("p", { class: "hint", text: "The bridge is starting its lead in the background. It joins the strip within seconds." }, page);
-  if (view.open) drawCard(view.open, page);
-  const waits = listWaits(entry).filter(({ id }) => id !== view.open?.id), counts = describeCounts(countKinds(waits));
-  if (waits.length || !view.open) makeElement("h3", { text: !waits.length ? "Nothing waits on you" : view.open ? `Also waiting on you: ${counts}` : `Waits on you: ${counts}` }, page);
-  if (waits.length) {
-    const list = makeElement("div", { class: "waits" }, page);
-    for (const message of waits) drawRow(message, list);
-  }
+  const counts = describeCounts(countKinds(listWaits(entry)));
+  makeElement("h3", { text: counts ? `Waits on you: ${counts}, listed on the left` : "Nothing waits on you" }, page);
   if (entry.ships.length) drawMissionChips(entry, page);
   drawMissionReports(entry, page);
   const actions = makeElement("div", { class: "actions" }, page);
@@ -407,10 +425,14 @@ function drawReader(top) {
   pauseClicks("card", buttons);
   const briefing = findEntryBriefing(entry);
   const content = view.day ? [view.day, countKinds(fleet.messages)] : [
-    fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports],
+    fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports], [...shownTexts],
     open, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
   ];
-  redrawElement("card", content, element => view.day ? drawDay(view.day, element) : drawMissionPage(element, entry));
+  redrawElement("card", content, element => {
+    if (view.day) drawDay(view.day, element);
+    else drawMissionPage(element, entry);
+    foldLongText(element);
+  });
   if (top !== undefined && findCardTop() !== top) pauseClicks("card", buttons, true);
 }
 

@@ -30,22 +30,22 @@ function drawPullRequestDetails(pullRequest, parent) {
     if (passed && !failed.length && !running) makeElement("span", { text: `${passed} ${passed === 1 ? "check" : "checks"} passed` }, facts);
     makeElement("span", { text: `+${details.additions.toLocaleString("en-US")} −${details.deletions.toLocaleString("en-US")} in ${details.files} ${details.files === 1 ? "file" : "files"}` }, facts);
   }
-  for (const word of words) {
+  words.forEach((word, index) => {
     const block = makeElement("section", { class: "word" }, parent), heading = makeElement("h3", { text: `${word.ship} said, ` }, block);
     makeAge(word.created_at, heading, { "data-past": "" });
-    makeElement("div", { class: "said" }, block).appendChild(formatText(word.text));
-  }
-  if (details?.body) makeElement("div", { class: "said" }, parent).appendChild(formatText(details.body));
+    makeElement("div", { class: "said", "data-fold": `word ${pullRequest.id} ${index}` }, block).appendChild(formatText(word.text));
+  });
 }
 
-// Above a message: what its ship made
+// Above a message: what its ship made, each opening in a new tab
 
 function drawShipLinks(box, pullRequests, pages) {
-  for (const pullRequest of pullRequests) {
-    const link = makeButton(undefined, () => openMessage(pullRequest), { class: "ship-link", title: pullRequest.title, "data-field": `link ${pullRequest.id}` }, box);
+  for (const pullRequest of pullRequests.filter(({ url }) => url.startsWith("https://github.com/"))) {
+    const link = makeElement("a", { class: "ship-link", href: pullRequest.url, target: "_blank", rel: "noopener", title: pullRequest.title, "data-field": `link ${pullRequest.id}` }, box);
     makeElement("span", { class: "icon dock", "aria-hidden": "true" }, link);
     makeElement("b", { text: `PR ${pullRequest.url.split("/").pop()}` }, link);
     drawPullRequestState(pullRequest, link);
+    makeElement("span", { text: "↗", "aria-hidden": "true" }, link);
   }
   const showAll = view.allPagesOf === findReaderSession();
   for (const { url, title } of showAll ? pages : pages.slice(0, NEWEST_PAGES)) {

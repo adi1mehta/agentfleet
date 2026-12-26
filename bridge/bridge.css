@@ -9,7 +9,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; min-height: 100vh; padding: 14px clamp(12px, 2vw, 24px) 18px; display: flex; flex-direction: column; gap: 14px; background: var(--bg); color: var(--text); font: 16px/1.45 "Atkinson Hyperlegible", system-ui, sans-serif; }
+body { margin: 0; height: 100vh; padding: 10px clamp(10px, 1.5vw, 20px) 12px; display: flex; flex-direction: column; gap: 10px; background: var(--bg); color: var(--text); font: 16px/1.45 "Atkinson Hyperlegible", system-ui, sans-serif; }
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
@@ -18,21 +18,24 @@ button:disabled { opacity: .5; cursor: default; }
 ::placeholder { color: var(--muted); opacity: 1; }
 h1, h2, h3, p { margin: 0; }
 a[href] { color: #9cc4ff; }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
-header h1 { font: 400 44px/.9 var(--pixel); }
-#trouble { color: var(--hail); }
-#summary { margin-left: auto; color: var(--muted); }
-#today, #new-mission { min-height: 40px; padding: 0 18px; border: 3px solid var(--edge); background: none; font-weight: 700; }
+/* The top row: the strip of missions between the title and the tools */
+header { flex: none; display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px 12px; min-width: 0; }
+header h1 { align-self: center; font: 400 36px/.9 var(--pixel); }
+#trouble { flex-basis: 100%; color: var(--hail); }
+#trouble:empty { display: none; }
+#tools { flex: none; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 4px; }
+#summary { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.tool-row { display: flex; gap: 8px; }
+#search { width: 190px; min-height: 40px; padding: 0 10px; border: 3px solid var(--line); border-radius: 0; background: var(--bg); }
+#today, #new-mission { min-height: 40px; padding: 0 14px; border: 3px solid var(--edge); background: none; font-weight: 700; }
 #today[aria-pressed="true"] { background: var(--open); }
 #new-mission { border-color: var(--text); background: var(--text); color: var(--bg); }
-main { display: grid; gap: 16px; grid-template: "inbox reader" minmax(0, 1fr) / minmax(0, 420px) minmax(0, 1fr); height: calc(100vh - 210px); min-height: 560px; }
+main { flex: 1; min-height: 0; display: grid; gap: 12px; grid-template: "inbox reader" minmax(0, 1fr) / minmax(0, 380px) minmax(0, 1fr); }
 #inbox, #reader { border: 3px solid var(--line); background: var(--panel); min-width: 0; }
 #rows, #reader, #scroll, #strip { scrollbar-color: #4d649c transparent; }
 
-/* Missions */
+/* The open mission's items */
 #inbox { grid-area: inbox; display: flex; flex-direction: column; min-height: 0; }
-#controls { padding: 12px; border-bottom: 3px solid var(--line); }
-#search { width: 100%; min-height: 42px; padding: 0 12px; border: 3px solid var(--line); border-radius: 0; background: var(--bg); }
 #undo-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 5px 5px 5px 12px; background: #24406e; }
 #undo-bar button { min-height: 34px; padding: 0 14px; border: 0; background: var(--text); color: var(--bg); font-weight: 700; }
 #returned-orders { flex: none; max-height: 240px; overflow-y: auto; background: var(--open); }
@@ -41,24 +44,18 @@ main { display: grid; gap: 16px; grid-template: "inbox reader" minmax(0, 1fr) / 
 .returned-order span { max-height: 4.35em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .returned-order button { grid-area: 1 / 2 / span 2; min-height: 34px; padding: 0 14px; border: 0; background: var(--text); color: var(--bg); font-weight: 700; }
 #rows { flex: 1; overflow-y: auto; }
-.mission-row { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border-bottom: 2px solid #1d2a4c; }
-.mission-row:hover { background: #16213f; }
-.mission-row[data-open] { background: var(--open); }
-.mission-row[data-quiet]:not([data-open]) { opacity: .72; }
-.mission-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 0; border: 0; background: none; text-align: left; }
-.mission-title::after { content: ""; position: absolute; inset: 0; }
-.mission-title b { min-width: 0; overflow-wrap: anywhere; font-size: 17px; }
-.mission-title .marks { flex: none; justify-content: end; }
-.mission-line, .mission-first { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
-.mission-line { color: var(--muted); }
-.mission-row[data-failed] .mission-line { color: var(--hail); }
+.mission-head { padding: 10px 14px; border-bottom: 3px solid var(--line); }
+.mission-head h2 { font: 400 26px/1 var(--pixel); overflow-wrap: anywhere; }
+.mission-line { color: var(--muted); font-size: 15px; }
+.mission-head[data-failed] .mission-line { color: var(--hail); }
 .row { position: relative; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 0 12px; padding: 8px 14px; border-bottom: 2px solid #1d2a4c; }
 .row:hover { background: #16213f; }
 .row[data-open] { background: var(--open); }
 .row .icon { margin-top: 2px; }
 .row button { border: 0; background: none; padding: 0; text-align: left; }
-.row-title { display: flex; gap: 12px; justify-content: space-between; }
-.row-title::after { content: ""; position: absolute; inset: 0; }
+.row :is(.row-title, .overview-title) { display: flex; gap: 12px; justify-content: space-between; }
+.row :is(.row-title, .overview-title)::after { content: ""; position: absolute; inset: 0; }
+.row .row-link { position: relative; z-index: 1; font-weight: 700; white-space: nowrap; }
 .row-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--muted); }
 .row-text b { color: var(--text); }
 .row time { color: var(--muted); font-size: 15px; white-space: nowrap; }
@@ -74,16 +71,18 @@ main { display: grid; gap: 16px; grid-template: "inbox reader" minmax(0, 1fr) / 
 .icon.dock { background-position-x: -26px; } .icon.report { background-position-x: -52px; } .icon.step { background-position-x: -78px; } .icon.page { background-position-x: -104px; }
 @keyframes burn { from { background-position-x: calc(-26px * var(--scale)); } to { background-position-x: calc(-78px * var(--scale)); } }
 
-/* The strip: every ship, grouped by mission */
-#strip { flex: none; display: flex; height: 100px; overflow-x: auto; overflow-y: hidden; border: 3px solid var(--line); background: var(--bg) url(/art/sky.png) 0 0 / 1520px 380px repeat-x; image-rendering: pixelated; }
+/* The strip: every mission with its counts and ships */
+#strip { flex: 1; min-width: 0; display: flex; height: 80px; overflow-x: auto; overflow-y: hidden; border: 3px solid var(--line); background: var(--bg) url(/art/sky.png) 0 0 / 1520px 380px repeat-x; image-rendering: pixelated; }
 #strip[data-flying] { animation: drift 70s steps(560) infinite linear; }
-.fleet-group { flex: none; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 6px 12px; border-right: 2px solid var(--line); background: rgba(10, 16, 32, .55); }
+.fleet-group { flex: none; display: flex; flex-direction: column; justify-content: center; gap: 3px; padding: 3px 10px; border-right: 2px solid var(--line); background: rgba(10, 16, 32, .55); }
 .fleet-group[data-open] { background: rgba(42, 60, 110, .85); }
-.fleet-name { max-width: 220px; min-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; text-align: left; font: 400 21px/1 var(--pixel); }
+.fleet-group[data-quiet]:not([data-open]) { opacity: .72; }
+.fleet-name { max-width: 210px; min-height: 26px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: none; text-align: left; font: 400 20px/1 var(--pixel); }
 .fleet-name:hover { text-decoration: underline; }
-.fleet-ships { display: flex; align-items: center; gap: 5px; min-height: 36px; }
-.fleet-ship { display: inline-flex; align-items: center; justify-content: center; width: 42px; height: 36px; padding: 0; border: 3px solid var(--ship-color); background: var(--bg); }
-.fleet-ship .ship { --scale: 1.2; }
+.fleet-line { display: flex; align-items: center; gap: 10px; }
+.fleet-ships { display: flex; align-items: center; gap: 4px; min-height: 32px; }
+.fleet-ship { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 32px; padding: 0; border: 3px solid var(--ship-color); background: var(--bg); }
+#strip .empty { align-self: center; padding: 0 16px; }
 [data-color] { --ship-color: var(--muted); }
 [data-color="waiting"] { --ship-color: var(--hail); } [data-color="underway"] { --ship-color: #9fc1ff; } [data-color="reporting"] { --ship-color: var(--report); }
 .marks { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -125,7 +124,6 @@ a.ship-link { color: var(--text); }
 .ship-chip .ship { --scale: 1.5; }
 .ship-chip span { display: flex; flex-direction: column; }
 .ship-chip small { color: var(--muted); font-size: 14px; }
-.waits { border-top: 2px solid #1d2a4c; }
 .form-error { color: var(--hail); white-space: pre-wrap; }
 .message { display: flex; flex-direction: column; gap: 12px; }
 .message h3 { font-size: 18px; }
@@ -208,6 +206,10 @@ a.ship-link { color: var(--text); }
 #mission-form .actions .hint { flex: 1; min-width: 220px; }
 #mission-form .actions .primary { border-color: var(--text); background: var(--text); color: var(--bg); }
 
+/* Long text folds behind Show more */
+[data-folded] { max-height: 15em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+.show-more { align-self: flex-start; min-height: 32px; padding: 0; border: 0; background: none; color: #9cc4ff; font-weight: 700; text-decoration: underline; }
+
 /* Formatted text */
 .said { max-width: 82ch; overflow-wrap: anywhere; }
 .said > :first-child { margin-top: 0; } .said > :last-child { margin-bottom: 0; }
@@ -232,7 +234,9 @@ main[data-talking] #reader { overflow: hidden; }
 #waiting .message { margin-top: 18px; padding: 14px 16px; border: 3px solid var(--kind); }
 
 @media (max-width: 900px) {
-  main { display: flex; flex-direction: column; height: auto; min-height: 0; }
+  body { height: auto; min-height: 100vh; }
+  #strip { flex-basis: 100%; order: 1; }
+  main { display: flex; flex-direction: column; }
   #rows { max-height: 430px; }
   main[data-talking] #reader { height: 85vh; }
 }

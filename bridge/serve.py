@@ -40,7 +40,7 @@ CONTENT_POLICY = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
-PR_FIELDS = "state,title,body,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
+PR_FIELDS = "state,title,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
 RUNNING_CHECKS = ("", "PENDING", "EXPECTED")
 SHIP_POLL_SECONDS = 5
@@ -184,7 +184,7 @@ def describe_pull_request(found):
         "failed": [name for (_, name), result in checks.items() if result in FAILED_CHECKS],
         "passed": sum(result == "SUCCESS" for result in checks.values()),
         "running": sum(result in RUNNING_CHECKS for result in checks.values()),
-        "additions": found.get("additions"), "deletions": found.get("deletions"), "files": found.get("changedFiles"), "body": found.get("body") or "",
+        "additions": found.get("additions"), "deletions": found.get("deletions"), "files": found.get("changedFiles"),
     }
 
 

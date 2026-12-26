@@ -256,13 +256,14 @@ def record_event(db, event):
         reasons = [QUESTION_REASON] if question else []
         if check_step_left(message) and not fleet_log.check_steps_used(db, session) and shutil.which("agentfleet"):
             reasons.append(STEP_REASON)
+        reply_options = {"order": ship["bridge_order"]} if (ship := fleet_log.read_ship(db, session)) and ship["bridge_order"] else None
         if name == "Stop" and reasons and waiting.check_terminal_session() and sent_back is None:
             # Report a reply with a step now, so it stays whatever the ship does next; a question's reply gives way to its picker.
             if STEP_REASON in reasons:
-                fleet_log.add_entry(db, session, "report", message)
+                fleet_log.add_entry(db, session, "report", message, options=reply_options)
             fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back="" if STEP_REASON in reasons else message)
             return "\n\n".join(reasons)
-        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None, queue_offset=None)
+        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None, queue_offset=None, bridge_order=None)
         if name == "StopFailure":
             fleet_log.return_orders(db, session)
         # The error is a report of its own, since the ship's next turn clears it and not the reply that went back.
@@ -275,7 +276,7 @@ def record_event(db, event):
             fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
         elif (sent_back or message.strip()) and not (sent_back == "" and fleet_log.extend_last_report(db, session, message)):
-            fleet_log.add_entry(db, session, "report", f"{sent_back or ''}\n\n{message}".strip())
+            fleet_log.add_entry(db, session, "report", f"{sent_back or ''}\n\n{message}".strip(), options=reply_options)
     elif name == "SessionEnd":
         fleet_log.save_ship(db, session, orders_hook=None)
         fleet_log.mark_ship_left(db, session)
