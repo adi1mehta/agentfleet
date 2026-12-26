@@ -34,7 +34,7 @@ The column on the left belongs to the mission you opened, else the one whose car
 | Docking request | A pull request, with how it stands and a "GitHub ↗" link that opens it in a new tab | Then pull requests |
 | Step | Something only you can do, with its number, as "Step 12 · checkout at api" | Then steps |
 
-Within each kind, what waits longest comes first. Clicking a row opens it in the reader; the open one is highlighted. Reports other than replies don't get rows: the briefing shows them.
+Within each kind, what waits longest comes first, except replies, newest first. Clicking a row opens it in the reader; the open one is highlighted. Reports other than replies don't get rows: the briefing shows them.
 
 ## Opening a mission puts its first item in the reader
 

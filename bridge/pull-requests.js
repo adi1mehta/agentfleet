@@ -30,11 +30,11 @@ function drawPullRequestDetails(pullRequest, parent) {
     if (passed && !failed.length && !running) makeElement("span", { text: `${passed} ${passed === 1 ? "check" : "checks"} passed` }, facts);
     makeElement("span", { text: `+${details.additions.toLocaleString("en-US")} −${details.deletions.toLocaleString("en-US")} in ${details.files} ${details.files === 1 ? "file" : "files"}` }, facts);
   }
-  words.forEach((word, index) => {
+  for (const word of words) {
     const block = makeElement("section", { class: "word" }, parent), heading = makeElement("h3", { text: `${word.ship} said, ` }, block);
     makeAge(word.created_at, heading, { "data-past": "" });
-    makeElement("div", { class: "said", "data-fold": `word ${pullRequest.id} ${index}` }, block).appendChild(formatText(word.text));
-  });
+    makeElement("div", { class: "said", "data-fold": `word ${pullRequest.id} ${word.session_id}` }, block).appendChild(formatText(word.text));
+  }
 }
 
 // Above a message: what its ship made, each opening in a new tab
