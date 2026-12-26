@@ -5366,12 +5366,15 @@ def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wa
     path = fleet.write_transcript(
         write_prompt("Run the tests"),
         *write_reply(write_text("Running the **focused** tests now.\n\nThey take a minute."), write_tool_call(command="pytest -k accounts"), stop_reason="tool_use"),
+        *write_reply(write_text("Reading the old page."), message="m2", isSidechain=True),
     )
     fleet.send_hook(build_event("PreToolUse", tool_name="Bash", tool_input={"command": "pytest -k accounts"}, transcript_path=str(path)))
-    fleet.send_hook(build_event("PreToolUse", tool_name="Bash", tool_input={"command": "ls"}, agent_id="a9", transcript_path="/dev/null"))
+    fleet.write_transcript({"type": "file-history-snapshot", "snapshot": "x" * 1_500_000})
+    fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input={"command": "pytest -k accounts"}, tool_response={}, transcript_path=str(path)))
     running = [
         {"id": "b1", "type": "shell", "status": "running", "description": "full test suite", "command": "pytest"},
         {"id": "a1", "type": "subagent", "status": "running", "description": "Review the diff", "agent_type": "general-purpose"},
+        {"id": "m1", "type": "monitor", "status": "running"},
     ]
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
@@ -5382,16 +5385,19 @@ def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wa
         assert "They take a minute" not in lead.inner_text()
         expect_text(ship, "The accounts endpoint is in.")
         fleet.end_turn("The suite runs in the background.\n\nI'll report when it's done.", background_tasks=running)
-        expect_text(lead, "Waiting on full test suite and Review the diff")
-        assert lead.inner_text().splitlines()[2:] == ["The suite runs in the background.", "Waiting on full test suite and Review the diff"]
+        expect_text(lead, "Waiting on full test suite, Review the diff, and monitor")
+        assert lead.inner_text().splitlines()[2:] == ["The suite runs in the background.", "Waiting on full test suite, Review the diff, and monitor"]
         fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>"))
         for _ in range(60):
             if "Waiting on" not in lead.inner_text():
                 break
             page.wait_for_timeout(100)
         assert "Waiting on" not in lead.inner_text()
-        fleet.end_turn("The suite passed.", background_tasks=running[1:])
+        fleet.end_turn("The suite passed.", background_tasks=running[1:2])
         expect_text(lead, "Waiting on Review the diff")
+        fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+        page.wait_for_timeout(1000)
+        assert lead.inner_text().splitlines()[2:] == ["The suite passed.", "Waiting on Review the diff"]
         assert "Waiting on" not in ship.inner_text()
 
 
