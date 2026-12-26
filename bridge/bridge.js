@@ -28,8 +28,17 @@ const checkShipMessage = (message, session) => message.kind === "step" ? message
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
 // A reply to your order comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
 const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
-const rankItem = message => (checkReply(message) ? 0 : Object.keys(KINDS).indexOf(findKind(message)) + 1);
-const listWaits = entry => (entry?.messages || []).filter(message => message.kind !== "report" || checkReply(message)).sort((a, b) => rankItem(a) - rankItem(b));
+// Replies and hails come first; the briefing orders pull requests and steps, and those it doesn't name follow by kind.
+const rankItem = (message, order) => {
+  if (checkReply(message)) return -2;
+  if (findKind(message) === "hail") return -1;
+  const at = order.indexOf(message.id);
+  return at >= 0 ? at : order.length + Object.keys(KINDS).indexOf(findKind(message));
+};
+const listWaits = entry => {
+  const order = findEntryBriefing(entry)?.order || [];
+  return (entry?.messages || []).filter(message => message.kind !== "report" || checkReply(message)).sort((a, b) => rankItem(a, order) - rankItem(b, order));
+};
 const MACHINE_PLACE = "/";
 const describePlace = repo => repo === MACHINE_PLACE ? "on this machine" : `at ${repo}`;
 const listNames = names => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
