@@ -3332,6 +3332,17 @@ def test_a_message_edited_in_the_queue_still_starts_its_turn_after_an_esc(fleet)
     assert fleet.end_turn(STEP_REPLY, transcript_path=str(path)) is not None
 
 
+def test_a_tool_call_that_ends_before_the_message_is_queued_keeps_its_mark(fleet):
+    path, send = start_picker_turn(fleet)
+    send("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={})
+    fleet.write_transcript(write_tool_result("a.txt"), *write_reply(write_tool_call(command="make test"), message="m2", stop_reason="tool_use"))
+    send("UserPromptSubmit", prompt="Also the changelog")
+    send("PostToolUse", tool_name="Bash", tool_input={"command": "make test"}, tool_response={})
+    fleet.write_transcript(write_tool_result("ok"), write_queue("enqueue"), write_queue("dequeue"), write_prompt("Also the changelog"),
+                           write_prompt([write_text("[Request interrupted by user]")], origin=None))
+    assert fleet.end_turn(STEP_REPLY, transcript_path=str(path)) is not None
+
+
 def test_a_wake_after_an_esc_starts_a_turn_without_the_interrupted_picker(fleet):
     path, send = start_picker_turn(fleet)
     fleet.write_transcript(write_tool_result("The user doesn't want to proceed with this tool use."),
