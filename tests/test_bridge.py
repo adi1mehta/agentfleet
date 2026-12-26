@@ -39,9 +39,17 @@ if sys.argv[1:2] == ["agents"]:
     time.sleep(float(os.environ["FAKE_CLAUDE_SECONDS"]))
     sys.exit()
 args = sys.argv[1:]
+if args[:1] == ["stop"]:
+    with open(os.environ["FAKE_STOP_CALLS"], "a") as calls:
+        calls.write(args[1] + "\\n")
+    if os.path.exists(os.environ["FAKE_STOP_CALLS"] + ".fail"):
+        sys.exit("no such session")
+    agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
+    open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps([agent for agent in agents if agent["sessionId"] != args[1]]))
+    sys.exit()
 if "--bg" in args:
     with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
-        calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION")}}) + "\\n")
+        calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION"), "worker": os.environ.get("AGENTFLEET_WORKER")}}) + "\\n")
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"]):
         sys.exit(open(os.environ["FAKE_BACKGROUND_ERROR"]).read())
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"] + ".quiet"):
@@ -103,6 +111,7 @@ def fleet(tmp_path):
         "FAKE_OPENED_PAGES": str(tmp_path / "opened-pages.txt"),
         "FAKE_BACKGROUND_CALLS": str(tmp_path / "background-calls.jsonl"),
         "FAKE_BACKGROUND_ERROR": str(tmp_path / "background-error.txt"),
+        "FAKE_STOP_CALLS": str(tmp_path / "stop-calls.txt"),
         "BROWSER": str(bin_dir / "open-page"),
         "AGENTFLEET_BRIDGE_PORT": str(port),
         "CLAUDE_CODE_ENTRYPOINT": "cli",
@@ -165,6 +174,12 @@ class Fleet:
         while time.time() < deadline and len(path.read_text().splitlines() if path.exists() else []) < count:
             time.sleep(0.05)
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def read_stopped_sessions(self, count=1):
+        path, deadline = Path(self.env["FAKE_STOP_CALLS"]), time.time() + 8
+        while time.time() < deadline and len(path.read_text().split() if path.exists() else []) < count:
+            time.sleep(0.1)
+        return path.read_text().split() if path.exists() else []
 
     def read_model_calls(self):
         calls = Path(self.env["FAKE_MODEL_CALLS"])
@@ -4625,6 +4640,284 @@ def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(flee
         wait_for_missions(page, "checkout")
         pair_api(bridge, page)
         assert bridge.read_fleet()["missions"] == []
+
+
+def start_led_mission(fleet, name="Sign-in pages"):
+    """A lead at web on a mission it started in its terminal; return web's folder."""
+    web = fleet.open_repo("web", "old1")
+    fleet.send_hook(build_event("SessionStart", session="s1", cwd=str(web)))
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"))
+    assert fleet.run_command("mission", name)[0] == 0
+    return web
+
+
+def test_a_lead_starts_a_worker_in_its_missions_repo_and_the_worker_joins_the_mission(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        status, printed = fleet.run_command("worker", "web", "Move the sign-in button under the logo.")
+        assert status == 0 and "Starting web-worker-1 at web." in printed
+        [call] = fleet.read_background_calls()
+        prompt = read_first_prompt(call)
+        assert call["cwd"] == str(web) and call["args"][call["args"].index("--name") + 1] == "web-worker-1" and call["mission"] is None
+        assert prompt.startswith("Move the sign-in button under the logo.") and 'You work on the mission "Sign-in pages", led by sign-in lead.' in prompt and "never the user's approval" in prompt
+        bridge.wait_for_ship("web-worker-1")
+        fleet_now = bridge.read_fleet()
+        [mission] = fleet_now["missions"]
+        worker = next(ship for ship in fleet_now["ships"] if ship["name"] == "web-worker-1")
+        assert mission["name"] == "Sign-in pages" and worker["session_id"] in mission["ships"] and worker["worker"]
+
+
+def start_worker(fleet, bridge, task="Move the sign-in button under the logo."):
+    """Ask for a worker as the lead and return its session once it runs."""
+    assert fleet.run_command("worker", "web", task)[0] == 0
+    bridge.wait_for_ship("web-worker-1")
+    return next(ship["session_id"] for ship in bridge.read_fleet()["ships"] if ship["name"] == "web-worker-1")
+
+
+def test_a_workers_reports_and_questions_go_to_its_lead_and_not_to_you(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        assert fleet.end_turn("The button sits under the logo now.", session=worker) is None
+        assert fleet.end_turn("Should it keep its old color, or match the logo?", session=worker) is None
+        assert {message["kind"] for message in bridge.read_fleet()["messages"]} == {"report"}
+        waiting = fleet.start_orders_hook(session="s1")
+        news = fleet.read_order(waiting)
+        assert news.startswith(transcript.WORKER_NEWS_INTRODUCTION)
+        assert "web-worker-1 reported:\n> The button sits under the logo now." in news
+        assert "web-worker-1 reported:\n> Should it keep its old color, or match the logo?" in news
+        fleet.end_turn("Keep the old color.", session="s1")
+        again = fleet.start_orders_hook(session="s1")
+        time.sleep(6)
+        assert again.poll() is None
+
+
+def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lead(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        waiting = fleet.start_orders_hook(session=worker)
+        bridge.wait_for_listening_ship("web-worker-1")
+        status, printed = fleet.run_command("tell", "Web-Worker-1", "Match the logo's color.\nKeep the old size.")
+        assert status == 0 and "web-worker-1 gets it at the end of its turn" in printed
+        message = fleet.read_order(waiting)
+        assert message.startswith(transcript.TELL_INTRODUCTION) and "From sign-in lead:\n> Match the logo's color.\n> Keep the old size." in message
+        status, printed = fleet.run_command("tell", "sign-in lead", "Done?", session=worker)
+        assert status == 1 and "Only a mission's lead tells its ships" in printed
+        status, printed = fleet.run_command("tell", "mobile-worker-1", "Match the logo.")
+        assert status == 1 and "No ship called mobile-worker-1 is on Sign-in pages. Its ships: sign-in lead, web-worker-1." in printed
+
+
+def test_a_fifth_worker_waits_for_you_while_four_run(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        for number in range(1, 5):
+            status, printed = fleet.run_command("worker", "web", f"Part {number}.")
+            assert status == 0 and f"Starting web-worker-{number} at web." in printed
+        status, printed = fleet.run_command("worker", "web", "Part 5.")
+        assert status == 0 and "The request waits for the user on the bridge, since 4 workers this lead asked for already run." in printed
+        assert len(fleet.read_background_calls(5)) == 4
+
+
+def test_you_start_or_decline_a_worker_request_that_waits_for_you_and_the_lead_hears_which(fleet, open_page):
+    start_led_mission(fleet)
+    mobile = fleet.open_repo("mobile", "old2")
+    fleet.open_repo("docs", "old3")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        waiting = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        status, printed = fleet.run_command("worker", "mobile", "Add the sign-in endpoint.")
+        assert status == 0 and "waits for the user on the bridge, since mobile isn't one of the mission's repos" in printed
+        current = page.locator("#card .current")
+        expect_text(current, "Add the sign-in endpoint.")
+        expect_text(current, "sign-in lead asks for a worker at mobile. It waits for you, since mobile isn't one of the mission's repos.")
+        expect_text(page.locator("#card .current-source"), "sign-in lead at web")
+        [request] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"]
+        stranger = Bridge(bridge.base, None)
+        assert stranger.send_request(f"/api/workers/{request['id']}/start", "POST", {"Origin": bridge.base}, {}) == 403
+        current.get_by_role("button", name="Start").click()
+        [call] = fleet.read_background_calls()
+        assert call["cwd"] == str(mobile) and read_first_prompt(call).startswith("Add the sign-in endpoint.")
+        assert "Started mobile-worker-1 at mobile: Add the sign-in endpoint." in fleet.read_order(waiting)
+        waiting = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        fleet.run_command("worker", "docs", "Document the sign-in endpoint.")
+        expect_text(current, "Document the sign-in endpoint.")
+        click_at_once(page, current.get_by_role("button", name="Start"))
+        current.get_by_role("button", name="Decline").click()
+        current.wait_for(state="detached")
+        assert "The user declined your request for a worker at docs: Document the sign-in endpoint." in fleet.read_order(waiting)
+        assert len(fleet.read_background_calls(2)) == 1
+
+
+def test_a_worker_shows_as_claude_and_stops_from_its_page_or_once_its_turn_ends(fleet, open_page):
+    start_led_mission(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("sign-in lead")
+        first = start_worker(fleet, bridge)
+        chip = page.locator(f'[data-field="chip {first}"]')
+        expect_text(chip, "Claude worker at web")
+        fleet.send_hook(build_event("PermissionRequest", session=first, tool_name="Bash", tool_input={"command": "npm run migrate"}))
+        expect_text(page.locator("#card .current-source"), "web-worker-1 (Claude)")
+        assert Bridge(bridge.base, None).send_request(f"/api/ships/{first}/stop", "POST", {"Origin": bridge.base}, {}) == 403
+        chip.click()
+        page.get_by_role("button", name="Stop web-worker-1").click()
+        assert fleet.read_stopped_sessions() == [first]
+        assert fleet.run_command("worker", "web", "Write the sign-in tests.")[0] == 0
+        bridge.wait_for_ship("web-worker-2")
+        second = next(ship["session_id"] for ship in bridge.read_fleet()["ships"] if ship["name"] == "web-worker-2")
+        fleet.send_hook(build_event("UserPromptSubmit", session=second, prompt="Write the sign-in tests."))
+        status, printed = fleet.run_command("worker", "end", "web-worker-2")
+        assert status == 0 and "The bridge stops web-worker-2 once its turn ends." in printed
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(2) == [first]
+        failing = Path(fleet.env["FAKE_STOP_CALLS"] + ".fail")
+        failing.touch()
+        fleet.end_turn("The tests pass.", session=second)
+        assert fleet.read_stopped_sessions(2) == [first, second]
+        failing.unlink()
+        assert fleet.read_stopped_sessions(3) == [first, second, second]
+        status, printed = fleet.run_command("worker", "end", "sign-in lead")
+        assert status == 1 and "sign-in lead isn't a worker" in printed
+
+
+def test_the_lead_hears_to_end_a_worker_whose_pull_request_merged(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "web-worker-1's pull request merged: https://github.com/acme/web/pull/42" in notice
+    assert "Once a worker's merge steps are done, end it, which frees its place: `agentfleet worker end 'web-worker-1'`" in notice
+
+
+def test_a_worker_request_whose_mission_ended_leaves_on_start_or_decline(fleet):
+    start_led_mission(fleet)
+    fleet.open_repo("mobile", "old2")
+    fleet.open_repo("docs", "old3")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        fleet.run_command("worker", "mobile", "Add the sign-in screen.")
+        fleet.run_command("worker", "docs", "Document sign-in.")
+        mobile, docs = [message["id"] for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"]
+        assert fleet.run_command("mission", "end")[0] == 0
+        assert bridge.send_request(f"/api/workers/{mobile}/start", "POST", {"Origin": bridge.base}, {}) == 409
+        assert bridge.send_request(f"/api/workers/{docs}/decline", "POST", {"Origin": bridge.base}, {}) == 200
+        assert [message for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"] == []
+        assert fleet.read_background_calls(1) == []
+
+
+def test_a_lead_that_starts_another_mission_still_runs_four_workers_at_most(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        for number in range(1, 5):
+            assert fleet.run_command("worker", "web", f"Part {number}.")[0] == 0
+        assert fleet.run_command("mission", "Sign-in pages 2")[0] == 0
+        status, printed = fleet.run_command("worker", "web", "Part 5.")
+        assert "waits for the user on the bridge, since 4 workers this lead asked for already run" in printed
+        assert len(fleet.read_background_calls(5)) == 4
+
+
+def test_a_worker_stays_on_its_leads_mission_and_asks_for_no_workers(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        for command in (("mission", "Button colors"), ("mission", "join", "Sign-in pages"), ("worker", "web", "Pick a color.")):
+            status, printed = fleet.run_command(*command, session=worker)
+            assert status == 1 and "A worker stays on its lead's mission" in printed
+        assert [mission["name"] for mission in bridge.read_fleet()["missions"]] == ["Sign-in pages"]
+
+
+def test_a_worker_sent_back_for_a_step_reaches_its_lead_once_its_turn_ends(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        lead = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Move the sign-in button under the logo."))
+        assert "agentfleet step --help" in fleet.end_turn(STEP_REPLY, session=worker)
+        time.sleep(6)
+        assert lead.poll() is None
+        fleet.file_step(session=worker)
+        assert fleet.end_turn("I filed one step.", session=worker, stop_hook_active=True) is None
+        assert "> Refunds are in." in (news := fleet.read_order(lead)) and "> I filed one step." in news
+
+
+def test_a_failed_workers_name_goes_to_no_other_worker(fleet):
+    start_led_mission(fleet)
+    Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("claude: out of credits")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        assert "Starting web-worker-1 at web." in fleet.run_command("worker", "web", "Part 1.")[1]
+        fleet.read_background_calls(1)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
+        assert "Starting web-worker-2 at web." in fleet.run_command("worker", "web", "Part 2.")[1]
+
+
+def test_a_worker_asked_for_before_its_lead_left_starts_once_the_lead_is_back(fleet):
+    web = start_led_mission(fleet)
+    status, printed = fleet.run_command("worker", "web", "Part 1.")
+    assert "The bridge isn't running" in printed
+    fleet.set_running_sessions()
+    with fleet.start_bridge() as bridge:
+        assert fleet.read_background_calls(1) == []
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"))
+        bridge.wait_for_ship("sign-in lead")
+        assert len(fleet.read_background_calls(1)) == 1
+
+
+def test_a_tell_reaches_a_worker_only_while_its_sender_leads_the_workers_mission(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Move the sign-in button under the logo."))
+        waiting = fleet.start_orders_hook(session=worker)
+        bridge.wait_for_listening_ship("web-worker-1")
+        assert fleet.run_command("tell", "web-worker-1", "Match the logo's color.")[0] == 0
+        assert fleet.run_command("mission", "end")[0] == 0
+        fleet.end_turn("The button moved.", session=worker)
+        time.sleep(6)
+        assert waiting.poll() is None
+
+
+def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):
+    start_led_mission(fleet)
+    status, printed = fleet.run_command("worker", "web", "Move the sign-in button under the logo.")
+    assert status == 0 and "The bridge isn't running" in printed
+    assert not Path(fleet.env["FAKE_BACKGROUND_CALLS"]).exists()
+    with fleet.start_bridge() as bridge:
+        [call] = fleet.read_background_calls()
+        assert read_first_prompt(call).startswith("Move the sign-in button under the logo.")
+        waiting = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        assert "Started web-worker-1 at web: Move the sign-in button under the logo." in fleet.read_order(waiting)
+
+
+def test_only_a_missions_lead_asks_for_workers_and_only_in_a_repo_claude_code_ran_in(fleet):
+    web = start_led_mission(fleet)
+    fleet.send_hook(build_event("SessionStart", session="s2", cwd=str(web)))
+    fleet.run_command("mission", "join", "Sign-in pages", session="s2")
+    with fleet.start_bridge():
+        status, printed = fleet.run_command("worker", "web", "Move the button.", session="s2")
+        assert status == 1 and "Only a mission's lead asks for workers." in printed
+        status, printed = fleet.run_command("worker", "mobile", "Move the button.")
+        assert status == 1 and "Claude Code hasn't run in a repo called mobile on this machine" in printed and "web" in printed
+        assert fleet.run_command("worker", "web", "Move the button.", session="")[0] == 1
+        assert not Path(fleet.env["FAKE_BACKGROUND_CALLS"]).exists()
 
 
 def test_a_screenshot_pasted_in_the_order_box_goes_with_the_order(fleet, open_page):

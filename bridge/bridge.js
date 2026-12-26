@@ -209,11 +209,22 @@ async function finishStep(step) {
 /** Takes messages off the page at once, with a way to undo it, and opens the next one. */
 function dropMessages(ids, text, open) {
   lastClear = { ids, text, open, mission: findShownMission()?.key };
+  removeMessages(ids, lastClear.mission);
+}
+
+function removeMessages(ids, mission = findShownMission()?.key) {
   forgetReports(ids);
   fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
-  if (view.open && ids.includes(view.open.id)) openNextWait(lastClear.mission, true);
+  if (view.open && ids.includes(view.open.id)) openNextWait(mission, true);
   drawBridge();
   refreshBridge();
+}
+
+/** Start or decline a worker a lead asked for; neither can be undone, since a started worker runs and the lead hears of either. */
+async function answerWorkerRequest(request, action) {
+  const response = await callBridge(`/api/workers/${request.id}/${action}`, {}).catch(() => null);
+  if (response?.ok) removeMessages([request.id]);
+  else refreshBridge();
 }
 
 /** Puts messages back and opens `open` again, unless you went to another message or mission meanwhile. */
@@ -271,7 +282,14 @@ function drawReaderHeading(heading) {
   drawShip(ship, label);
   label.append(ship.name);
   makeElement("span", { text: `${describePlace(ship.repo)}, ${STATES[ship.state].toLowerCase()}` }, heading);
+  if (ship.worker) makeButton("Stop", () => stopWorker(ship), { class: "aside", "aria-label": `Stop ${ship.name}`, "data-field": "stop-worker" }, heading);
   makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
+}
+
+/** Stops a worker now; its conversation and worktree stay. */
+async function stopWorker(ship) {
+  await callBridge(`/api/ships/${ship.session_id}/stop`, {}).catch(() => null);
+  refreshBridge();
 }
 
 function drawRow(message, container) {
@@ -287,9 +305,16 @@ function drawRow(message, container) {
   if (message.kind === "pr") drawPullRequestState(message, source);
 }
 
+// A worker's agent shows beside its name, since its hails and pull requests come to you under the mission.
+const nameShip = (name, session) => (findShip(session)?.worker ? `${name} (Claude)` : name);
+
 function describeSource(message) {
-  const ships = message.kind === "step" ? message.waiters.map(waiter => waiter.ship) : [message.ship || findShip(message.session_id)?.name || "a ship that left"];
-  return `${listNames(ships)} ${describePlace(findRepo(message))}`;
+  const ships = message.kind === "step"
+    ? message.waiters.map(waiter => nameShip(waiter.ship, waiter.session_id))
+    : [nameShip(message.ship || findShip(message.session_id)?.name || "a ship that left", message.session_id)];
+  // A worker request's repo is where the worker would run, not where the lead is.
+  const place = message.kind === "worker" ? findShip(message.session_id)?.repo : findRepo(message);
+  return `${listNames(ships)} ${describePlace(place)}`;
 }
 
 /** The card a mission's page is open on, with where it comes from, answered in place. */
@@ -308,7 +333,7 @@ function describeEmptyReader() {
 function drawMissionChips(entry, parent) {
   const chips = makeElement("div", { class: "ship-chips" }, parent);
   for (const ship of entry.ships.map(findShip).filter(Boolean)) {
-    const role = entry.mission && ship.session_id === entry.lead ? "Lead" : entry.mission ? "Ship" : "Session";
+    const role = ship.worker ? "Claude worker" : entry.mission && ship.session_id === entry.lead ? "Lead" : entry.mission ? "Ship" : "Session";
     const chip = makeButton(undefined, () => openConversation(ship.session_id), {
       class: "ship-chip", "data-color": describeShipColor(ship), title: `Open the conversation with ${ship.name}`, "data-field": `chip ${ship.session_id}`,
     }, chips);

@@ -51,7 +51,10 @@ def main():
         fleet_log.log_error()
         return
     if reply:
-        notices = {"pull_request": transcript.NOTICE_INTRODUCTION, "step": transcript.STEP_NOTICE_INTRODUCTION}
+        notices = {
+            "pull_request": transcript.NOTICE_INTRODUCTION, "step": transcript.STEP_NOTICE_INTRODUCTION, "workers": transcript.WORKER_NEWS_INTRODUCTION,
+            "tell": transcript.TELL_INTRODUCTION,
+        }
         introduction = notices.get(reply.get("notice"), transcript.ORDER_INTRODUCTION)
         print(f"{introduction}\n\n{reply['order']}", file=sys.stderr)
         sys.exit(2)
