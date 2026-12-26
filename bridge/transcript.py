@@ -75,12 +75,23 @@ def check_turn_running(path):
     return False
 
 
-def list_queue_operations(path, start):
+def list_queue_records(path, start):
+    """Claude Code's queue records from byte `start` on; other lines are skipped unparsed, since a turn can write megabytes."""
     try:
-        end = os.path.getsize(path)
-        return [record.get("operation") for _, record in read_records(path, min(start, end), end) if record.get("type") == "queue-operation"]
+        with open(path, "rb") as transcript:
+            transcript.seek(start)
+            lines = [line for line in transcript if b'"queue-operation"' in line]
     except (OSError, TypeError):
         return []
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "queue-operation":
+            records.append(record)
+    return records
 
 
 def read_records(path, start, end):

@@ -252,7 +252,7 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **Allowing a command in the terminal leaves its hail until the command finishes.** A click on the bridge in that time changes nothing.
 - **Denying a background agent's prompt in the terminal leaves its hail** until the agent stops and its ship's next turn ends.
 - **Pressing Esc while a background task runs** leaves the ship under way until the task or its next turn ends.
-- **Pressing Esc to send a message you typed while the ship worked** leaves the hail you rejected on the bridge until the new turn's first tool call, or its end.
+- **Pressing Esc to send a message you typed while the ship worked** leaves the hail you rejected on the bridge until the new turn's first tool call finishes, or the turn ends.
 - **Denying in the terminal, or pressing Esc,** leaves the hail until your next prompt or the turn ends.
 - **Closing the tab leaves the reports you opened unread,** since only going to another mission marks them.
 - **Undo can bring back a hail you have since answered in the terminal.** It clears with your next prompt, or you dismiss it again.

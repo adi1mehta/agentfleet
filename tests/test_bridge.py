@@ -3286,6 +3286,7 @@ def test_a_message_typed_in_the_terminal_mid_turn_leaves_the_picker_and_the_turn
     fleet.write_transcript(write_tool_result("a.txt"), write_queue("remove", reason="absorbed_mid_turn"),
                            *write_reply(write_text("Writing a.txt now."), message="m1b", stop_reason=None))
     send("UserPromptSubmit", prompt="And the docs")
+    fleet.write_transcript(write_queue("enqueue", content="And the docs"))
     assert fleet.end_turn(STEP_REPLY, transcript_path=str(path)) is None
     send("UserPromptSubmit", prompt="Now the tests")
     fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
@@ -3311,9 +3312,23 @@ def test_a_message_typed_mid_turn_and_sent_with_esc_starts_a_turn_of_its_own(fle
                            write_prompt([write_text("[Request interrupted by user for tool use]")], origin=None))
     if calls_tool:
         fleet.write_transcript(*write_reply(write_tool_call("Read", file_path="CHANGELOG.md"), message="m2", stop_reason="tool_use"))
-        send("PreToolUse", tool_name="Read", tool_input={"file_path": "CHANGELOG.md"})
+        send("PostToolUse", tool_name="Read", tool_input={"file_path": "CHANGELOG.md"}, tool_response={})
         with fleet.start_bridge() as bridge:
             assert list_hails(bridge.read_fleet()) == []
+    assert fleet.end_turn(STEP_REPLY, transcript_path=str(path)) is not None
+
+
+def test_a_message_edited_in_the_queue_still_starts_its_turn_after_an_esc(fleet):
+    path, send = start_picker_turn(fleet)
+    send("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={})
+    fleet.write_transcript(write_tool_result("a.txt"), *write_reply(write_tool_call(command="make test"), message="m2", stop_reason="tool_use"))
+    send("UserPromptSubmit", prompt="Also the changelog")
+    fleet.write_transcript(write_queue("enqueue"), write_queue("popAll"))
+    send("UserPromptSubmit", prompt="Also the changelog, briefly")
+    fleet.write_transcript(write_queue("enqueue", content="Also the changelog, briefly"), write_queue("remove", content="An older message"))
+    send("PostToolUse", tool_name="Bash", tool_input={"command": "make test"}, tool_response={})
+    fleet.write_transcript(write_tool_result("ok"), write_queue("dequeue", content="Also the changelog, briefly"),
+                           write_prompt("Also the changelog, briefly"), write_prompt([write_text("[Request interrupted by user]")], origin=None))
     assert fleet.end_turn(STEP_REPLY, transcript_path=str(path)) is not None
 
 

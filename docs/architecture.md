@@ -78,8 +78,9 @@ Claude Code also runs `UserPromptSubmit` for a message you type in the terminal 
 | You | Claude Code writes | `fleet-log.py` |
 |---|---|---|
 | Send a message while the turn runs | `enqueue` | Keeps the turn as it is: its picker stays answerable on the bridge, and its `sent_back` and `used_steps` stay. The message still becomes the ship's last order and clears its open question and reports. It saves the transcript's size in `queue_offset` |
-| Let the turn take the message in at its next tool call | `remove`, reason `absorbed_mid_turn` | Drops `queue_offset` at the next tool call |
-| Press Esc to send it now | `dequeue`, the rejected tool call and `[Request interrupted by user]` | At the new turn's first tool call or its `Stop`, starts the turn a prompt would have started: clears the hails and the marks |
+| Let the turn take the message in at its next tool call | `remove`, reason `absorbed_mid_turn`, with the message's text | Drops `queue_offset` at the next tool call, once each message queued since then has its `remove` |
+| Take the message back with the up arrow and send it again | `popAll`, then `enqueue` | Keeps `queue_offset` for the message sent again |
+| Press Esc to send it now | `dequeue`, the rejected tool call and `[Request interrupted by user]` | When the new turn's first tool call finishes, or at its `Stop`, starts the turn a prompt would have started: clears the hails and the marks |
 | Let the turn end first | `dequeue` after the turn's `Stop` | Nothing more: `Stop` already cleared the hails and the marks |
 
 The hook tells a message typed mid-turn from a new prompt with the fleet log and the transcript: the ship is in its turn, and the transcript doesn't show an Esc after the turn's last reply or tool result (`transcript.check_turn_running`). A turn that ended in an API error is already over in the fleet log. Prompts that wake a ship, such as the bridge's orders and task notifications, start a turn as before.

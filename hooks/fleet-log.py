@@ -5,6 +5,7 @@ Prints nothing, except to send a ship back when it left a question or a step for
 answered on the bridge, and a step goes when the reply is read.
 """
 import calendar
+import collections
 import json
 import os
 import re
@@ -163,10 +164,18 @@ def settle_typed_prompt(db, session, path, cwd):
     ship = fleet_log.read_ship(db, session)
     if not ship or ship["queue_offset"] is None:
         return
-    operations = transcript.list_queue_operations(path, ship["queue_offset"])
-    if "dequeue" in operations:
-        start_turn(db, session, cwd)
-    elif "popAll" in operations or "remove" in operations and operations.count("remove") >= operations.count("enqueue"):
+    records, queued = transcript.list_queue_records(path, ship["queue_offset"]), collections.Counter()
+    for record in records:
+        operation, text = record.get("operation"), record.get("content")
+        if operation == "dequeue":
+            return start_turn(db, session, cwd)
+        if operation == "enqueue":
+            queued[text] += 1
+        elif operation == "remove" and queued[text]:
+            queued[text] -= 1
+        elif operation == "popAll":
+            queued.clear()
+    if records and not +queued:
         fleet_log.save_ship(db, session, queue_offset=None)
 
 
