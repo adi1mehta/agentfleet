@@ -28,7 +28,8 @@ Existing code is not evidence of the standard.
   Fail, asked back: "R7: riding the sign-in request"; "Review takes a body and
   changes nothing". Priority is not implementation order.
 - **A step only I can do goes on the bridge,** not just in your reply: revoking a key,
-  a setting in an admin page, signing in somewhere. `agentfleet steps` lists the open
+  a setting in an admin page, signing in somewhere. One that waits for a release goes
+  on that release's checklist instead, since I release many PRs at once. `agentfleet steps` lists the open
   ones on this machine and `agentfleet step --help` shows how to file, join or close
   one; run each by itself, since a longer command waits for my approval. Join a step
   that's already open, from any repo, and close one you find settled. Without the

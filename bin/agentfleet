@@ -2,6 +2,7 @@
 """The command sessions use to file, list and close steps only the user can do, to start, join and end missions, and for a lead to start workers."""
 import argparse
 import os
+import re
 import shlex
 import sys
 import time
@@ -23,6 +24,7 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
        agentfleet worker '<repo>' '<what to do>'
        agentfleet worker end '<worker>'
        agentfleet tell '<ship>' '<what to say>'"""
+WAITING_FOR_RELEASE = re.compile(r"after\b[^:]*\breleased?\b", re.I)
 HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
 When the user does one, every session waiting on it gets an order to check it.
 
@@ -30,7 +32,8 @@ When the user does one, every session waiting on it gets an order to check it.
   Filing a title already open in this repo joins that step.
 - A step about this machine rather than this repo, like signing in to a tool, takes --machine.
 - File each step on its own, in single quotes. Inside them, put `backticks` around each command or address to copy.
-- A step that has to wait says so in its title: 'After the release: delete the old secret'.
+- A step that has to wait says so in its title: 'After PR 12 merges: delete the old secret'. One that waits for a release goes on that
+  release's checklist instead, since the user can't do it until the release ships.
 - Not for a question or an approval, reviewing or merging a pull request, or a step for somebody else.
 
 A mission groups the sessions working on one piece of work, so the bridge shows them together and writes one briefing for them.
@@ -249,6 +252,8 @@ def main():
         parser.error(f"{'leaving' if action == 'leave' else 'closing'} a step takes its number and a reason")
     if arguments.command == "step" and not action and not (len(words) == 1 and words[0] and how and check):
         parser.error("a step takes one title, --how and --check")
+    if arguments.command == "step" and WAITING_FOR_RELEASE.match(words[0]):
+        parser.error("a step that waits for a release goes on the release checklist, not the bridge")
     if arguments.machine and (action or arguments.command != "step"):
         parser.error("only filing a step takes --machine")
     joining = arguments.command == "mission" and len(words) == 2 and words[0] == "join"
