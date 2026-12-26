@@ -52,6 +52,7 @@ ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
+WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 PICTURE_BYTES = 11_000_000
@@ -592,6 +593,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
+        elif WORKER_PATH.match(self.path):
+            request_id, action = WORKER_PATH.match(self.path).groups()
+            status = self.answer_worker_request(int(request_id), action == "start")
+            self.send_body(status, "text/plain", b"ok" if status == 200 else b"not waiting")
         elif self.path == "/api/missions":
             self.start_mission(body)
         elif self.path == "/api/attachments":
@@ -720,6 +725,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
             ended = fleet_log.end_mission(db, int(mission_id))
         db.close()
         self.send_body(200 if ended else 409, "text/plain", b"ended" if ended else b"not open")
+
+    def answer_worker_request(self, request_id, start):
+        db = fleet_log.open_log()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            answered = fleet_log.answer_worker_request(db, request_id, start)
+        db.close()
+        if isinstance(answered, dict):
+            threading.Thread(target=start_worker, args=(answered,), daemon=True).start()
+        return 200 if answered else 409
 
     def finish_step(self, step_id):
         """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""

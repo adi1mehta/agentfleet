@@ -29,8 +29,9 @@ function drawMessage(message, parent) {
   const actions = makeElement("div", { class: "actions" });
   if (message.kind === "pr") drawPullRequest(card, actions, message);
   else if (message.kind === "step") drawStep(card, actions, message, waiting);
+  else if (message.kind === "worker") drawWorkerRequest(card, actions, message, waiting);
   else drawHail(card, actions, message, waiting);
-  if (waiting) {
+  if (waiting && message.kind !== "worker") {
     makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title: DISMISS_TITLES[findKind(message)], "data-field": `dismiss ${message.id}` }, actions);
   }
   if (!waiting) makeElement("p", { class: "hint", text: describeOutcome(message) }, card);
@@ -181,6 +182,20 @@ function drawDay(day, parent) {
   }
   const counts = describeCounts(countKinds(fleet.messages));
   makeElement("p", { class: "hint", text: counts ? `Waiting on you now: ${counts}.` : "Nothing waits on you now." }, card);
+}
+
+// Worker requests
+
+function drawWorkerRequest(card, actions, request, waiting) {
+  makeElement("p", { class: "kicker", text: "Worker request" }, card);
+  const [first, ...rest] = request.text.trim().split("\n");
+  makeElement("h2", { text: first }, card);
+  if (rest.length) makeElement("div", { class: "said" }, card).appendChild(formatText(rest.join("\n")));
+  if (!waiting) return;
+  const lead = findShip(request.session_id)?.name || "The lead";
+  makeElement("p", { class: "hint", text: `${lead} asks for a worker at ${request.repo}. It waits for you, since ${request.options.reason}.` }, card);
+  makeButton("Start", () => answerWorkerRequest(request, "start"), { class: "primary", "data-field": `start ${request.id}` }, actions);
+  makeButton("Decline", () => answerWorkerRequest(request, "decline"), { "data-field": `decline ${request.id}` }, actions);
 }
 
 // Hails

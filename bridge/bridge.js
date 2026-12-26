@@ -209,11 +209,22 @@ async function finishStep(step) {
 /** Takes messages off the page at once, with a way to undo it, and opens the next one. */
 function dropMessages(ids, text, open) {
   lastClear = { ids, text, open, mission: findShownMission()?.key };
+  removeMessages(ids, lastClear.mission);
+}
+
+function removeMessages(ids, mission = findShownMission()?.key) {
   forgetReports(ids);
   fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
-  if (view.open && ids.includes(view.open.id)) openNextWait(lastClear.mission, true);
+  if (view.open && ids.includes(view.open.id)) openNextWait(mission, true);
   drawBridge();
   refreshBridge();
+}
+
+/** Start or decline a worker a lead asked for; neither can be undone, since a started worker runs and the lead hears of either. */
+async function answerWorkerRequest(request, action) {
+  const response = await callBridge(`/api/workers/${request.id}/${action}`, {}).catch(() => null);
+  if (response?.ok) removeMessages([request.id]);
+  else refreshBridge();
 }
 
 /** Puts messages back and opens `open` again, unless you went to another message or mission meanwhile. */

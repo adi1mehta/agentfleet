@@ -351,7 +351,7 @@ def clear_messages(db, ids):
 def restore_messages(db, ids):
     db.executemany(
         "UPDATE OR IGNORE entries SET resolved_at = NULL, outcome = NULL WHERE id = ?"
-        " AND CASE kind WHEN 'step' THEN outcome IN ('done', 'dismissed') ELSE session_id IN (SELECT session_id FROM ships WHERE status != 'left') END",
+        " AND CASE kind WHEN 'step' THEN outcome IN ('done', 'dismissed') WHEN 'worker' THEN 0 ELSE session_id IN (SELECT session_id FROM ships WHERE status != 'left') END",
         [(entry_id,) for entry_id in ids],
     )
     db.executemany(
@@ -500,6 +500,8 @@ def write_message_title(entry):
         return f"PR {number}: {entry['text']}" if entry["text"] else f"PR {number}"
     if entry["kind"] in ("permission", "step"):
         return entry["text"]
+    if entry["kind"] == "worker":
+        return f"A worker at {entry['repo']}: {read_first_line(entry['text'])}"
     if entry["kind"] == "question" or not entry["options"]:
         return find_question_sentence(entry["text"])
     first, *others = entry["options"]
@@ -980,3 +982,16 @@ def take_tells(db, session_id):
         db.executemany("UPDATE tells SET told_at = ? WHERE id = ?", [(time.time(), row["id"]) for row in rows])
         start_ship_turn(db, session_id)
     return rows
+
+
+def answer_worker_request(db, request_id, start):
+    """Start or decline a request that waits for you; the lead hears either way. Return the worker to start, True when declined, or None."""
+    request = db.execute("SELECT * FROM entries WHERE id = ? AND kind = 'worker' AND outcome = 'waiting' AND resolved_at IS NULL", (request_id,)).fetchone()
+    mission = request and db.execute(MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL", (json.loads(request["options"])["mission"],)).fetchone()
+    folder = request and list_repo_folders(db).get(request["repo"])
+    if not (mission and folder):
+        return None
+    if start:
+        return start_worker_request(db, request, mission, folder)
+    db.execute("UPDATE entries SET resolved_at = ?, outcome = 'declined' WHERE id = ?", (time.time(), request_id))
+    return True

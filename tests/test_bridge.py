@@ -4638,6 +4638,46 @@ def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lea
         assert status == 1 and "No ship called mobile-worker-1 is on Sign-in pages. Its ships: sign-in lead, web-worker-1." in printed
 
 
+def test_a_fifth_worker_waits_for_you_while_four_run(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        for number in range(1, 5):
+            status, printed = fleet.run_command("worker", "web", f"Part {number}.")
+            assert status == 0 and f"Starting web-worker-{number} at web." in printed
+        status, printed = fleet.run_command("worker", "web", "Part 5.")
+        assert status == 0 and "The request waits for the user on the bridge, since the mission already runs 4 workers." in printed
+        assert len(fleet.read_background_calls(5)) == 4
+
+
+def test_you_start_or_decline_a_worker_request_that_waits_for_you_and_the_lead_hears_which(fleet, open_page):
+    start_led_mission(fleet)
+    mobile = fleet.open_repo("mobile", "old2")
+    fleet.open_repo("docs", "old3")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        waiting = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        status, printed = fleet.run_command("worker", "mobile", "Add the sign-in endpoint.")
+        assert status == 0 and "waits for the user on the bridge, since mobile isn't one of the mission's repos" in printed
+        current = page.locator("#card .current")
+        expect_text(current, "Add the sign-in endpoint.")
+        expect_text(current, "sign-in lead asks for a worker at mobile. It waits for you, since mobile isn't one of the mission's repos.")
+        current.get_by_role("button", name="Start").click()
+        [call] = fleet.read_background_calls()
+        assert call["cwd"] == str(mobile) and read_first_prompt(call).startswith("Add the sign-in endpoint.")
+        assert "Started mobile-worker-1 at mobile: Add the sign-in endpoint." in fleet.read_order(waiting)
+        waiting = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        fleet.run_command("worker", "docs", "Document the sign-in endpoint.")
+        expect_text(current, "Document the sign-in endpoint.")
+        click_at_once(page, current.get_by_role("button", name="Start"))
+        current.get_by_role("button", name="Decline").click()
+        current.wait_for(state="detached")
+        assert "The user declined your request for a worker at docs: Document the sign-in endpoint." in fleet.read_order(waiting)
+        assert len(fleet.read_background_calls(2)) == 1
+
+
 def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):
     start_led_mission(fleet)
     status, printed = fleet.run_command("worker", "web", "Move the sign-in button under the logo.")
