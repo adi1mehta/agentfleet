@@ -206,7 +206,7 @@ def record_event(db, event):
         else:
             start_turn(db, session, cwd)
         if typed:
-            fleet_log.save_ship(db, session, last_order=fleet_log.read_first_line(event.get("prompt", ""))[:200])
+            fleet_log.save_ship(db, session, last_order=fleet_log.read_first_line(event.get("prompt", ""))[:200], bridge_order=None)
             fleet_log.resolve_entries(db, session, ("question", "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])

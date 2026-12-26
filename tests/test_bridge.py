@@ -2342,6 +2342,13 @@ def test_a_reply_to_your_order_opens_as_its_missions_first_card(fleet, open_page
         wait_for_titles(page, "It ran on staging in 4 minutes.", "PR 42")
         card.get_by_role("button", name="Got it").click()
         expect_text(card.locator(".current h2"), "PR 42")
+        fleet.end_turn("The checks passed too.")
+        assert [report["options"] for report in list_reports(bridge.read_fleet()) if report["text"] == "The checks passed too."] == [None]
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        orders.get_by_role("textbox", name="Orders for checkout").fill("Deploy it to production")
+        orders.get_by_role("button", name="Send").click()
+        assert "Deploy it to production" in fleet.read_order(waiting)
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the refunds page"))
         fleet.end_turn("The refunds page is up.")
         expect_text(page.locator(".fleet-group", has_text="checkout"), "1")
