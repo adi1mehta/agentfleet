@@ -615,16 +615,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     if fleet_log.check_ship_running(db, session_id):
-                        reply = self.take_typed_order(db, session_id) or {}
+                        # The ship stays in its turn, which keeps the replies it already sent back from going back again.
+                        reply = self.take_typed_order(db, session_id, fleet_log.save_last_order) or {}
             except sqlite3.OperationalError:
                 pass
             db.close()
         self.send_json(200, reply)
 
-    def take_typed_order(self, db, session_id):
+    def take_typed_order(self, db, session_id, record=fleet_log.record_order):
         order = self.server.orders.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
         if order:
-            fleet_log.record_order(db, session_id, order)
+            record(db, session_id, order)
             return {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
         return None
 

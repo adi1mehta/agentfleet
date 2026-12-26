@@ -288,8 +288,12 @@ def clear_api_errors(db, session_id):
 
 
 def record_order(db, session_id, order):
-    """Start the ship's turn. The order becomes its last, and clears the question and reports that were open when you sent it."""
     start_ship_turn(db, session_id)
+    save_last_order(db, session_id, order)
+
+
+def save_last_order(db, session_id, order):
+    """The order becomes the ship's last, and clears the question and reports that were open when you sent it."""
     save_ship(db, session_id, last_order=read_first_line(order["text"])[:200])
     db.execute(
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'report') AND created_at < ? AND resolved_at IS NULL",

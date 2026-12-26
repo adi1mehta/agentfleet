@@ -221,7 +221,7 @@ class Fleet:
         return self.start_hook(ANSWER_HOOK, event)
 
     def finish_tool(self, session="s1", **fields):
-        event = build_event("PostToolUse", session=session, tool_name="Read", tool_input={"file_path": "/work/projects/api/README.md"}, **fields)
+        event = build_event("PostToolUse", session=session, **{"tool_name": "Read", "tool_input": {"file_path": "/work/projects/api/README.md"}, **fields})
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=self.env, timeout=10)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"] if result.stdout else None
@@ -1679,9 +1679,11 @@ def test_an_order_waits_for_the_question_that_went_back(fleet):
         assert fleet.end_turn("It is ready.\n\nShould I run it on staging now?")
         time.sleep(1.5)
         assert waiting.poll() is None
-        ask_with_picker(fleet)
+        fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+        assert fleet.finish_tool(tool_name="AskUserQuestion", tool_input=PICKER, tool_response={}).endswith("Then update the docs")
         fleet.end_turn("It ran on staging.")
-        assert "Then update the docs" in fleet.read_order(waiting)
+        time.sleep(1.5)
+        assert waiting.poll() is None
 
 
 def test_an_interrupted_turn_leaves_its_ship_in_reach(fleet):
@@ -1947,9 +1949,9 @@ def write_order(text):
     )
 
 
-def write_added_context(text):
+def write_added_context(*parts):
     return {"type": "attachment", "isSidechain": False, "attachment": {
-        "type": "hook_additional_context", "content": [text], "hookName": "PostToolUse:Read", "toolUseID": "t1", "hookEvent": "PostToolUse",
+        "type": "hook_additional_context", "content": list(parts), "hookName": "PostToolUse:Read", "toolUseID": "t1", "hookEvent": "PostToolUse",
     }}
 
 
@@ -1971,7 +1973,7 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
         write_tool_result("STRIPE_KEY=sk_live_1"),
         *write_reply(write_tool_call("Read", file_path="/work/projects/api/refunds.py"), message="m2", stop_reason="tool_use"),
         write_tool_result("def refund(): ..."),
-        write_added_context(f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\nUse the new payments API instead"),
+        write_added_context("Style check on this branch: 3 comment lines for 40 code lines.", f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\nUse the new payments API instead"),
         write_added_context("Style check on this branch: 3 comment lines for 40 code lines."),
         write_prompt("A subagent prompt", isSidechain=True),
         {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": "Partial ones too", "commandMode": "prompt", "origin": {"kind": "human"}}},
@@ -3212,6 +3214,23 @@ def test_a_step_is_noticed_however_the_reply_puts_it(fleet, message):
 def test_a_reply_without_a_step_ends_the_turn(fleet, message):
     start_two_ships(fleet)
     assert fleet.end_turn(message) is None
+
+
+def test_an_order_taken_between_tool_calls_leaves_the_ships_turn_as_it_was(fleet):
+    start_two_ships(fleet, status="busy")
+    with fleet.start_bridge() as bridge:
+        fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        fleet.run_command("steps")
+        assert bridge.order("Also the changelog") == 200
+        assert fleet.finish_tool()
+        assert fleet.end_turn(STEP_REPLY) is None
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the docs"))
+        assert "AskUserQuestion" in fleet.end_turn("The docs are in. Shall I open the pull request?")
+        assert bridge.order("Use the new template") == 200
+        assert fleet.finish_tool()
+        assert fleet.end_turn("The docs are in. Shall I open the pull request?", stop_hook_active=True) is None
 
 
 def test_a_reply_with_a_question_and_a_step_goes_back_for_both(fleet):

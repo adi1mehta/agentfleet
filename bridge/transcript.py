@@ -85,7 +85,8 @@ def match_order(record):
     queued = record.get("attachment")
     if queued and queued.get("type") == "hook_additional_context":
         added = queued.get("content")
-        return ORDER_BETWEEN_TOOLS.fullmatch(added if isinstance(added, str) else "\n".join(map(str, added or [])))
+        # One record can hold what several hooks added after the same tool call.
+        return next(filter(None, (ORDER_BETWEEN_TOOLS.fullmatch(str(part)) for part in ([added] if isinstance(added, str) else added or []))), None)
     source, content = (queued, queued.get("prompt")) if queued else (record, record["message"].get("content"))
     return (source.get("origin") or {}).get("kind") == "task-notification" and ORDER.fullmatch(join_text(content))
 
