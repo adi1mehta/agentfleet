@@ -54,6 +54,7 @@ function listMissions() {
 // Unless the reader is on a mission, it shows the one whose card is open, else the first that waits on you: one starting sorts above it.
 const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission)
   || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions.find(entry => listWaits(entry).length) || missions[0];
+const checkTyping = () => Boolean(document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value);
 // A mission's briefing is its own, whichever mission its lead is on now; a mission of one has its ship's.
 const findEntryBriefing = entry => entry?.mission ? findMissionBriefing(entry.mission.id) : entry?.lead && findBriefing(entry.lead);
 
@@ -142,7 +143,7 @@ function openMessage(message) {
 
 /** The card a mission's page opens on: the one you picked, else what waits longest. None opens while you type an order, since a picker would hide the box. */
 function chooseCard() {
-  if (view.day || view.open || document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value) return;
+  if (view.day || view.open || checkTyping()) return;
   Object.assign(view, { open: listWaits(findShownMission())[0] || null, picked: false });
 }
 
@@ -376,13 +377,18 @@ function drawReader() {
     return;
   }
   const above = !view.day && entry && [describeMissionLine(entry), entry.messages.map(({ id }) => id), entry.mission?.error];
-  pauseClicks("card", [card, above, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
+  const buttons = [card, above, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight];
+  pauseClicks("card", buttons);
   const briefing = findEntryBriefing(entry);
   const content = view.day ? [view.day, countKinds(fleet.messages)] : [
     fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports],
     open, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
   ];
+  // Folding a report below the card can scroll the reader and slide the card under the pointer.
+  const placeCard = () => findElement("card").querySelector(".current")?.getBoundingClientRect().top;
+  const top = placeCard();
   redrawElement("card", content, element => view.day ? drawDay(view.day, element) : drawMissionPage(element, entry));
+  if (top !== undefined && placeCard() !== top) pauseClicks("card", buttons, true);
 }
 
 // Refresh
@@ -415,7 +421,7 @@ function followFleet(shown) {
   if (!fleet.paired) view.open = null;
   view.open = fleet.messages.find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
-  if (view.open && !checkWaiting(view.open) && (sentAnswers.has(view.open.id) || !view.picked)) openNextWait(shown);
+  if (view.open && !checkWaiting(view.open) && (sentAnswers.has(view.open.id) || !view.picked && !checkTyping())) openNextWait(shown);
 }
 
 async function refreshBridge() {

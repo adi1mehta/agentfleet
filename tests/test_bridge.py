@@ -2231,6 +2231,48 @@ def test_a_mission_you_open_starts_on_what_waits_longest_with_the_rest_below_it(
         expect_text(shown, "checkout")
 
 
+def test_folding_a_report_that_moves_the_card_ignores_the_next_click(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    fleet.end_turn("Refunds are in.\n\n" + "\n\n".join(f"Line {n} of what changed in the refund flow." for n in range(7)))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.set_viewport_size({"width": 1280, "height": 800})
+        hook = fleet.start_answer_hook(request)
+        card, reader, allow = page.locator("#card"), page.locator("#reader"), page.locator("#card").get_by_role("button", name="Allow")
+        allow.wait_for()
+        card.get_by_role("button", name="Refunds are in.").click()
+        card.locator(".said").wait_for()
+        reader.evaluate("reader => { reader.scrollTop = reader.scrollHeight; }")
+        page.locator("#card:not([data-paused])").wait_for()
+        before = allow.bounding_box()["y"]
+        click_at_once(page, card.get_by_role("button", name="Refunds are in."))
+        card.locator(".said").wait_for(state="detached")
+        assert allow.bounding_box()["y"] != before
+        click_at_once(page, allow)
+        page.wait_for_timeout(1500)
+        assert hook.poll() is None
+
+
+def test_an_order_typed_to_a_cards_ship_stays_with_it_when_the_card_settles(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"))
+    fleet.run_command("mission", "Release")
+    fleet.run_command("mission", "join", "Release", session="s2")
+    step_id = re.search(r"step (\d+)", fleet.file_step(session="s2")).group(1)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        waiting = fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship("deploy")
+        expect_text(page.locator("#card .current"), "Revoke the test API key")
+        box = page.get_by_role("textbox", name="Orders for deploy")
+        box.press_sequentially("Revoked it, but")
+        fleet.run_command("step", "close", step_id, "The key expired")
+        page.wait_for_timeout(2500)
+        box.press_sequentially(" a second key is listed")
+        box.press("Enter")
+        assert "Revoked it, but a second key is listed" in fleet.read_order(waiting)
+
+
 def test_a_click_meant_for_the_last_card_never_allows_the_next_command(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "waiting"))
     fleet.run_command("mission", "Release")
