@@ -76,6 +76,21 @@ def check_turn_running(path):
     return False
 
 
+def read_latest_text(path):
+    """The text of the session's latest message, from the transcript's tail; empty when the tail holds none."""
+    try:
+        end = os.path.getsize(path)
+        records = [record for _, record in read_records(path, max(0, end - TAIL_BYTES), end)]
+    except (OSError, TypeError):
+        return ""
+    for record in reversed(records):
+        if record.get("type") == "assistant" and not record.get("isSidechain") and isinstance(record.get("message"), dict):
+            text = join_text(record["message"].get("content"))
+            if text:
+                return text
+    return ""
+
+
 def list_queue_records(path, start):
     """Claude Code's queue records from byte `start` on; other lines are skipped unparsed, since a turn can write megabytes."""
     try:
