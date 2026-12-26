@@ -3686,7 +3686,7 @@ def test_done_on_the_page_queues_a_check_and_undo_takes_it_back(fleet, open_page
         step.wait_for()
         page.get_by_text("checkout gets an order to check it").wait_for()
         page.locator("#card").get_by_role("button", name="Done", exact=True).click()
-        expect_text(page.locator("#undo-bar"), "checkout checks it once its turn ends")
+        expect_text(page.locator("#undo-bar"), "checkout checks it at its next tool call")
         expect_text(page.locator("#summary"), "Nothing waits on you.")
         expect_text(page.locator("#queued-orders"), "Revoke the test API key")
         page.get_by_role("button", name=re.compile("^Take back")).click()

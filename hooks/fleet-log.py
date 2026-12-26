@@ -277,7 +277,7 @@ def hand_over_order(session_id):
     except ConnectionRefusedError:
         return
     if reply.get("order"):
-        added = f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\n{reply['order']}"
+        added = f"{transcript.NOTICE_INTRODUCTIONS.get(reply.get('notice'), transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION)}\n\n{reply['order']}"
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": added}}))
 
 
