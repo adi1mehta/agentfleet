@@ -2145,19 +2145,17 @@ def test_the_missions_next_hail_opens_once_its_ship_takes_your_answer(fleet, ope
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         picker_hook = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
         deploy_hook = fleet.start_answer_hook(deploy)
-        card, back = page.locator("#card"), page.get_by_role("button", name="Back to Release")
-        page.locator(".row-title", has_text="Which files").click()
+        card = page.locator("#card")
+        expect_text(card.locator(".current"), "Which files")
         card.get_by_role("button", name="a.txt").click()
         assert card.get_by_role("button", name="Send").is_disabled()
         typed = card.get_by_role("textbox", name="What should the extra file be called?")
         typed.fill("zed")
         fleet.send_hook(build_event("Stop", session="s3", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
         wait_for_missions(page, "Release", "search")
-        back.click()
-        page.locator(".row-title", has_text="make deploy").click()
+        card.locator(".row-title", has_text="make deploy").click()
         card.get_by_role("heading", name="Allow Bash?").wait_for()
-        back.click()
-        page.locator(".row-title", has_text="Which files").click()
+        card.locator(".row-title", has_text="Which files").click()
         typed.press_sequentially(".txt")
         card.get_by_role("button", name="Send").click()
         assert fleet.read_decision(picker_hook)["updatedInput"]["answers"] == {
@@ -2176,6 +2174,59 @@ def click_at_once(page, button):
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
 
 
+def test_the_bridge_opens_on_what_waits_longest_and_goes_on_to_the_next_mission(fleet, open_page):
+    start_two_ships(fleet, status="waiting")
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    fleet.file_step(session="s2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        hook = fleet.start_answer_hook(request)
+        card, shown = page.locator("#card"), page.locator(".mission-row[data-open] .mission-title")
+        expect_text(card.locator(".current-source"), "checkout at api")
+        expect_text(shown, "checkout")
+        card.get_by_role("button", name="Allow").click()
+        assert fleet.read_decision(hook) == {"behavior": "allow"}
+        click_at_once(page, card.get_by_role("button", name="Done", exact=True))
+        page.wait_for_timeout(1500)
+        assert len(list_steps(bridge.read_fleet())) == 1
+        expect_text(shown, "search")
+        card.get_by_role("button", name="Done", exact=True).click()
+        expect_text(page.locator("#undo-bar"), "Done. Nobody checks it.")
+        page.get_by_role("button", name="Undo").click()
+        expect_text(card.locator(".current-source"), "search at api")
+        card.get_by_role("button", name="Done", exact=True).wait_for()
+
+
+def test_a_mission_you_open_starts_on_what_waits_longest_with_the_rest_below_it(fleet, open_page):
+    start_two_ships(fleet, status="waiting")
+    fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
+    fleet.file_step()
+    fleet.file_step("Sign in to the deploy tool", session="s2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card, shown = page.locator("#card"), page.locator(".mission-row[data-open] .mission-title")
+        open_mission(page, "search")
+        expect_text(card.locator(".current"), "Sign in to the deploy tool")
+        open_mission(page, "checkout")
+        expect_text(card.locator(".current"), "make deploy")
+        expect_text(card.locator("h3", has_text="Also waiting"), "Also waiting on you: 1 step")
+        revoke = next(step for step in list_steps(bridge.read_fleet()) if step["text"] == "Revoke the test API key")
+        expect_text(card.locator(".row-source"), f"Step {revoke['id']} · checkout at api")
+        card.locator(".row-title", has_text="Revoke the test API key").click()
+        expect_text(card.locator(".current"), "Revoke the test API key")
+        expect_text(card.locator("h3", has_text="Also waiting"), "Also waiting on you: 1 hail")
+        card.get_by_role("button", name="Dismiss").click()
+        expect_text(card.locator(".current"), "make deploy")
+        assert card.locator("h3", has_text="Also waiting").count() == 0
+        card.get_by_role("button", name="Dismiss").click()
+        expect_text(card.locator(".current"), "Sign in to the deploy tool")
+        expect_text(shown, "search")
+        page.get_by_role("button", name="Undo").click()
+        expect_text(card.locator(".current"), "make deploy")
+        expect_text(shown, "checkout")
+
+
 def test_a_click_meant_for_the_last_card_never_allows_the_next_command(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "waiting"))
     fleet.run_command("mission", "Release")
@@ -2188,7 +2239,7 @@ def test_a_click_meant_for_the_last_card_never_allows_the_next_command(fleet, op
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         deploy_hook = fleet.start_answer_hook(deploy)
         card, hails = page.locator("#card"), page.locator("#waiting")
-        page.locator(".row-title", has_text="Should I drop the old one?").click()
+        expect_text(card.locator(".current"), "Should I drop the old one?")
         page.wait_for_timeout(2500)
         card.get_by_role("button", name="Dismiss").click()
         click_at_once(page, card.get_by_role("button", name="Allow"))
@@ -2226,7 +2277,6 @@ def test_a_click_where_the_layout_just_moved_never_allows_a_command(fleet, open_
         pair_api(bridge, page)
         hook = fleet.start_answer_hook(request)
         card, hails, links = page.locator("#card"), page.locator("#waiting"), page.locator("#ship-links")
-        page.locator(".row-title", has_text="make deploy").click()
         card.get_by_role("button", name="Allow").wait_for()
         card.get_by_role("button", name="Open the conversation").click()
         links.get_by_role("button", name="PR 43").wait_for()
@@ -2258,10 +2308,11 @@ def test_a_row_leaving_a_missions_page_never_ends_the_mission(fleet, open_page):
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         open_mission(page, "Release")
-        wait_for_titles(page, "PR 42", "PR 43")
+        expect_text(page.locator("#card .current"), "PR 42")
+        wait_for_titles(page, "PR 43")
         page.wait_for_timeout(1000)
         bridge.resolve(list_pull_requests(bridge.read_fleet())[0])
-        wait_for_titles(page, "PR 43")
+        expect_text(page.locator("#card .current"), "PR 43")
         click_at_once(page, page.get_by_role("button", name="End mission"))
         page.wait_for_timeout(500)
         assert [mission["name"] for mission in bridge.read_fleet()["missions"]] == ["Release"]
@@ -2278,7 +2329,7 @@ def test_an_answer_taken_while_you_open_another_mission_opens_nothing_there(flee
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         hook = fleet.start_answer_hook(migrate)
         card = page.locator("#card")
-        page.locator(".row-title", has_text="make migrate").click()
+        expect_text(card.locator(".current"), "make migrate")
         card.get_by_role("button", name="Allow").wait_for()
         page.evaluate("refreshForever = () => {}")
         page.wait_for_timeout(2500)
@@ -2287,7 +2338,7 @@ def test_an_answer_taken_while_you_open_another_mission_opens_nothing_there(flee
         open_mission(page, "deploy")
         assert fleet.read_decision(hook) == {"behavior": "allow"}
         page.locator(".mission-row[data-quiet]", has_text="checkout").wait_for()
-        assert page.locator("#card h2").inner_text() == "deploy"
+        assert page.locator("#card > .message > h2").inner_text() == "deploy"
 
 
 def test_a_command_shows_its_hidden_characters_and_opens_at_its_first_line(fleet, open_page):
@@ -2303,11 +2354,10 @@ def test_a_command_shows_its_hidden_characters_and_opens_at_its_first_line(fleet
         fleet.start_answer_hook(long)
         fleet.start_answer_hook(disguised)
         card, reader = page.locator("#card"), page.locator("#reader")
-        page.locator(".row-title", has_text="echo 0").click()
+        expect_text(card.locator(".current"), "echo 0")
         card.get_by_role("button", name="Allow").wait_for()
         reader.evaluate("reader => { reader.scrollTop = 600; }")
         open_mission(page, "deploy")
-        page.locator(".row-title", has_text="echo ok").click()
         command = card.locator("pre", has_text="echo ok")
         command.wait_for()
         first_line = command.inner_text().splitlines()[0]
@@ -2322,34 +2372,34 @@ def test_undo_puts_back_what_you_just_cleared(fleet, open_page):
     fleet.leave_question("It is ready.\n\nShould I switch search over tonight?", session="s2", cwd="/work/projects/web")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        card, heading, back = page.locator("#card"), page.locator("#card h2"), page.get_by_role("button", name="Back to checkout")
+        card, heading, mission = page.locator("#card"), page.locator("#card .current h2"), page.locator("#card > .message > h2")
         wait_for_missions(page, "search", "checkout")
         open_mission(page, "checkout")
-        page.locator(".row-title", has_text="PR 42").click()
+        expect_text(heading, "PR 42")
         card.get_by_role("button", name="Dismiss").click()
         expect_text(heading, "PR 43")
         page.get_by_role("button", name="Undo").click()
         expect_text(heading, "PR 42")
-        back.click()
-        wait_for_titles(page, "PR 42", "PR 43")
+        wait_for_titles(page, "PR 43")
 
-        page.locator(".row-title", has_text="PR 42").click()
         card.get_by_role("button", name="Dismiss").press("Enter")
         expect_text(heading, "PR 43")
         assert page.evaluate("document.activeElement.id") == "card"
         page.route("**/api/entries/restore", lambda route: (page.wait_for_timeout(1000), route.continue_()))
         page.get_by_role("button", name="Undo").click()
-        back.click()
-        wait_for_titles(page, "PR 42", "PR 43")
-        assert heading.inner_text() == "checkout"
+        open_mission(page, "search")
+        page.locator("#undo-bar").wait_for(state="hidden")
+        expect_text(mission, "search")
+        assert len(list_pull_requests(bridge.read_fleet())) == 2
         page.unroute("**/api/entries/restore")
 
-        page.locator(".row-title", has_text="PR 42").click()
+        open_mission(page, "checkout")
+        expect_text(heading, "PR 42")
         card.get_by_role("button", name="Dismiss").click()
         open_mission(page, "search")
         page.get_by_role("button", name="Undo").click()
         page.locator("#undo-bar").wait_for(state="hidden")
-        assert heading.inner_text() == "search"
+        assert mission.inner_text() == "search"
         assert len(list_pull_requests(bridge.read_fleet())) == 2
 
 
@@ -2394,20 +2444,32 @@ def test_time_passing_changes_the_ages_and_leaves_the_open_report_alone(fleet, o
         assert page.evaluate("getSelection().toString()").strip() == "Refunds are in."
 
 
-def test_a_message_settled_elsewhere_stays_readable_without_its_buttons(fleet, open_page):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
-    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
-    fleet.send_hook(request)
+def test_a_card_settled_elsewhere_stays_readable_if_you_picked_it_and_else_gives_way(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "deploy", "/work/projects/infra", "busy"))
+    fleet.run_command("mission", "Release")
+    fleet.run_command("mission", "join", "Release", session="s2")
+    migrate = {"command": "make migrate"}
+    requests = [build_event("PermissionRequest", session="s2", cwd="/work/projects/infra", tool_name="Bash", tool_input=migrate), build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)]
+    for request in requests:
+        fleet.send_hook(request)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        fleet.start_answer_hook(request)
-        card = page.locator("#card")
-        page.locator(".row-title", has_text="make deploy").click()
-        card.get_by_role("button", name="Allow").wait_for()
+        for request in requests:
+            fleet.start_answer_hook(request)
+        card, current = page.locator("#card"), page.locator("#card .current")
+        expect_text(current, "make migrate")
+        card.locator(".row-title", has_text="make deploy").click()
+        expect_text(current, "make deploy")
         fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input=DEPLOY, tool_response={}))
-        card.get_by_text("Answered or closed").wait_for()
-        assert card.get_by_role("button").all_inner_texts() == ["Open the conversation"]
-        assert "make deploy" in card.inner_text()
-        expect_text(page.locator("#summary"), "Nothing waits on you.")
+        current.get_by_text("Answered or closed").wait_for()
+        assert current.get_by_role("button").all_inner_texts() == ["Open the conversation"]
+        assert "make deploy" in current.inner_text()
+        expect_text(page.locator("#summary"), "Waiting on you: 1 hail.")
+
+        open_mission(page, "Release")
+        expect_text(current, "make migrate")
+        fleet.send_hook(build_event("PostToolUse", session="s2", cwd="/work/projects/infra", tool_name="Bash", tool_input=migrate, tool_response={}))
+        current.wait_for(state="detached")
+        expect_text(card, "Nothing waits on you")
 
 
 def test_an_answer_picked_in_the_conversation_shows_on_the_card(fleet, open_page):
@@ -2418,7 +2480,6 @@ def test_an_answer_picked_in_the_conversation_shows_on_the_card(fleet, open_page
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         hook = fleet.start_answer_hook({**event, "hook_event_name": "PermissionRequest"})
         card, hails = page.locator("#card"), page.locator("#waiting")
-        page.locator(".row-title", has_text="Where should I deploy?").click()
         card.get_by_role("button", name="Staging").click()
         card.get_by_role("button", name="Open the conversation").click()
         hails.get_by_role("button", name="Production").click()
@@ -2592,7 +2653,6 @@ def test_the_order_box_stays_clear_of_a_hails_buttons(fleet, open_page):
         bridge.wait_for_listening_ship(), bridge.wait_for_listening_ship("search")
         card, box = page.locator("#card"), page.get_by_role("textbox", name="Orders for checkout")
         open_mission(page, "checkout")
-        page.locator(".row-title", has_text="make deploy").click()
         card.get_by_role("button", name="Allow").wait_for()
         assert box.count() == 0
         card.get_by_role("button", name="Open the conversation").click()
@@ -2608,7 +2668,7 @@ def test_the_order_box_stays_clear_of_a_hails_buttons(fleet, open_page):
         assert waiting.poll() is None
 
         open_mission(page, "search")
-        page.locator(".row-title", has_text="Should I switch search over tonight?").click()
+        expect_text(card.locator(".current"), "Should I switch search over tonight?")
         card.get_by_text("Answer it in the box below").wait_for()
 
 
@@ -3326,11 +3386,8 @@ def test_a_step_keeps_its_repo_when_its_ship_moves(fleet, open_page):
     fleet.send_hook(build_event("Stop", cwd="/work/projects/web", last_assistant_message="Done."))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        wait_for_titles(page, "Revoke the test API key")
         expect_text(page.locator("#card"), "One session at web.")
-        assert page.locator(".row-source").inner_text() == "Step 1 · checkout at api"
-        page.locator(".row-title", has_text="Revoke the test API key").click()
-        expect_text(page.locator("#reader-heading"), "at api")
+        expect_text(page.locator("#card .current-source"), "checkout at api")
         [step] = list_steps(bridge.read_fleet())
         assert fleet.run_command("step", "close", str(step["id"]), "It no longer works")[0] == 0
         assert list_steps(bridge.read_fleet()) == []
@@ -3399,18 +3456,16 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         expect_text(page.locator("#summary"), "Waiting on you: 2 steps.")
         revoke, create = list_steps(bridge.read_fleet())
         open_mission(page, "checkout")
-        expect_text(page.locator(".row", has_text="Revoke the test API key").locator(".row-source"), f"Step {revoke['id']} · checkout at api")
-        page.locator(".row-title", has_text="Revoke the test API key").click()
-        expect_text(card.locator(".kicker"), f"Step {revoke['id']}")
+        expect_text(card.locator(".current-source"), "checkout at api")
+        expect_text(card.locator(".current .kicker"), f"Step {revoke['id']}")
         expect_text(card, "The key is listed as revoked")
         expect_text(card, "Nobody checks it when you press Done. checkout can't take orders right now.")
         page.get_by_role("button", name="Copy cloud login --profile staging").click()
         page.get_by_role("button", name="Copied").wait_for()
         assert page.evaluate("navigator.clipboard.readText()") == "cloud login --profile staging"
         open_mission(page, "search")
-        page.locator(".row-title", has_text="Create a sign-in client").click()
         expect_text(card, "make\\u{202e}tset")
-        expect_text(page.locator("#card h2"), "Create a sign-in client\\u{202e}")
+        expect_text(page.locator("#card .current h2"), "Create a sign-in client\\u{202e}")
         page.get_by_role("button", name="Copy http://[stage").wait_for()
         page.get_by_role("button", name="Copy make").click()
         page.get_by_role("button", name="Copied").wait_for()
@@ -3421,7 +3476,7 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         wait_for_missions(page, "search")
 
         fleet.run_command("step", "close", str(create["id"]), "It exists already")
-        card.get_by_text("Done, dismissed or closed by a session").wait_for()
+        expect_text(card, "Nothing waits on you")
         assert page.get_by_role("button", name="Done", exact=True).count() == 0
 
 
@@ -3435,7 +3490,6 @@ def test_an_address_in_a_step_shows_the_site_it_opens(fleet, open_page, written,
     start_two_ships(fleet)
     fleet.file_step(how=f"Open {written}")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        page.locator(".row-title", has_text="Revoke the test API key").click()
         link = page.locator("#card .step a")
         link.wait_for()
         assert (link.inner_text(), link.get_attribute("href")) == (shown, shown)
@@ -3445,7 +3499,6 @@ def test_a_step_that_changes_while_you_read_it_ignores_the_next_click(fleet, ope
     start_two_ships(fleet)
     fleet.file_step(how="Run `make old`")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        page.locator(".row-title", has_text="Revoke the test API key").click()
         page.get_by_role("button", name="Copy make old").wait_for()
         page.locator("#card:not([data-paused])").wait_for()
         fleet.file_step(how="Run `make new`", session="s2")
@@ -3462,9 +3515,9 @@ def test_done_on_the_page_queues_a_check_and_undo_takes_it_back(fleet, open_page
         bridge.wait_for_ship()
         bridge.wait_for_listening_ship()
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
-        step = page.locator(".row-title", has_text="Revoke the test API key")
+        step = page.locator("#card .current h2", has_text="Revoke the test API key")
         open_mission(page)
-        step.click()
+        step.wait_for()
         page.get_by_text("checkout gets an order to check it").wait_for()
         page.locator("#card").get_by_role("button", name="Done", exact=True).click()
         expect_text(page.locator("#undo-bar"), "checkout checks it once its turn ends")
@@ -3475,7 +3528,6 @@ def test_done_on_the_page_queues_a_check_and_undo_takes_it_back(fleet, open_page
         assert list_orders(bridge.read_fleet()) == []
         expect_value(page.get_by_label("Orders for checkout"), "")
 
-        step.click()
         page.locator("#card").get_by_role("button", name="Done", exact=True).click()
         page.get_by_role("button", name="Undo").click()
         page.locator("#card h2", has_text="Revoke the test API key").wait_for()
@@ -3490,7 +3542,6 @@ def test_dismissing_a_check_whose_ship_left_leaves_the_step_done(fleet, open_pag
         pair_api(bridge, page)
         bridge.wait_for_ship()
         bridge.wait_for_listening_ship()
-        page.locator(".row-title", has_text="Revoke the test API key").click()
         page.locator("#card").get_by_role("button", name="Done", exact=True).click()
         expect_text(page.locator("#undo-bar"), "checkout checks it")
         fleet.set_running_sessions(("s2", "search", "/work/projects/api", "idle"))
@@ -3515,7 +3566,6 @@ def test_a_step_no_running_session_waits_on_stays_in_your_steps(fleet, open_page
         wait_for_missions(page, "Your steps")
         expect_text(page.locator("#rows"), "No running session waits on these steps.")
         assert page.locator("#strip").inner_text() == ""
-        page.locator(".row-title", has_text="Revoke the test API key").click()
         page.get_by_text("Nobody checks it when you press Done. checkout has left.").wait_for()
         card.get_by_role("button", name="Dismiss").click()
         expect_text(page.locator("#undo-bar"), "Dismissed.")
@@ -3535,27 +3585,23 @@ def test_a_step_card_names_its_waiting_ships_and_a_machine_step_waits_on_its_mis
     fleet.start_orders_hook(session="s2")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        card, back = page.locator("#card"), page.get_by_role("button", name="Back to search")
+        card = page.locator("#card")
         bridge.wait_for_listening_ship("search")
         fleet.set_running_sessions(("s2", "search", "/work/projects/api", "idle"))
         fleet.send_hook(build_event("SessionEnd", reason="clear"))
         wait_for_missions(page, "search")
-        page.locator(".row-title", has_text="Revoke the test API key").click()
         expect_text(page.locator("#card .waiters"), "Waiting: checkout (left), search")
         page.get_by_text("When you press Done, search gets an order to check it. checkout has left.").wait_for()
-        back.click()
         assert page.locator(".row", has_text="Sign in").locator(".row-source").inner_text() == "Step 2 · search on this machine"
         page.locator(".row-title", has_text="Sign in to the deploy tool").click()
-        expect_text(page.locator("#reader-heading"), "on this machine")
+        expect_text(card.locator(".current-source"), "search on this machine")
         fleet.run_command("step", "Sign in to the package registry", "--how", "Run `registry login`", "--check", "It prints your name", "--machine", session="s2")
-        back.click()
-        expect_text(card, "Waits on you: 3 steps")
-        page.locator(".row-title", has_text="Sign in to the deploy tool").click()
+        expect_text(card, "Also waiting on you: 2 steps")
         card.get_by_role("button", name="Done", exact=True).click()
         expect_text(page.locator("#undo-bar"), "Done. search checks it.")
-        card.get_by_role("heading", name="Sign in to the package registry").wait_for()
-        card.get_by_role("button", name="Dismiss").click()
         card.get_by_role("heading", name="Revoke the test API key").wait_for()
+        card.get_by_role("button", name="Dismiss").click()
+        card.get_by_role("heading", name="Sign in to the package registry").wait_for()
 
 
 def test_a_reply_typed_on_a_step_names_the_step(fleet, open_page):
@@ -3565,7 +3611,7 @@ def test_a_reply_typed_on_a_step_names_the_step(fleet, open_page):
         pair_api(bridge, page)
         waiting = fleet.start_orders_hook()
         bridge.wait_for_listening_ship()
-        page.locator(".row-title", has_text="Revoke the test API key").click()
+        expect_text(page.locator("#card .current"), "Revoke the test API key")
         box = page.get_by_role("textbox", name="Orders for checkout")
         box.fill("Revoked it, but the dashboard shows a second key")
         box.press("Enter")
@@ -3585,7 +3631,7 @@ def test_a_reply_on_a_step_goes_to_the_ship_whose_mission_you_opened_it_from(fle
         bridge.wait_for_listening_ship()
         bridge.wait_for_listening_ship("search")
         open_mission(page, "search")
-        page.locator(".row-title", has_text="Revoke the test API key").click()
+        expect_text(page.locator("#card .current"), "Revoke the test API key")
         box = page.get_by_role("textbox", name="Orders for search")
         box.fill("Revoked it")
         box.press("Enter")
@@ -3603,7 +3649,7 @@ def test_a_reply_on_a_step_its_writer_left_goes_to_a_ship_still_waiting(fleet, o
         waiting = fleet.start_orders_hook(session="s2")
         bridge.wait_for_listening_ship()
         bridge.wait_for_listening_ship("search")
-        page.locator(".row-title", has_text="Revoke the test API key").click()
+        expect_text(page.locator("#card .current"), "Revoke the test API key")
         box = page.get_by_role("textbox", name="Orders for search")
         box.fill("Revoked it")
         box.press("Enter")
@@ -3622,7 +3668,7 @@ def test_a_check_stays_queued_and_out_of_the_order_box_when_the_bridge_restarts(
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
         for mission, title in (("checkout", "Revoke the test API key"), ("search", "Create a sign-in client")):
             open_mission(page, mission)
-            page.locator(".row-title", has_text=title).click()
+            expect_text(page.locator("#card .current"), title)
             page.locator("#card").get_by_role("button", name="Done", exact=True).click()
             page.locator("#undo-bar").get_by_text("Done.").wait_for()
         expect_text(page.locator("#summary"), "Nothing waits on you.")
@@ -3684,19 +3730,18 @@ def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
         open_pull_request(fleet, number)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         card = page.locator("#card")
-        expect_text(card, "Waits on you: 7 to dock")
-        assert page.locator(".row .pr-state").all_inner_texts() == ["2 checks failed", "Has conflicts", "Checks running", "Draft", "Ready to merge", "Ready for review"]
+        expect_text(card, "Also waiting on you: 6 to dock")
+        assert page.locator(".row .pr-state").all_inner_texts() == ["Has conflicts", "Checks running", "Draft", "Ready to merge", "Ready for review"]
         assert list_titles(page)[-1] == "PR 47"
         page.get_by_role("searchbox").fill("money back")
         wait_for_missions(page, "checkout")
         page.get_by_role("searchbox").fill("money forward")
         wait_for_missions(page)
-        page.locator(".row-title", has_text="PR 41").click()
+        card.get_by_role("heading", name="PR 41: Refund part of an order").wait_for()
         for text in ("2 checks failed: deploy, tests", "Draft", "+1,612 −148 in 19 files", "A customer gets part of the money back.", "<img src=x"):
             assert text in card.inner_text()
         assert card.locator("strong").inner_text() == "part"
         assert card.locator("img").count() == 0
-        page.get_by_role("button", name="Back to checkout").click()
         page.locator(".row-title", has_text="PR 44").click()
         expect_text(card, "1 check passed")
 
@@ -3712,15 +3757,14 @@ def read_two_pull_requests(fleet):
     fleet.end_turn("Dev is ready. api#42 can go first.", session="s2", cwd="/work/projects/infra")
 
 
-def test_a_pull_request_opens_in_the_reader_with_a_way_back_to_its_mission(fleet, open_page):
+def test_a_pull_request_opens_on_its_missions_page_beside_its_ships_other_pull_requests(fleet, open_page):
     read_two_pull_requests(fleet)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         card, reader, links = page.locator("#card"), page.locator("#reader"), page.locator("#ship-links")
         open_mission(page, "checkout")
         expect_text(card, "Both are up.")
-        assert links.is_hidden()
-        page.locator(".row-title", has_text="PR 42").click()
+        expect_text(card.locator(".current h2"), "PR 42")
         assert links.get_by_role("button").all_inner_texts() == ["PR 43\nReady to merge"]
         assert card.get_by_text("Line 0 of the refund.").is_visible()
         assert card.get_by_role("link", name="Open on GitHub").get_attribute("href") == "https://github.com/acme/api/pull/42"
@@ -3735,9 +3779,10 @@ def test_a_pull_request_opens_in_the_reader_with_a_way_back_to_its_mission(fleet
         expect_text(card, "PR 43: Email the refund")
         assert links.get_by_role("button").all_inner_texts() == ["PR 42\nReady to merge"]
         assert reader.evaluate("element => element.scrollTop") == 0
-        page.get_by_role("button", name="Back to checkout").click()
+        open_mission(page, "checkout")
+        expect_text(card.locator(".current h2"), "PR 42")
         expect_text(card, "Both are up.")
-        assert links.is_hidden() and len(read_report_texts(bridge)) == 3
+        assert len(read_report_texts(bridge)) == 3
 
 
 def test_on_a_phone_a_mission_opens_below_the_list(fleet, open_page):
@@ -3748,10 +3793,11 @@ def test_on_a_phone_a_mission_opens_below_the_list(fleet, open_page):
         page.wait_for_timeout(500)
         top = page.locator("#reader").bounding_box()["y"]
         assert page.evaluate("scrollY") > 0 and 0 <= top < 400
-        page.locator(".row-title", has_text="PR 42").click()
-        page.locator("#card h2", has_text="PR 42: Refund part of an order").wait_for()
-        page.get_by_role("button", name="Back to checkout").click()
-        page.locator("#card h2", has_text="checkout").wait_for()
+        page.locator("#card .current h2", has_text="PR 42: Refund part of an order").wait_for()
+        page.locator(".row-title", has_text="PR 43").click()
+        page.locator("#card .current h2", has_text="PR 43").wait_for()
+        page.wait_for_timeout(500)
+        assert 0 <= page.locator("#reader").bounding_box()["y"] < 400
 
 
 def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
@@ -3765,7 +3811,7 @@ def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         links = page.locator("#ship-links")
         assert "Waiting on you: 1 hail, 1 report." in page.locator("#summary").inner_text()
-        page.locator(".row-title", has_text="Which files").click()
+        expect_text(page.locator("#card .current"), "Which files")
         assert links.get_by_role("link").evaluate_all("links => links.map(link => [link.querySelector('b').textContent, link.href, link.target])") == [
             ["Three screens", "https://claude.ai/artifact/Three-screens", "_blank"], ["Old screens", "https://claude.ai/artifact/Old-screens", "_blank"],
         ]
@@ -3777,7 +3823,6 @@ def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
         open_mission(page, "search")
         assert not links.is_visible()
         open_mission(page, "checkout")
-        page.locator(".row-title", has_text="Which files").click()
         links.get_by_role("button", name="+2 pages").wait_for()
         assert links.get_by_role("link").count() == 2
 
@@ -4055,7 +4100,7 @@ def test_today_with_nothing_done_says_so_without_a_model_call(fleet):
     assert fleet.read_model_calls() == []
 
 
-def test_opening_a_mission_counts_its_briefings_reports_seen_and_keeps_them_folded_under_it(fleet, open_page):
+def test_reports_count_as_read_once_you_leave_a_mission_with_nothing_waiting_above_them(fleet, open_page):
     start_briefed_ship(fleet, seconds=6)
     fleet.file_step()
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
@@ -4067,16 +4112,21 @@ def test_opening_a_mission_counts_its_briefings_reports_seen_and_keeps_them_fold
         fleet.answer_model(UPDATED, seconds=5)
         expect_text(page.locator(".mission-title"), "3")
         open_mission(page)
+        expect_text(card.locator(".current"), "Revoke the test API key")
         expect_text(card, "Updating with 1 new report.")
         bridge.wait_for_briefing(UPDATED)
         expect_text(card, "Nothing is in progress.")
         assert "Updating" not in card.inner_text() and "3 since you looked" in card.inner_text()
         assert (card.locator("[data-report]").count(), card.locator(".reports .said").count()) == (3, 0)
 
-        page.locator(".row-title", has_text="Revoke the test API key").click()
-        card.get_by_role("button", name="Dismiss").click()
-        expect_text(card, "Nothing is in progress.")
+        page.get_by_role("button", name="Today").click()
+        page.wait_for_timeout(1000)
         assert len(read_report_texts(bridge)) == 3
+
+        open_mission(page)
+        expect_text(card, "3 since you looked")
+        card.get_by_role("button", name="Dismiss").click()
+        expect_text(card, "Nothing waits on you")
         page.get_by_role("button", name="Today").click()
         for _ in range(50):
             if not read_report_texts(bridge):
@@ -4640,9 +4690,12 @@ def test_a_missions_page_shows_its_briefing_ships_and_waits_and_ends_it(fleet, o
         card = page.locator("#card")
         expect_text(card, "Refunds are in and the emails go out.")
         assert card.locator(".ship-chip").all_inner_texts() == ["lead\nLead at web, report in", "accounts-api\nShip at api, report in"]
-        assert list_titles(page) == ["Revoke the test API key"]
+        expect_text(card.locator(".current"), "Revoke the test API key")
+        assert list_titles(page) == []
+        card.get_by_role("button", name="Dismiss").click()
+        expect_text(card, "Nothing waits on you")
         card.get_by_role("button", name="End mission").click()
-        wait_for_missions(page, "accounts-api", "accounts-infra", "lead")
+        wait_for_missions(page, "accounts-infra", "accounts-api", "lead")
         assert bridge.read_fleet()["missions"] == [] and "Account pages" not in page.locator("#strip").inner_text()
         assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The infra secret is set."]
 

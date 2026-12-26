@@ -7,7 +7,7 @@ const KINDS = {
 };
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
 const STEPS_KEY = "steps";
-const view = { mission: null, open: null, talking: null, words: "", allPagesOf: null, day: null };
+const view = { mission: null, open: null, picked: false, talking: null, words: "", allPagesOf: null, day: null };
 const openedReports = new Map();
 const shownReports = new Set();
 let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], repos: [] };
@@ -51,7 +51,9 @@ function listMissions() {
   return steps.length ? [{ key: STEPS_KEY, name: "Your steps", lead: null, ships: [], messages: steps }, ...missions] : missions;
 }
 
-const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission) || missions[0];
+// Unless you picked a mission, the reader shows the one whose card is open, else the first with something waiting on you.
+const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission)
+  || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions.find(entry => listWaits(entry).length) || missions[0];
 // A mission's briefing is its own, whichever mission its lead is on now; a mission of one has its ship's.
 const findEntryBriefing = entry => entry?.mission ? findMissionBriefing(entry.mission.id) : entry?.lead && findBriefing(entry.lead);
 
@@ -115,12 +117,12 @@ function leaveMission(nextKey) {
   callBridge("/api/entries/resolve", { ids: read }).finally(refreshBridge);
 }
 
-/** Opens a mission: its briefing and reports count as seen, and as read once you leave it. */
+/** Opens a mission on what waits longest. Its reports count as read once you leave, if nothing waited above them. */
 function pickMission(key) {
   leaveMission(key);
-  Object.assign(view, { mission: key, open: null, talking: null, day: null });
+  Object.assign(view, { mission: key, open: null, picked: false, talking: null, day: null });
   const entry = listMissions().find(each => each.key === key), briefing = findEntryBriefing(entry);
-  for (const report of (entry?.messages || []).filter(message => message.kind === "report")) openedReports.set(report.id, report);
+  if (!listWaits(entry).length) markReportsOpened(entry);
   if (briefing) refreshBriefing(briefing);
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
@@ -133,14 +135,30 @@ function openShip(key, session) {
 
 function openMessage(message) {
   lastClear = null;
-  Object.assign(view, { mission: findShownMission()?.key || null, open: message, talking: null, day: null });
+  Object.assign(view, { mission: findShownMission()?.key || null, open: message, picked: true, talking: null, day: null });
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
 }
 
-function closeMessage() {
+/** The card a mission's page opens on: the one you picked, else what waits longest. None opens while you type an order, since a picker would hide the box. */
+function fillCurrent() {
+  if (view.day || document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value) return;
+  if (view.open && (view.picked || checkWaiting(view.open))) return;
+  Object.assign(view, { open: listWaits(findShownMission())[0] || null, picked: false });
+}
+
+function markReportsOpened(entry) {
+  for (const report of (entry?.messages || []).filter(message => message.kind === "report")) openedReports.set(report.id, report);
+}
+
+/** Once you have answered everything in the mission you picked, the reader goes on to the next one that waits on you, or stays on its reports. */
+function moveOn() {
   view.open = null;
-  drawBridge();
+  const missions = listMissions(), shown = findShownMission(missions), next = missions.find(entry => listWaits(entry).length);
+  if (!view.mission || listWaits(shown).length) return;
+  if (!next) return markReportsOpened(shown);
+  leaveMission(next.key);
+  view.mission = null;
 }
 
 async function openDay() {
@@ -153,12 +171,6 @@ async function openDay() {
   if (view.day !== day) return;
   view.day = response?.ok ? await response.json() : { error: "The bridge didn't answer", merged: [], closed: [], steps_done: [], steps_open: [] };
   drawBridge();
-}
-
-/** Opens the next thing of the mission that waits on you, or the mission once nothing does. */
-function openNextMessage(waits) {
-  const index = waits.findIndex(({ id }) => id === view.open?.id);
-  view.open = [...waits.slice(index + 1), ...waits.slice(0, Math.max(index, 0))].find(checkWaiting) || null;
 }
 
 async function endMission(mission) {
@@ -176,12 +188,12 @@ async function changeMessages(action, ids) {
 }
 
 async function clearMessages(messages, text) {
-  const ids = messages.map(({ id }) => id), waits = listWaits(findShownMission()), { open } = view;
-  if (await changeMessages("resolve", ids)) dropMessages(ids, text, waits, open);
+  const ids = messages.map(({ id }) => id), { open } = view;
+  if (await changeMessages("resolve", ids)) dropMessages(ids, text, open);
 }
 
 async function finishStep(step) {
-  const waits = listWaits(findShownMission()), { open } = view;
+  const { open } = view;
   const response = await callBridge(`/api/steps/${step.id}/done`, {}).catch(() => null);
   if (!response?.ok) {
     await refreshBridge();
@@ -190,15 +202,15 @@ async function finishStep(step) {
   const { checked_by: ships } = await response.json();
   const busy = step.waiters.filter(waiter => ships.includes(waiter.ship)).every(waiter => findShip(waiter.session_id)?.in_turn);
   const when = busy ? (ships.length === 1 ? " once its turn ends" : " once their turns end") : "";
-  dropMessages([step.id], `Done. ${ships.length ? `${listNames(ships)} ${ships.length === 1 ? "checks" : "check"} it${when}.` : "Nobody checks it."}`, waits, open);
+  dropMessages([step.id], `Done. ${ships.length ? `${listNames(ships)} ${ships.length === 1 ? "checks" : "check"} it${when}.` : "Nobody checks it."}`, open);
 }
 
 /** Takes messages off the page at once, with a way to undo it, and opens the next one. */
-function dropMessages(ids, text, waits, open) {
+function dropMessages(ids, text, open) {
   lastClear = { ids, text, open, mission: findShownMission()?.key };
   forgetReports(ids);
   fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
-  if (view.open && ids.includes(view.open.id)) openNextMessage(waits);
+  if (view.open && ids.includes(view.open.id)) moveOn();
   drawBridge();
   refreshBridge();
 }
@@ -209,7 +221,7 @@ async function restoreMessages({ ids, open, mission }) {
   forgetReports(ids);
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
-  if (view.open?.id === before && [mission, null].includes(view.mission) && open) Object.assign(view, { mission, open });
+  if (view.open?.id === before && [mission, null].includes(view.mission) && open) Object.assign(view, { mission, open, picked: true });
   await refreshBridge();
 }
 
@@ -252,26 +264,13 @@ function drawInbox() {
 // The reader
 
 function drawReaderHeading(heading) {
-  const { open, talking } = view;
-  if (!open && !talking) return;
-  const session = talking || open.session_id, ship = findShip(session), entry = findShownMission();
-  if (open && entry) makeButton(`Back to ${entry.name}`, closeMessage, { class: "back", "data-field": "back" }, heading);
-  const name = ship?.name || open.ship || "A ship that left";
-  if (ship && !talking) {
-    const button = makeButton(undefined, () => openConversation(session), { class: "ship-name", title: `Open the conversation with ${name}`, "data-field": "reader-ship" }, heading);
-    drawShip(ship, button);
-    button.append(name);
-  } else if (ship) {
-    const label = makeElement("span", { class: "ship-name" }, heading);
-    drawShip(ship, label);
-    label.append(name);
-  } else makeElement("b", { text: name }, heading);
-  const repo = talking ? ship.repo : findRepo(open);
-  if (repo) {
-    const place = makeElement("span", { text: `${describePlace(repo)}, ${talking ? STATES[ship.state].toLowerCase() : ""}` }, heading);
-    if (!talking) makeAge(open.created_at, place, { "data-past": "" });
-  }
-  if (talking) makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
+  const ship = findShip(view.talking);
+  if (!ship) return;
+  const label = makeElement("span", { class: "ship-name" }, heading);
+  drawShip(ship, label);
+  label.append(ship.name);
+  makeElement("span", { text: `${describePlace(ship.repo)}, ${STATES[ship.state].toLowerCase()}` }, heading);
+  makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
 }
 
 function drawRow(message, container) {
@@ -283,10 +282,21 @@ function drawRow(message, container) {
   if (message.preview) text.append(` ${message.preview}`);
   makeAge(message.created_at, title);
   const source = makeElement("div", { class: "row-source" }, row);
-  const ships = message.kind === "step" ? message.waiters.map(waiter => waiter.ship) : [message.ship || findShip(message.session_id)?.name || "a ship that left"];
-  const number = message.kind === "step" ? `Step ${message.id} · ` : "";
-  makeElement("span", { text: `${number}${listNames(ships)} ${describePlace(findRepo(message))}` }, source);
+  makeElement("span", { text: `${message.kind === "step" ? `Step ${message.id} · ` : ""}${describeSource(message)}` }, source);
   if (message.kind === "pr") drawPullRequestState(message, source);
+}
+
+function describeSource(message) {
+  const ships = message.kind === "step" ? message.waiters.map(waiter => waiter.ship) : [message.ship || findShip(message.session_id)?.name || "a ship that left"];
+  return `${listNames(ships)} ${describePlace(findRepo(message))}`;
+}
+
+/** The card a mission's page is open on, with where it comes from, answered in place. */
+function drawCurrent(message, parent) {
+  const box = makeElement("section", { class: "current", style: { "--kind": `var(--${findKind(message)})` }, "data-field": `current ${message.id}` }, parent);
+  const source = makeElement("p", { class: "current-source", text: `${describeSource(message)}, ` }, box);
+  makeAge(message.created_at, source, { "data-past": "" });
+  drawMessage(message, box);
 }
 
 function describeEmptyReader() {
@@ -330,19 +340,20 @@ function drawMissionPage(card, entry) {
   makeElement("p", { class: "kicker", text: kind }, page);
   makeElement("h2", { text: entry.name }, page);
   makeElement("p", { class: "hint", text: describeMissionLine(entry) }, page);
-  if (entry.ships.length) drawMissionChips(entry, page);
   if (entry.mission?.error) makeElement("p", { class: "form-error", role: "alert", text: entry.mission.error }, page);
   else if (entry.mission?.starting) makeElement("p", { class: "hint", text: "The bridge is starting its lead in the background. It joins the strip within seconds." }, page);
-  drawMissionReports(entry, page);
-  const waits = listWaits(entry);
-  makeElement("h3", { text: waits.length ? `Waits on you: ${describeCounts(countKinds(waits))}` : "Nothing waits on you" }, page);
+  if (view.open) drawCurrent(view.open, page);
+  const waits = listWaits(entry).filter(({ id }) => id !== view.open?.id), counts = describeCounts(countKinds(waits));
+  if (waits.length || !view.open) makeElement("h3", { text: !waits.length ? "Nothing waits on you" : view.open ? `Also waiting on you: ${counts}` : `Waits on you: ${counts}` }, page);
   if (waits.length) {
     const list = makeElement("div", { class: "waits" }, page);
     for (const message of waits) drawRow(message, list);
   }
+  if (entry.ships.length) drawMissionChips(entry, page);
+  drawMissionReports(entry, page);
   const actions = makeElement("div", { class: "actions" }, page);
   if (entry.mission) makeButton(entry.mission.error ? "Dismiss" : "End mission", () => endMission(entry.mission), { "data-field": "end-mission" }, actions);
-  else if (entry.lead) makeButton("Open the conversation", () => openConversation(entry.lead), { "data-field": "talk" }, actions);
+  else if (entry.lead && !view.open) makeButton("Open the conversation", () => openConversation(entry.lead), { "data-field": "talk" }, actions);
 }
 
 function drawReader() {
@@ -353,10 +364,10 @@ function drawReader() {
   findElement("card").hidden = Boolean(talking);
   findElement("scroll").hidden = !talking;
   const waiting = open && checkWaiting(open), ship = findShip(session);
-  const card = open?.id ?? (view.day ? "day" : entry?.key);
+  const card = view.day ? "day" : open?.id ?? entry?.key;
   if (shownCard !== card) findElement("reader").scrollTop = 0;
   shownCard = card;
-  redrawElement("reader-heading", [talking, open, ship, entry?.name], drawReaderHeading);
+  redrawElement("reader-heading", [talking, ship], drawReaderHeading);
   const lead = !open && !talking && !view.day && fleet.paired ? findShip(entry?.lead) : null;
   drawOrders(ship || lead, Boolean(lead && entry.mission));
   if (talking) {
@@ -365,12 +376,14 @@ function drawReader() {
     drawWaitingHails();
     return;
   }
-  const above = !open && !view.day && [entry?.ships, entry?.messages.map(({ id }) => id), findEntryBriefing(entry)?.text, entry?.mission?.error];
+  const above = !view.day && entry && [describeMissionLine(entry), entry.messages.map(({ id }) => id), entry.mission?.error];
   pauseClicks("card", [card, above, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight]);
   const briefing = findEntryBriefing(entry);
-  const content = open ? [open, waiting, Boolean(ship), ship?.listening, open.kind === "pr" && ship?.state, notices[open.id], sentAnswers.get(open.id)]
-    : view.day ? [view.day, countKinds(fleet.messages)] : [fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports]];
-  redrawElement("card", content, element => open ? drawMessage(open, element) : view.day ? drawDay(view.day, element) : drawMissionPage(element, entry));
+  const content = view.day ? [view.day, countKinds(fleet.messages)] : [
+    fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports],
+    open, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
+  ];
+  redrawElement("card", content, element => view.day ? drawDay(view.day, element) : drawMissionPage(element, entry));
 }
 
 // Refresh
@@ -378,6 +391,7 @@ function drawReader() {
 const findOrdersSession = () => view.talking || view.open?.session_id || (!view.day && findShownMission()?.lead) || null;
 
 function drawBridge() {
+  fillCurrent();
   const hails = countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1];
   const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY).length;
   const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} on ${missions} ${missions === 1 ? "mission" : "missions"}.`;
@@ -392,7 +406,7 @@ function drawBridge() {
   updateAges();
 }
 
-function followFleet(waits) {
+function followFleet() {
   if (view.talking && !(fleet.paired && findShip(view.talking))) view.talking = null;
   // A ship that joins a mission takes you along to it.
   const moved = view.mission?.startsWith("s") && findShip(view.mission.slice(1))?.mission;
@@ -401,17 +415,16 @@ function followFleet(waits) {
   if (!fleet.paired) view.open = null;
   view.open = fleet.messages.find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
-  if (view.open && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextMessage(waits);
+  if (view.open && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) moveOn();
 }
 
 async function refreshBridge() {
   const count = ++refreshCount;
   const nextFleet = await (await callBridge("/api/fleet")).json();
   if (count !== refreshCount) return;
-  const waits = listWaits(findShownMission());
   returnLostOrders(nextFleet);
   fleet = nextFleet;
-  followFleet(waits);
+  followFleet();
   drawBridge();
   await refreshConversation();
 }
