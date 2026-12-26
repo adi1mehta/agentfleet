@@ -51,9 +51,9 @@ function listMissions() {
   return steps.length ? [{ key: STEPS_KEY, name: "Your steps", lead: null, ships: [], messages: steps }, ...missions] : missions;
 }
 
-// Unless you picked a mission, the reader shows the one whose card is open, else the first with something waiting on you.
+// Unless you picked a mission, the reader shows the one whose card is open, else the first in the list, where what waits on you comes first.
 const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission)
-  || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions.find(entry => listWaits(entry).length) || missions[0];
+  || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions[0];
 // A mission's briefing is its own, whichever mission its lead is on now; a mission of one has its ship's.
 const findEntryBriefing = entry => entry?.mission ? findMissionBriefing(entry.mission.id) : entry?.lead && findBriefing(entry.lead);
 
@@ -221,7 +221,7 @@ async function restoreMessages({ ids, open, mission }) {
   forgetReports(ids);
   if (!await changeMessages("restore", ids)) return;
   lastClear = null;
-  if (view.open?.id === before && [mission, null].includes(view.mission) && open) Object.assign(view, { mission, open, picked: true });
+  if (view.open?.id === before && [mission, null].includes(view.mission) && open) Object.assign(view, { open, picked: true });
   await refreshBridge();
 }
 
