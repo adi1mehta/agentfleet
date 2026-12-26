@@ -202,7 +202,7 @@ async function finishStep(step) {
   }
   const { checked_by: ships } = await response.json();
   const busy = step.waiters.filter(waiter => ships.includes(waiter.ship)).every(waiter => findShip(waiter.session_id)?.in_turn);
-  const when = busy ? (ships.length === 1 ? " once its turn ends" : " once their turns end") : "";
+  const when = busy ? (ships.length === 1 ? " at its next tool call" : " at their next tool calls") : "";
   dropMessages([step.id], `Done. ${ships.length ? `${listNames(ships)} ${ships.length === 1 ? "checks" : "check"} it${when}.` : "Nobody checks it."}`, open);
 }
 
