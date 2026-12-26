@@ -20,7 +20,8 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
        agentfleet mission join '<name>'
        agentfleet mission end
        agentfleet missions
-       agentfleet worker '<repo>' '<what to do>'"""
+       agentfleet worker '<repo>' '<what to do>'
+       agentfleet tell '<ship>' '<what to say>'"""
 HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
 When the user does one, every session waiting on it gets an order to check it.
 
@@ -39,7 +40,9 @@ A mission groups the sessions working on one piece of work, so the bridge shows 
 
 A mission's lead splits the work. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
 Claude Code session started in that repo, on the mission. Up to four run at once in the mission's repos; past that, or in another
-repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission."""
+repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
+Workers' reports and questions about the work come to you at the end of your turns; answer one with `agentfleet tell '<worker>' '<text>'`.
+It gets your words at the end of its turn, marked as the lead's."""
 
 
 def write_date(seconds):
@@ -197,9 +200,25 @@ def ask_for_worker(db, session_id, repo, task):
     return 0
 
 
+def tell_ship(db, session_id, name, text):
+    mission = fleet_log.find_led_mission(db, session_id)
+    if not mission:
+        print("Only a mission's lead tells its ships what to do. Put a question for your lead in your reply; it reaches the lead.")
+        return 1
+    ship = fleet_log.find_mission_ship(db, mission["id"], name)
+    if not ship:
+        ships = [member["ship"] for member in next(found for found in fleet_log.list_missions(db) if found["id"] == mission["id"])["members"] if member["running"]]
+        print(f"No ship called {name} is on {mission['name']}. Its ships: {', '.join(ships)}.")
+        return 1
+    fleet_log.add_tell(db, ship["session_id"], session_id, text)
+    print(f"{ship['name'] or name} gets it at the end of its turn, marked as from you." if ship["orders_hook"]
+          else f"{ship['name'] or name} can't take orders right now; it gets it once it can.")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog="agentfleet", usage=USAGE, description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("step", "steps", "mission", "missions", "worker"), help=argparse.SUPPRESS)
+    parser.add_argument("command", choices=("step", "steps", "mission", "missions", "worker", "tell"), help=argparse.SUPPRESS)
     parser.add_argument("words", nargs="*", help=argparse.SUPPRESS)
     parser.add_argument("--how", default="", help=argparse.SUPPRESS)
     parser.add_argument("--check", default="", help=argparse.SUPPRESS)
@@ -223,6 +242,8 @@ def main():
         parser.error("a mission's name has at most 200 characters")
     if arguments.command == "worker" and not (len(words) == 2 and all(words)):
         parser.error("a worker takes a repo and what to do, each in quotes")
+    if arguments.command == "tell" and not (len(words) == 2 and all(words)):
+        parser.error("tell takes a ship's name and what to say, each in quotes")
     if len(words[0] if words else "") > 200:
         parser.error("a title has at most 200 characters")
 
@@ -242,9 +263,11 @@ def main():
             return end_mission(db, session_id)
         if arguments.command == "mission":
             return join_mission(db, session_id, words[1]) if joining else start_mission(db, session_id, words[0])
-        if arguments.command == "worker" and not session_id:
-            print("Only a Claude Code session can ask for a worker.")
+        if arguments.command in ("worker", "tell") and not session_id:
+            print("Only a Claude Code session can ask for a worker or tell one what to do.")
             return 1
+        if arguments.command == "tell":
+            return tell_ship(db, session_id, *words)
         if arguments.command == "worker":
             return ask_for_worker(db, session_id, *words)
         if arguments.command == "steps":

@@ -94,6 +94,14 @@ CREATE TABLE IF NOT EXISTS workers (
     request_id INTEGER NOT NULL UNIQUE,
     ending_at REAL
 );
+CREATE TABLE IF NOT EXISTS tells (
+    id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    told_at REAL
+);
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
     url TEXT NOT NULL,
@@ -725,7 +733,7 @@ def take_step_message(db, session_id):
 def list_notice_sessions(db):
     """The ships with a notice or a check waiting in the fleet log, so a waiting hook opens the log only for them."""
     return {row["session_id"] for row in [*list_untold_pull_requests(db), *list_untold_steps(db)] if not row["returned"]} | {
-        row["session_id"] for row in list_worker_news(db)
+        row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]
     }
 
 
@@ -942,5 +950,33 @@ def take_worker_news(db, session_id):
     rows = list_worker_news(db, session_id)
     if rows:
         db.executemany("UPDATE entries SET told_at = ? WHERE id = ?", [(time.time(), row["id"]) for row in rows])
+        start_ship_turn(db, session_id)
+    return rows
+
+
+def find_mission_ship(db, mission_id, name):
+    """A running ship on the mission, by its name or the start of its session id."""
+    return db.execute(
+        "SELECT ships.* FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left'"
+        " AND (name = ? COLLATE NOCASE OR (length(?) >= 8 AND session_id LIKE ? || '%')) ORDER BY joined_at", (mission_id, name, name, name),
+    ).fetchone()
+
+
+def add_tell(db, session_id, sender, text):
+    db.execute("INSERT INTO tells (session_id, sender, text, created_at) VALUES (?, ?, ?, ?)", (session_id, sender, text, time.time()))
+
+
+def list_untold_tells(db, session_id=None):
+    return db.execute(
+        "SELECT tells.*, COALESCE(senders.name, substr(sender, 1, 8)) AS sender_name FROM tells JOIN ships ON ships.session_id = tells.session_id"
+        " LEFT JOIN ships AS senders ON senders.session_id = sender WHERE told_at IS NULL AND ships.orders_hook IS NOT NULL AND ships.status != 'left'"
+        " AND (? IS NULL OR tells.session_id = ?) ORDER BY tells.id", (session_id, session_id),
+    ).fetchall()
+
+
+def take_tells(db, session_id):
+    rows = list_untold_tells(db, session_id)
+    if rows:
+        db.executemany("UPDATE tells SET told_at = ? WHERE id = ?", [(time.time(), row["id"]) for row in rows])
         start_ship_turn(db, session_id)
     return rows

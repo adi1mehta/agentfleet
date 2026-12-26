@@ -4621,6 +4621,23 @@ def test_a_workers_reports_and_questions_go_to_its_lead_and_not_to_you(fleet):
         assert again.poll() is None
 
 
+def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lead(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        waiting = fleet.start_orders_hook(session=worker)
+        bridge.wait_for_listening_ship("web-worker-1")
+        status, printed = fleet.run_command("tell", "Web-Worker-1", "Match the logo's color.\nKeep the old size.")
+        assert status == 0 and "web-worker-1 gets it at the end of its turn" in printed
+        message = fleet.read_order(waiting)
+        assert message.startswith(transcript.TELL_INTRODUCTION) and "From sign-in lead:\n> Match the logo's color.\n> Keep the old size." in message
+        status, printed = fleet.run_command("tell", "sign-in lead", "Done?", session=worker)
+        assert status == 1 and "Only a mission's lead tells its ships" in printed
+        status, printed = fleet.run_command("tell", "mobile-worker-1", "Match the logo.")
+        assert status == 1 and "No ship called mobile-worker-1 is on Sign-in pages. Its ships: sign-in lead, web-worker-1." in printed
+
+
 def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):
     start_led_mission(fleet)
     status, printed = fleet.run_command("worker", "web", "Move the sign-in button under the logo.")

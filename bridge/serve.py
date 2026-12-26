@@ -646,6 +646,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         reply = {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
                     elif news := fleet_log.take_worker_news(db, session_id):
                         reply = {"order": write_worker_news(news), "notice": "workers"}
+                    elif tells := fleet_log.take_tells(db, session_id):
+                        reply = {"order": "\n\n".join(f"From {tell['sender_name']}:\n{quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
                     else:
                         desk.forget_notice(session_id)
             db.close()
