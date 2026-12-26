@@ -918,8 +918,8 @@ def fail_worker_request(db, request_id, error):
     )
 
 
-def mark_worker_request_told(db, request_id):
-    db.execute("UPDATE entries SET told_at = ? WHERE id = ? AND outcome IN ('started', 'failed')", (time.time(), request_id))
+def mark_worker_request_told(db, request):
+    db.execute("UPDATE entries SET told_at = ? WHERE id = ? AND outcome = ?", (time.time(), request["id"], request["outcome"]))
 
 
 def claim_worker(db, session_id, request_id):

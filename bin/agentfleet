@@ -193,12 +193,12 @@ def ask_for_worker(db, session_id, repo, task):
         return 0
     request = fleet_log.read_worker_request(db, request_id)
     if request["outcome"] == "started":
-        fleet_log.mark_worker_request_told(db, request_id)
+        fleet_log.mark_worker_request_told(db, request)
         print(f"Starting {request['options']['name']} at {repo}. It joins the mission within seconds.")
     elif request["outcome"] == "waiting":
         print(f"The request waits for the user on the bridge, since {request['options']['reason']}. You hear at the end of a turn whether they start it.")
     elif request["outcome"] == "failed":
-        fleet_log.mark_worker_request_told(db, request_id)
+        fleet_log.mark_worker_request_told(db, request)
         print(f"The worker didn't start: {request['options']['error']}.")
     else:
         print("The bridge has yet to decide the request. You hear at the end of a turn whether the worker starts.")

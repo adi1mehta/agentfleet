@@ -319,7 +319,7 @@ def stop_ending_workers(db):
 
 
 def stop_ending_worker(session_id):
-    """A stop that fails is tried again at the next refresh, while the worker still runs."""
+    # A stop that fails is tried again at the next refresh.
     if not stop_session(session_id):
         db = fleet_log.open_log()
         with db:
