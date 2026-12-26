@@ -3073,6 +3073,16 @@ def test_a_session_closes_a_step_with_a_reason(fleet):
     assert "The key no longer works, I tried it" in outcome
 
 
+@pytest.mark.parametrize("title", ["After the release: delete the old secret", "After billing #12 is released: revoke the old clients"])
+def test_a_step_that_waits_for_a_release_goes_to_its_checklist(fleet, title):
+    start_two_ships(fleet)
+    status, printed = fleet.run_command("step", title, "--how", "Open the admin", "--check", "It is gone")
+    assert (status, "release checklist" in printed) == (2, True)
+    fleet.file_step("After PR 12 merges: delete the old secret")
+    with fleet.start_bridge() as bridge:
+        assert [step["title"] for step in list_steps(bridge.read_fleet())] == ["After PR 12 merges: delete the old secret"]
+
+
 def test_closing_takes_steps_only(fleet):
     start_two_ships(fleet)
     fleet.end_turn("Refunds are in.")
