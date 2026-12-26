@@ -5239,6 +5239,7 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
     fleet.file_step("Set the accounts secret on production")
     fleet.write_transcript(
         write_prompt("Build the account pages", timestamp=write_moment()),
+        {"type": "file-history-snapshot", "snapshot": "x" * 5_000_000},
         *[record for n in range(45) for record in write_reply(write_text(f"Part {n} is done."), message=f"m{n}", timestamp=write_moment())],
         write_prompt(write_order("Split the settings page out"), origin={"kind": "task-notification"}, timestamp=write_moment()),
         write_tool_result("Answered", toolUseResult={**PICKER, "answers": {"Which files should I create?": "a.txt"}}, timestamp=write_moment()),
