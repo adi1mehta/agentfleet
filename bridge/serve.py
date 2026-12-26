@@ -51,6 +51,7 @@ MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
+STOP_PATH = re.compile(r"^/api/ships/([\w-]+)/stop$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
@@ -208,6 +209,7 @@ def refresh_fleet(orders, new_pull_requests_only):
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
     decide_workers(db)
+    stop_ending_workers(db)
     orders.note_notices(fleet_log.list_notice_sessions(db))
     db.close()
 
@@ -297,6 +299,22 @@ def start_worker(worker):
         with db:
             fleet_log.fail_worker_request(db, worker["id"], error)
         db.close()
+
+
+def stop_session(session_id):
+    """Stop a background session; its conversation and worktree stay, so it can resume."""
+    try:
+        return subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def stop_ending_workers(db):
+    """Stop the workers their lead ended, once their turn is over."""
+    with db:
+        ending = fleet_log.take_ending_workers(db)
+    for session_id in ending:
+        stop_session(session_id)
 
 
 def decide_workers(db):
@@ -604,6 +622,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"path": path}) if path else self.send_body(400, "text/plain", b"not a picture")
         elif MISSION_PATH.match(self.path):
             self.change_mission(*MISSION_PATH.match(self.path).groups())
+        elif STOP_PATH.match(self.path):
+            status = self.stop_worker(STOP_PATH.match(self.path).group(1))
+            self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running worker")
         elif BRIEFING_PATH.match(self.path):
             self.server.briefings.ask_update(BRIEFING_PATH.match(self.path).group(1))
             self.send_body(202, "text/plain", b"asked")
@@ -735,6 +756,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if isinstance(answered, dict):
             threading.Thread(target=start_worker, args=(answered,), daemon=True).start()
         return 200 if answered else 409
+
+    def stop_worker(self, session_id):
+        db = fleet_log.open_log()
+        worker = fleet_log.check_worker(db, session_id) and fleet_log.check_ship_running(db, session_id)
+        db.close()
+        return 200 if worker and stop_session(session_id) else 409
 
     def finish_step(self, step_id):
         """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""

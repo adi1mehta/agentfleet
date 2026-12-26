@@ -995,3 +995,16 @@ def answer_worker_request(db, request_id, start):
         return start_worker_request(db, request, mission, folder)
     db.execute("UPDATE entries SET resolved_at = ?, outcome = 'declined' WHERE id = ?", (time.time(), request_id))
     return True
+
+
+def end_worker(db, session_id):
+    db.execute("UPDATE workers SET ending_at = ? WHERE session_id = ?", (time.time(), session_id))
+
+
+def take_ending_workers(db):
+    """The running workers their lead ended that are between turns; each is taken once."""
+    rows = db.execute(
+        "SELECT session_id FROM workers JOIN ships USING (session_id) WHERE ending_at IS NOT NULL AND status != 'left' AND NOT COALESCE(in_turn, 0)",
+    ).fetchall()
+    db.executemany("UPDATE workers SET ending_at = NULL WHERE session_id = ?", [(row["session_id"],) for row in rows])
+    return [row["session_id"] for row in rows]

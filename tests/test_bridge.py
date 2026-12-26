@@ -39,6 +39,12 @@ if sys.argv[1:2] == ["agents"]:
     time.sleep(float(os.environ["FAKE_CLAUDE_SECONDS"]))
     sys.exit()
 args = sys.argv[1:]
+if args[:1] == ["stop"]:
+    with open(os.environ["FAKE_STOP_CALLS"], "a") as calls:
+        calls.write(args[1] + "\\n")
+    agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
+    open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps([agent for agent in agents if agent["sessionId"] != args[1]]))
+    sys.exit()
 if "--bg" in args:
     with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
         calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION"), "worker": os.environ.get("AGENTFLEET_WORKER")}}) + "\\n")
@@ -103,6 +109,7 @@ def fleet(tmp_path):
         "FAKE_OPENED_PAGES": str(tmp_path / "opened-pages.txt"),
         "FAKE_BACKGROUND_CALLS": str(tmp_path / "background-calls.jsonl"),
         "FAKE_BACKGROUND_ERROR": str(tmp_path / "background-error.txt"),
+        "FAKE_STOP_CALLS": str(tmp_path / "stop-calls.txt"),
         "BROWSER": str(bin_dir / "open-page"),
         "AGENTFLEET_BRIDGE_PORT": str(port),
         "CLAUDE_CODE_ENTRYPOINT": "cli",
@@ -165,6 +172,12 @@ class Fleet:
         while time.time() < deadline and len(path.read_text().splitlines() if path.exists() else []) < count:
             time.sleep(0.05)
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def read_stopped_sessions(self, count=1):
+        path, deadline = Path(self.env["FAKE_STOP_CALLS"]), time.time() + 8
+        while time.time() < deadline and len(path.read_text().split() if path.exists() else []) < count:
+            time.sleep(0.1)
+        return path.read_text().split() if path.exists() else []
 
     def read_model_calls(self):
         calls = Path(self.env["FAKE_MODEL_CALLS"])
@@ -4676,6 +4689,31 @@ def test_you_start_or_decline_a_worker_request_that_waits_for_you_and_the_lead_h
         current.wait_for(state="detached")
         assert "The user declined your request for a worker at docs: Document the sign-in endpoint." in fleet.read_order(waiting)
         assert len(fleet.read_background_calls(2)) == 1
+
+
+def test_you_stop_a_worker_on_its_page_and_the_lead_ends_one_once_its_turn_ends(fleet, open_page):
+    start_led_mission(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("sign-in lead")
+        first = start_worker(fleet, bridge)
+        chip = page.locator(f'[data-field="chip {first}"]')
+        expect_text(chip, "Claude worker at web")
+        chip.click()
+        page.get_by_role("button", name="Stop web-worker-1").click()
+        assert fleet.read_stopped_sessions() == [first]
+        assert fleet.run_command("worker", "web", "Write the sign-in tests.")[0] == 0
+        bridge.wait_for_ship("web-worker-2")
+        second = next(ship["session_id"] for ship in bridge.read_fleet()["ships"] if ship["name"] == "web-worker-2")
+        fleet.send_hook(build_event("UserPromptSubmit", session=second, prompt="Write the sign-in tests."))
+        status, printed = fleet.run_command("worker", "end", "web-worker-2")
+        assert status == 0 and "The bridge stops web-worker-2 once its turn ends." in printed
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(2) == [first]
+        fleet.end_turn("The tests pass.", session=second)
+        assert fleet.read_stopped_sessions(2) == [first, second]
+        status, printed = fleet.run_command("worker", "end", "sign-in lead")
+        assert status == 1 and "sign-in lead isn't a worker" in printed
 
 
 def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):

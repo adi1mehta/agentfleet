@@ -282,7 +282,14 @@ function drawReaderHeading(heading) {
   drawShip(ship, label);
   label.append(ship.name);
   makeElement("span", { text: `${describePlace(ship.repo)}, ${STATES[ship.state].toLowerCase()}` }, heading);
+  if (ship.worker) makeButton("Stop", () => stopWorker(ship), { class: "aside", "aria-label": `Stop ${ship.name}`, "data-field": "stop-worker" }, heading);
   makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
+}
+
+/** Stops a worker now; its conversation and worktree stay. */
+async function stopWorker(ship) {
+  await callBridge(`/api/ships/${ship.session_id}/stop`, {}).catch(() => null);
+  refreshBridge();
 }
 
 function drawRow(message, container) {
@@ -319,7 +326,7 @@ function describeEmptyReader() {
 function drawMissionChips(entry, parent) {
   const chips = makeElement("div", { class: "ship-chips" }, parent);
   for (const ship of entry.ships.map(findShip).filter(Boolean)) {
-    const role = entry.mission && ship.session_id === entry.lead ? "Lead" : entry.mission ? "Ship" : "Session";
+    const role = ship.worker ? "Claude worker" : entry.mission && ship.session_id === entry.lead ? "Lead" : entry.mission ? "Ship" : "Session";
     const chip = makeButton(undefined, () => openConversation(ship.session_id), {
       class: "ship-chip", "data-color": describeShipColor(ship), title: `Open the conversation with ${ship.name}`, "data-field": `chip ${ship.session_id}`,
     }, chips);

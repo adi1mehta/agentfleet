@@ -21,6 +21,7 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
        agentfleet mission end
        agentfleet missions
        agentfleet worker '<repo>' '<what to do>'
+       agentfleet worker end '<worker>'
        agentfleet tell '<ship>' '<what to say>'"""
 HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
 When the user does one, every session waiting on it gets an order to check it.
@@ -42,7 +43,8 @@ A mission's lead splits the work. For each part, `agentfleet worker '<repo>' '<w
 Claude Code session started in that repo, on the mission. Up to four run at once in the mission's repos; past that, or in another
 repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
 Workers' reports and questions about the work come to you at the end of your turns; answer one with `agentfleet tell '<worker>' '<text>'`.
-It gets your words at the end of its turn, marked as the lead's."""
+It gets your words at the end of its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
+`agentfleet worker end '<worker>'`: the bridge stops it when its turn ends, which frees its place, and keeps its conversation and worktree."""
 
 
 def write_date(seconds):
@@ -200,6 +202,17 @@ def ask_for_worker(db, session_id, repo, task):
     return 0
 
 
+def end_worker(db, session_id, name):
+    mission = fleet_log.find_led_mission(db, session_id)
+    ship = mission and fleet_log.find_mission_ship(db, mission["id"], name)
+    if not (ship and fleet_log.check_worker(db, ship["session_id"])):
+        print(f"{name} isn't a worker on a mission you lead." if mission else "Only a mission's lead ends its workers.")
+        return 1
+    fleet_log.end_worker(db, ship["session_id"])
+    print(f"The bridge stops {ship['name'] or name} once its turn ends. Its conversation and worktree stay.")
+    return 0
+
+
 def tell_ship(db, session_id, name, text):
     mission = fleet_log.find_led_mission(db, session_id)
     if not mission:
@@ -268,6 +281,8 @@ def main():
             return 1
         if arguments.command == "tell":
             return tell_ship(db, session_id, *words)
+        if arguments.command == "worker" and words[0] == "end":
+            return end_worker(db, session_id, words[1])
         if arguments.command == "worker":
             return ask_for_worker(db, session_id, *words)
         if arguments.command == "steps":
