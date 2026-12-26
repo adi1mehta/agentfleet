@@ -4716,6 +4716,20 @@ def test_you_stop_a_worker_on_its_page_and_the_lead_ends_one_once_its_turn_ends(
         assert status == 1 and "sign-in lead isn't a worker" in printed
 
 
+def test_the_lead_hears_to_end_a_worker_whose_pull_request_merged(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "web-worker-1's pull request merged: https://github.com/acme/web/pull/42" in notice
+    assert "Once a worker's merge steps are done, end it, which frees its place: `agentfleet worker end 'web-worker-1'`" in notice
+
+
 def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):
     start_led_mission(fleet)
     status, printed = fleet.run_command("worker", "web", "Move the sign-in button under the logo.")

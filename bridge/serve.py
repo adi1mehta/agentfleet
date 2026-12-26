@@ -82,6 +82,7 @@ Check for yourself that it's settled. If it isn't, file it again with what you f
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
 MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
 MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
+WORKER_END_NOTICE = "Once a worker's merge steps are done, end it, which frees its place: {commands}"
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
     "Otherwise ask the user why it was closed, and clean up to match:"
@@ -420,6 +421,8 @@ def write_notice(rows, mission):
     ]
     if members:
         sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in members)]))
+    if workers := dict.fromkeys(row["member"] for row in members if row["worker"] and row["outcome"] == "merged"):
+        sections.append(WORKER_END_NOTICE.format(commands=", ".join(f"`agentfleet worker end '{name}'`" for name in workers)))
     if mission:
         sections.append(MISSION_END_NOTICE.format(name=mission["name"]))
     return "\n\n".join(sections)
