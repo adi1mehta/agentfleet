@@ -141,7 +141,7 @@ function openMessage(message) {
 }
 
 /** The card a mission's page opens on: the one you picked, else what waits longest. None opens while you type an order, since a picker would hide the box. */
-function fillCurrent() {
+function chooseCard() {
   if (view.day || document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value) return;
   if (view.open && (view.picked || checkWaiting(view.open))) return;
   Object.assign(view, { open: listWaits(findShownMission())[0] || null, picked: false });
@@ -152,7 +152,7 @@ function markReportsOpened(entry) {
 }
 
 /** Once you have answered everything in the mission you picked, the reader goes on to the next one that waits on you, or stays on its reports. */
-function moveOn() {
+function openNextWait() {
   view.open = null;
   const missions = listMissions(), shown = findShownMission(missions), next = missions.find(entry => listWaits(entry).length);
   if (!view.mission || listWaits(shown).length) return;
@@ -210,7 +210,7 @@ function dropMessages(ids, text, open) {
   lastClear = { ids, text, open, mission: findShownMission()?.key };
   forgetReports(ids);
   fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
-  if (view.open && ids.includes(view.open.id)) moveOn();
+  if (view.open && ids.includes(view.open.id)) openNextWait();
   drawBridge();
   refreshBridge();
 }
@@ -292,7 +292,7 @@ function describeSource(message) {
 }
 
 /** The card a mission's page is open on, with where it comes from, answered in place. */
-function drawCurrent(message, parent) {
+function drawCard(message, parent) {
   const box = makeElement("section", { class: "current", style: { "--kind": `var(--${findKind(message)})` }, "data-field": `current ${message.id}` }, parent);
   const source = makeElement("p", { class: "current-source", text: `${describeSource(message)}, ` }, box);
   makeAge(message.created_at, source, { "data-past": "" });
@@ -342,7 +342,7 @@ function drawMissionPage(card, entry) {
   makeElement("p", { class: "hint", text: describeMissionLine(entry) }, page);
   if (entry.mission?.error) makeElement("p", { class: "form-error", role: "alert", text: entry.mission.error }, page);
   else if (entry.mission?.starting) makeElement("p", { class: "hint", text: "The bridge is starting its lead in the background. It joins the strip within seconds." }, page);
-  if (view.open) drawCurrent(view.open, page);
+  if (view.open) drawCard(view.open, page);
   const waits = listWaits(entry).filter(({ id }) => id !== view.open?.id), counts = describeCounts(countKinds(waits));
   if (waits.length || !view.open) makeElement("h3", { text: !waits.length ? "Nothing waits on you" : view.open ? `Also waiting on you: ${counts}` : `Waits on you: ${counts}` }, page);
   if (waits.length) {
@@ -391,7 +391,7 @@ function drawReader() {
 const findOrdersSession = () => view.talking || view.open?.session_id || (!view.day && findShownMission()?.lead) || null;
 
 function drawBridge() {
-  fillCurrent();
+  chooseCard();
   const hails = countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1];
   const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY).length;
   const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} on ${missions} ${missions === 1 ? "mission" : "missions"}.`;
@@ -415,7 +415,7 @@ function followFleet() {
   if (!fleet.paired) view.open = null;
   view.open = fleet.messages.find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
-  if (view.open && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) moveOn();
+  if (view.open && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextWait();
 }
 
 async function refreshBridge() {
