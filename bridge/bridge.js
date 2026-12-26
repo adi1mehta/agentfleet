@@ -385,10 +385,10 @@ function drawReader() {
     open, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
   ];
   // Folding a report below the card can scroll the reader and slide the card under the pointer.
-  const placeCard = () => findElement("card").querySelector(".current")?.getBoundingClientRect().top;
-  const top = placeCard();
+  const findCardTop = () => findElement("card").querySelector(".current")?.getBoundingClientRect().top;
+  const top = findCardTop();
   redrawElement("card", content, element => view.day ? drawDay(view.day, element) : drawMissionPage(element, entry));
-  if (top !== undefined && placeCard() !== top) pauseClicks("card", buttons, true);
+  if (top !== undefined && findCardTop() !== top) pauseClicks("card", buttons, true);
 }
 
 // Refresh
