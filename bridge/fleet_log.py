@@ -526,7 +526,7 @@ def list_messages(db, ships):
     rows = db.execute(
         "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
         " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
-        " FROM entries WHERE resolved_at IS NULL AND kind != 'step' AND (kind != 'worker' OR outcome = 'waiting') ORDER BY created_at, id"
+        " FROM entries WHERE resolved_at IS NULL AND kind NOT IN ('step', 'checklist') AND (kind != 'worker' OR outcome = 'waiting') ORDER BY created_at, id"
     ).fetchall()
     hails, pull_requests, reports = [], [], []
     for row in rows:
@@ -569,8 +569,20 @@ def read_fleet(db):
     ]
     return {
         "ships": ships, "messages": messages, "missions": missions,
+        "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id") if row["session_id"] in rows],
         "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }
+
+
+def pin_checklist(db, session_id, url):
+    if db.execute("SELECT 1 FROM entries WHERE kind = 'checklist' AND session_id = ? AND url = ? AND resolved_at IS NULL", (session_id, url)).fetchone():
+        return False
+    add_entry(db, session_id, "checklist", url, url=url)
+    return True
+
+
+def close_checklist(db, url):
+    return db.execute("UPDATE entries SET resolved_at = ? WHERE kind = 'checklist' AND url = ? AND resolved_at IS NULL", (time.time(), url)).rowcount
 
 
 def read_ship(db, session_id):
