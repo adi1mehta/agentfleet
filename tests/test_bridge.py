@@ -3369,6 +3369,29 @@ def test_a_wake_after_an_esc_starts_a_turn_without_the_interrupted_picker(fleet)
         assert list_hails(bridge.read_fleet()) == []
 
 
+def wait_for_handover(fleet, text, seconds=8, **fields):
+    end = time.time() + seconds
+    while time.time() < end:
+        if (told := fleet.finish_tool(**fields)) and text in told:
+            return told
+        time.sleep(0.5)
+    return None
+
+
+def test_a_check_taken_between_tool_calls_asks_again_for_a_step_its_reply_leaves(fleet):
+    start_two_ships(fleet, status="busy")
+    with fleet.start_bridge() as bridge:
+        fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        fleet.file_step()
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        check = fleet.finish_tool()
+        assert check.startswith(transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION) and "> Revoke the test API key" in check
+        assert "agentfleet step --help" in fleet.end_turn(STEP_REPLY)
+
+
 def test_a_reply_with_a_question_and_a_step_goes_back_for_both(fleet):
     start_two_ships(fleet)
     reason = fleet.end_turn(f"{STEP_REPLY}\n\nShould I run the migration on staging now?")
@@ -4789,6 +4812,19 @@ def test_a_lead_starts_a_worker_in_its_missions_repo_and_the_worker_joins_the_mi
         assert mission["name"] == "Sign-in pages" and worker["session_id"] in mission["ships"] and worker["worker"]
 
 
+def test_a_lead_in_its_turn_hears_its_workers_report_at_its_next_tool_call(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        fleet.send_hook(build_event("UserPromptSubmit", cwd=str(web), prompt="Split the footer work too."))
+        fleet.end_turn("The button sits under the logo now.", session=worker)
+        news = wait_for_handover(fleet, "web-worker-1 reported:\n> The button sits under the logo now.", cwd=str(web))
+        assert news.startswith(transcript.WORKER_NEWS_INTRODUCTION)
+
+
 def start_worker(fleet, bridge, task="Move the sign-in button under the logo."):
     """Ask for a worker as the lead and return its session once it runs."""
     assert fleet.run_command("worker", "web", task)[0] == 0
@@ -4827,9 +4863,11 @@ def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lea
         message = fleet.read_order(waiting)
         assert message.startswith(transcript.TELL_INTRODUCTION) and "From sign-in lead:\n> Match the logo's color.\n> Keep the old size." in message
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Move the sign-in button under the logo."))
+        fleet.end_turn("The button moved.", session=worker)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Now the footer."))
         assert fleet.run_command("tell", "web-worker-1", "Keep the old margin.")[0] == 0
-        told = fleet.finish_tool(session=worker)
-        assert told.startswith(transcript.TELL_INTRODUCTION) and "> Keep the old margin." in told
+        told = wait_for_handover(fleet, "> Keep the old margin.", session=worker)
+        assert told.startswith(transcript.TELL_INTRODUCTION)
         status, printed = fleet.run_command("tell", "sign-in lead", "Done?", session=worker)
         assert status == 1 and "Only a mission's lead tells its ships" in printed
         status, printed = fleet.run_command("tell", "mobile-worker-1", "Match the logo.")
