@@ -4676,6 +4676,9 @@ def test_you_start_or_decline_a_worker_request_that_waits_for_you_and_the_lead_h
         current = page.locator("#card .current")
         expect_text(current, "Add the sign-in endpoint.")
         expect_text(current, "sign-in lead asks for a worker at mobile. It waits for you, since mobile isn't one of the mission's repos.")
+        [request] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"]
+        stranger = Bridge(bridge.base, None)
+        assert stranger.send_request(f"/api/workers/{request['id']}/start", "POST", {"Origin": bridge.base}, {}) == 403
         current.get_by_role("button", name="Start").click()
         [call] = fleet.read_background_calls()
         assert call["cwd"] == str(mobile) and read_first_prompt(call).startswith("Add the sign-in endpoint.")
@@ -4701,6 +4704,7 @@ def test_a_worker_shows_as_claude_and_stops_from_its_page_or_once_its_turn_ends(
         expect_text(chip, "Claude worker at web")
         fleet.send_hook(build_event("PermissionRequest", session=first, tool_name="Bash", tool_input={"command": "npm run migrate"}))
         expect_text(page.locator("#card .current-source"), "web-worker-1 (Claude)")
+        assert Bridge(bridge.base, None).send_request(f"/api/ships/{first}/stop", "POST", {"Origin": bridge.base}, {}) == 403
         chip.click()
         page.get_by_role("button", name="Stop web-worker-1").click()
         assert fleet.read_stopped_sessions() == [first]
