@@ -168,6 +168,7 @@ agentfleet step close 15 'The key expired by itself'
 
 | You or a session | What you see after |
 |---|---|
+| A session files a step whose title waits for a release, like 'After the release: delete the old secret' | `agentfleet step` refuses it: a step that waits for a release goes on that release's checklist, since you can't do it before the release ships |
 | A session files a step | It waits on its ship's mission, at its repo, or "on this machine" with `--machine`. Once no running ship waits on it, it moves to the "Your steps" row at the top of the list. The session gets its number, every other open step on this machine, and how to join one and leave its own as the same |
 | A session runs `agentfleet steps` | Every open step on this machine, by repo and then "This machine", with how to do it, what to see after and the ships waiting on it; a ship that left shows "(left)" |
 | A session joins a step, with `agentfleet step join 12` or by filing a title already open at the same place | Its ship joins the step's waiting ships, and filing also gives the step its text. The step keeps its place and age |
