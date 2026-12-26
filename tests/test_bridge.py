@@ -147,6 +147,7 @@ class Fleet:
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / f"{session}.jsonl", "a") as transcript:
             transcript.write("".join(record if isinstance(record, str) else json.dumps(record) + "\n" for record in records))
+        return folder / f"{session}.jsonl"
 
     def break_session_list(self):
         self.agents_file.write_text("not json")
@@ -3246,6 +3247,32 @@ def test_an_order_taken_between_tool_calls_leaves_the_ships_turn_as_it_was(fleet
         assert bridge.order("Use the new template") == 200
         assert fleet.finish_tool()
         assert fleet.end_turn("The docs are in. Shall I open the pull request?", stop_hook_active=True) is None
+
+
+def test_a_message_typed_in_the_terminal_mid_turn_leaves_the_picker_and_the_turn_open(fleet):
+    start_two_ships(fleet, status="busy")
+    path = fleet.write_transcript(write_prompt("Add refunds"))
+    type_prompt = lambda text: fleet.send_hook(build_event("UserPromptSubmit", prompt=text, transcript_path=str(path)))
+    type_prompt("Add refunds")
+    fleet.run_command("steps")
+    fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), stop_reason="tool_use"))
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+    type_prompt("Also the changelog")
+    fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission"))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        assert ([hail["kind"] for hail in list_hails(state)], find_ship(state, "checkout")["orders"]) == (["picker"], "Also the changelog")
+    fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={}))
+    fleet.write_transcript(write_tool_result("a.txt"))
+    type_prompt("And the docs")
+    assert fleet.end_turn(STEP_REPLY) is None
+    type_prompt("Now the tests")
+    fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+    fleet.write_transcript(write_tool_result("The user doesn't want to proceed with this tool use."), write_prompt([write_text("[Request interrupted by user for tool use]")], origin=None))
+    type_prompt("Skip the tests")
+    with fleet.start_bridge() as bridge:
+        assert list_hails(bridge.read_fleet()) == []
 
 
 def test_a_reply_with_a_question_and_a_step_goes_back_for_both(fleet):

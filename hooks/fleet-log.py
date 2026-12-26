@@ -169,9 +169,14 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, status="idle")
             fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
-        fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None)
-        fleet_log.clear_prompts(db, session)
-        fleet_log.clear_api_errors(db, session)
+        ship = fleet_log.read_ship(db, session)
+        # A message typed in the terminal while the turn runs comes here too, and the turn goes on with its picker open.
+        if ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path")):
+            fleet_log.save_ship(db, session, cwd)
+        else:
+            fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None)
+            fleet_log.clear_prompts(db, session)
+            fleet_log.clear_api_errors(db, session)
         if not WAKING_PROMPT.match(event.get("prompt", "")):
             fleet_log.save_ship(db, session, last_order=fleet_log.read_first_line(event.get("prompt", ""))[:200])
             fleet_log.resolve_entries(db, session, ("question", "report"))
