@@ -5362,16 +5362,16 @@ def test_you_send_orders_to_a_missions_lead_from_its_page(fleet, open_page):
         assert "Add the billing page to the plan" in fleet.read_order(lead)
 
 
-CHECKLIST = "https://github.com/acme/web/issues/88"
+CHECKLIST_LINK = "https://github.com/acme/web/issues/88"
 
 
 def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dismissed_or_released(fleet, open_page):
     start_mission_reports(fleet)
     fleet.file_step(session="s2")
-    assert fleet.run_command("checklist", CHECKLIST) == (0, "Pinned the release checklist to Account pages on the bridge.\n")
-    assert fleet.run_command("checklist", CHECKLIST)[1] == "This release checklist is already pinned to Account pages.\n"
-    assert fleet.run_command("checklist", CHECKLIST, session="s2")[0] == 0
-    assert fleet.run_command("checklist", "ENG-15505")[0] == fleet.run_command("checklist", "Release 12", CHECKLIST)[0] == 2
+    assert fleet.run_command("checklist", CHECKLIST_LINK) == (0, "Pinned the release checklist to Account pages on the bridge.\n")
+    assert fleet.run_command("checklist", CHECKLIST_LINK)[1] == "This release checklist is already pinned to Account pages.\n"
+    assert fleet.run_command("checklist", CHECKLIST_LINK, session="s2")[0] == 0
+    assert fleet.run_command("checklist", "ENG-15505")[0] == fleet.run_command("checklist", "Release 12", CHECKLIST_LINK)[0] == 2
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         open_mission(page, "Account pages")
@@ -5379,14 +5379,14 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
         checklist = rows.locator(".checklist")
         expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
         assert checklist.count() == 1 and "Release checklist" in rows.locator(".row").last.inner_text()
-        assert checklist.get_by_role("link", name="Open the release checklist").get_attribute("href") == CHECKLIST
+        assert checklist.get_by_role("link", name="Open the release checklist").get_attribute("href") == CHECKLIST_LINK
         assert list_titles(page) == ["Revoke the test API key"]
         page.locator("#rows .overview-title").click()
         expect_text(page.locator("#card"), "Waits on you: 1 step, listed on the left")
         checklist.get_by_role("button", name="Dismiss").click()
         checklist.wait_for(state="detached")
         assert bridge.read_fleet()["checklists"] == []
-        assert fleet.run_command("checklist", CHECKLIST, session="s2")[0] == 0
+        assert fleet.run_command("checklist", CHECKLIST_LINK, session="s2")[0] == 0
         checklist.wait_for()
         assert fleet.run_command("checklist", "https://github.com/acme/infra/issues/5", session="s3")[1] == "Pinned the release checklist to this session on the bridge.\n"
         open_mission(page, "accounts-infra")
@@ -5400,9 +5400,9 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
         fleet.send_hook(build_event("SessionEnd", session="s2"))
         page.locator(".fleet-name", has_text="Your steps").wait_for()
         expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
-        assert fleet.run_command("checklist", "close", CHECKLIST) == (0, "Closed the release checklist on the bridge.\n")
+        assert fleet.run_command("checklist", "close", CHECKLIST_LINK) == (0, "Closed the release checklist on the bridge.\n")
         checklist.wait_for(state="detached")
-    assert fleet.run_command("checklist", "close", CHECKLIST)[1] == "No release checklist with that link is pinned.\n"
+    assert fleet.run_command("checklist", "close", CHECKLIST_LINK)[1] == "No release checklist with that link is pinned.\n"
 
 
 def test_a_missions_page_shows_its_briefing_ships_and_waits_and_ends_it(fleet, open_page):
