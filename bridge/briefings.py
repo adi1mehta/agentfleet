@@ -125,7 +125,7 @@ def list_day_reports(db, subject, since):
     ).fetchall()
 
 
-def check_prompted(db, subject, since):
+def check_new_prompt(db, subject, since):
     sessions = list_subject_sessions(db, subject)
     marks = ", ".join("?" for _ in sessions)
     return db.execute(f"SELECT 1 FROM ships WHERE session_id IN ({marks}) AND status = 'working' AND status_since > ?", (*sessions, since)).fetchone() is not None
@@ -142,7 +142,7 @@ def find_due_briefings(db, now, wanted):
         if len(reports) < 2 and not written:
             continue
         reported = any(report["created_at"] > (briefing["covered_until"] if written else 0) for report in reports)
-        if not reported and not (written and check_prompted(db, subject, briefing["tried_at"])):
+        if not reported and not (written and check_new_prompt(db, subject, briefing["tried_at"])):
             continue
         if not briefing or now - briefing["tried_at"] >= UPDATE_SECONDS or subject in wanted:
             due.append(subject)
