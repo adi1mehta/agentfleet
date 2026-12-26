@@ -3271,8 +3271,12 @@ def test_a_message_typed_in_the_terminal_mid_turn_leaves_the_picker_and_the_turn
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
     fleet.write_transcript(write_tool_result("The user doesn't want to proceed with this tool use."), write_prompt([write_text("[Request interrupted by user for tool use]")], origin=None))
     type_prompt("Skip the tests")
+    fleet.write_transcript(*write_reply(write_tool_call(command="make test"), message="m3", stop_reason="tool_use"), write_tool_result("ok"))
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    type_prompt("Try again")
     with fleet.start_bridge() as bridge:
-        assert list_hails(bridge.read_fleet()) == []
+        state = bridge.read_fleet()
+        assert (list_hails(state), find_ship(state, "checkout")["state"]) == ([], "underway")
 
 
 def test_a_reply_with_a_question_and_a_step_goes_back_for_both(fleet):
