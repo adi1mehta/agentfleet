@@ -5371,7 +5371,7 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
     assert fleet.run_command("checklist", CHECKLIST) == (0, "Pinned the release checklist to Account pages on the bridge.\n")
     assert fleet.run_command("checklist", CHECKLIST)[1] == "This release checklist is already pinned to Account pages.\n"
     assert fleet.run_command("checklist", CHECKLIST, session="s2")[0] == 0
-    assert fleet.run_command("checklist", "the release issue")[0] == fleet.run_command("checklist", "Release 12", CHECKLIST)[0] == 2
+    assert fleet.run_command("checklist", "ENG-15505")[0] == fleet.run_command("checklist", "Release 12", CHECKLIST)[0] == 2
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         open_mission(page, "Account pages")
