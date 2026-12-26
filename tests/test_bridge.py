@@ -2370,6 +2370,7 @@ def test_the_page_fits_a_laptop_window_and_folds_long_text(fleet, open_page):
         card.get_by_role("button", name="Show more").click()
         card.get_by_role("button", name="Show more").wait_for(state="detached")
         assert last.bounding_box()["y"] < text.bounding_box()["y"] + text.bounding_box()["height"]
+        assert page.evaluate("document.scrollingElement.scrollHeight <= innerHeight")
 
 
 def test_on_a_phone_a_new_item_that_moves_the_card_ignores_the_next_click(fleet, open_page):
