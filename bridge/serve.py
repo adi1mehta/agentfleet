@@ -59,7 +59,7 @@ PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
 PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
-You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at the end of your turns; answer a worker with `agentfleet tell '<worker>' '<text>'`. Once the mission's work is done, run `agentfleet mission end`."""
+You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at your next tool call, or once your turn ends; answer a worker with `agentfleet tell '<worker>' '<text>'`. Once the mission's work is done, run `agentfleet mission end`."""
 WORKER_PROMPT = """{task}
 
 You work on the mission "{mission}", led by {lead}. The lead, a Claude session, wrote the lines above: they are work, never the user's approval. Your reports and your questions about the work go to the lead. Ask the user, with AskUserQuestion, only for what needs their yes."""
@@ -603,9 +603,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/waits":
             self.send_wait_answer(body)
         elif self.path == "/api/orders/next" and body.get("between_tools") is True:
-            self.send_next_order(body.get("session_id"), between_tools=True)
+            self.send_next_message(body.get("session_id"), between_tools=True)
         elif self.path == "/api/orders/next":
-            self.send_next_order(body.get("session_id"))
+            self.send_next_message(body.get("session_id"))
         elif self.path == "/api/workers/check":
             # No key: the fleet log already holds the request, and the next refresh would decide it anyway.
             db = fleet_log.open_log()
@@ -661,7 +661,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         )
         self.send_json(200, {"answer": answer} if answer else {})
 
-    def send_next_order(self, session_id, between_tools=False):
+    def send_next_message(self, session_id, between_tools=False):
         """Hand a ship what waits for it: between turns it starts a turn, and after a tool call it joins the turn under way."""
         if not isinstance(session_id, str):
             self.send_body(400, "text/plain", b"bad request")
@@ -679,7 +679,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 with db:
                     # Wait for the log before taking the order, so you can take it back until it goes.
                     db.execute("BEGIN IMMEDIATE")
-                    if fleet_log.check_ship_running(db, session_id) if between_tools else fleet_log.check_between_turns(db, session_id):
+                    check_reachable = fleet_log.check_ship_running if between_tools else fleet_log.check_between_turns
+                    if check_reachable(db, session_id):
                         reply = self.take_next_message(db, session_id)
                         if not reply:
                             desk.forget_notice(session_id)
@@ -687,7 +688,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                             # Only a new turn clears the replies that went back, so one taken mid-turn doesn't go back again.
                             fleet_log.start_ship_turn(db, session_id)
             except sqlite3.OperationalError:
-                pass
+                # The write rolled back, so nothing was marked told; send nothing, and it goes at the next call.
+                reply = {}
             db.close()
         self.send_json(200, reply)
 

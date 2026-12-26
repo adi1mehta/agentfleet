@@ -730,6 +730,8 @@ def take_step_message(db, session_id):
     row = next((row for row in list_untold_steps(db, session_id) if not row["returned"]), None)
     if row:
         mark_step_told(db, session_id, row["step_id"])
+        # The message asks the ship to file the step again if it isn't done, so a step it filed earlier in the turn no longer counts.
+        save_ship(db, session_id, used_steps=None)
     return row
 
 

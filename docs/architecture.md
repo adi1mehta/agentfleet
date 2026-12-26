@@ -15,7 +15,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Step | Something only the user can do, filed by a session with the `agentfleet` command, at a repo or on the machine; the ships that wait on it are its waiters, and it stays until it is done, dismissed or closed |
 | Asking to dock | A pull request a ship opened, from its next report until it merges or closes |
 | Order | What the user types to a ship on the bridge; the ship takes it as work, never as approval |
-| Notice | What the bridge sends a ship when its pull request merges or closes, or another session closes a step it waits on; it starts the ship's next turn as an order would, but nobody typed it |
+| Notice | What the bridge sends a ship when its pull request merges or closes, or another session closes a step it waits on; it reaches the ship at its next tool call or starts its next turn, as an order would, but nobody typed it |
 | Report | A turn's final message that isn't a question; a ship can have several unread |
 | Briefing | What the bridge writes of a ship's reports of the day once it has two, with a model call that has no tools; read or not, the reports stay under it |
 | Saved prune verdicts | `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`: why the last prune kept each test, so the next one can skip it |
