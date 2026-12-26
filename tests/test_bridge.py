@@ -4492,7 +4492,7 @@ def test_reports_count_as_read_once_you_leave_a_mission_with_nothing_waiting_abo
         expect_text(card, "Nothing waits on you")
         expect_text(card, "Updating with 1 new report.")
         bridge.wait_for_briefing(UPDATED)
-        expect_text(card, "Nothing is in progress.")
+        expect_text(card, "Old orders come next.")
         assert "Updating" not in card.inner_text() and "3 since you looked" in card.inner_text()
         assert (card.locator("[data-report]").count(), card.locator(".reports .said").count()) == (3, 0)
         page.get_by_role("button", name="Today").click()
@@ -5239,6 +5239,7 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
     fleet.file_step("Set the accounts secret on production")
     fleet.write_transcript(
         write_prompt("Build the account pages", timestamp=write_moment()),
+        *[record for n in range(45) for record in write_reply(write_text(f"Part {n} is done."), message=f"m{n}", timestamp=write_moment())],
         write_prompt(write_order("Split the settings page out"), origin={"kind": "task-notification"}, timestamp=write_moment()),
         write_tool_result("Answered", toolUseResult={**PICKER, "answers": {"Which files should I create?": "a.txt"}}, timestamp=write_moment()),
     )
