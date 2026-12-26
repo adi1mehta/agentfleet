@@ -854,7 +854,6 @@ def read_worker_request(db, request_id):
 
 
 def list_mission_repos(db, mission):
-    """The repos named when the mission started, and those its running sessions work in."""
     running = db.execute(
         "SELECT repo FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left' AND repo IS NOT NULL", (mission["id"],),
     )
@@ -923,7 +922,7 @@ def mark_worker_request_told(db, request):
 
 
 def claim_worker(db, session_id, request_id):
-    """The session the bridge started for a request; it joins the mission once, so a resume or compaction stays where it moved."""
+    # Joins once, so a resumed or compacted worker stays on whatever mission it is on.
     request = read_worker_request(db, request_id)
     if request and request["outcome"] == "started" and db.execute(
         "INSERT OR IGNORE INTO workers (session_id, request_id) VALUES (?, ?)", (session_id, request_id),
@@ -962,7 +961,6 @@ def take_worker_news(db, session_id):
 
 
 def find_mission_ship(db, mission_id, name):
-    """A running ship on the mission, by its name or the start of its session id."""
     return db.execute(
         "SELECT ships.* FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left'"
         " AND (name = ? COLLATE NOCASE OR (length(?) >= 8 AND substr(session_id, 1, length(?)) = ?)) ORDER BY joined_at", (mission_id, name, name, name, name),
@@ -1012,7 +1010,6 @@ def end_worker(db, session_id):
 
 
 def take_ending_workers(db):
-    """The running workers their lead ended that are between turns; each is taken once."""
     rows = db.execute(
         "SELECT session_id FROM workers JOIN ships USING (session_id) WHERE ending_at IS NOT NULL AND status != 'left' AND NOT COALESCE(in_turn, 0)",
     ).fetchall()

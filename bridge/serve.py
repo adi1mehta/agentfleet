@@ -292,7 +292,7 @@ def start_lead(mission_id, name, folder, prompt):
 
 
 def start_worker(worker):
-    """Start a worker in the background; its SessionStart hook reads the request from the variable and joins the mission."""
+    # The worker's SessionStart hook reads the request id from the variable and joins the mission.
     prompt = WORKER_PROMPT.format(task=worker["task"], mission=worker["mission"], lead=worker["lead"])
     error = launch_session(["claude", "--bg", "--name", worker["name"], "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
     if error:
@@ -303,7 +303,6 @@ def start_worker(worker):
 
 
 def stop_session(session_id):
-    """Stop a background session; its conversation and worktree stay, so it can resume."""
     try:
         return subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -311,9 +310,9 @@ def stop_session(session_id):
 
 
 def stop_ending_workers(db):
-    """Stop the workers their lead ended, once their turn is over, each in a thread so the refresh goes on."""
     with db:
         ending = fleet_log.take_ending_workers(db)
+    # A stop takes seconds, so each runs in a thread and the refresh goes on.
     for session_id in ending:
         threading.Thread(target=stop_ending_worker, args=(session_id,), daemon=True).start()
 
@@ -328,11 +327,10 @@ def stop_ending_worker(session_id):
 
 
 def decide_workers(db):
-    """Start what leads asked for within the limits, each in a thread, since a start takes seconds."""
     with db:
         db.execute("BEGIN IMMEDIATE")
         workers = fleet_log.decide_worker_requests(db)
-    for worker in workers:
+    for worker in workers:  # A start takes seconds too.
         threading.Thread(target=start_worker, args=(worker,), daemon=True).start()
 
 
