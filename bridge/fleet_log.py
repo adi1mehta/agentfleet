@@ -569,7 +569,7 @@ def read_fleet(db):
     ]
     return {
         "ships": ships, "messages": messages, "missions": missions,
-        "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id") if row["session_id"] in rows],
+        "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id")],
         "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }
 

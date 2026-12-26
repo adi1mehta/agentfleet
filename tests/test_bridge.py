@@ -1927,6 +1927,7 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.send_hook(build_event("Stop", last_assistant_message="The token works on staging."))
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     make_page(fleet, "Where the token goes")
+    assert fleet.run_command("checklist", "https://github.com/acme/api/issues/9#rotate-the-token")[0] == 0
     fleet.answer_model("Since you last looked\nThe staging token is set.")
     with fleet.start_bridge(paired=False) as bridge:
         paired = Bridge(bridge.base, bridge.pairing_code)
@@ -5370,7 +5371,7 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
     assert fleet.run_command("checklist", CHECKLIST) == (0, "Pinned the release checklist to Account pages on the bridge.\n")
     assert fleet.run_command("checklist", CHECKLIST)[1] == "This release checklist is already pinned to Account pages.\n"
     assert fleet.run_command("checklist", CHECKLIST, session="s2")[0] == 0
-    assert fleet.run_command("checklist", "the release issue")[0] == 2
+    assert fleet.run_command("checklist", "the release issue")[0] == fleet.run_command("checklist", "Release 12", CHECKLIST)[0] == 2
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         open_mission(page, "Account pages")
