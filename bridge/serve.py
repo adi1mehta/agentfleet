@@ -406,6 +406,21 @@ def write_notice(rows, mission):
     return "\n\n".join(sections)
 
 
+def write_worker_news(rows):
+    lines = []
+    for row in rows:
+        task = fleet_log.read_first_line(row["text"])[:200]
+        if row["kind"] == "report":
+            lines.append(f"{row['worker']} reported:\n{quote_lines(row['text'])}")
+        elif row["outcome"] == "started":
+            lines.append(f"Started {row['options']['name']} at {row['repo']}: {task}")
+        elif row["outcome"] == "declined":
+            lines.append(f"The user declined your request for a worker at {row['repo']}: {task}")
+        else:
+            lines.append(f"No worker started at {row['repo']} for: {task}\nWhy: {row['options'].get('error')}")
+    return "\n\n".join(lines)
+
+
 def quote_lines(text):
     return "\n".join(f"> {line}" for line in text.splitlines())
 
@@ -629,6 +644,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         reply = {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
                     elif step := fleet_log.take_step_message(db, session_id):
                         reply = {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
+                    elif news := fleet_log.take_worker_news(db, session_id):
+                        reply = {"order": write_worker_news(news), "notice": "workers"}
                     else:
                         desk.forget_notice(session_id)
             db.close()

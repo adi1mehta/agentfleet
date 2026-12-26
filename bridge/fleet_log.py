@@ -724,7 +724,9 @@ def take_step_message(db, session_id):
 
 def list_notice_sessions(db):
     """The ships with a notice or a check waiting in the fleet log, so a waiting hook opens the log only for them."""
-    return {row["session_id"] for row in [*list_untold_pull_requests(db), *list_untold_steps(db)] if not row["returned"]}
+    return {row["session_id"] for row in [*list_untold_pull_requests(db), *list_untold_steps(db)] if not row["returned"]} | {
+        row["session_id"] for row in list_worker_news(db)
+    }
 
 
 # Missions
@@ -912,3 +914,33 @@ def claim_worker(db, session_id, request_id):
         "INSERT OR IGNORE INTO workers (session_id, request_id) VALUES (?, ?)", (session_id, request_id),
     ).rowcount:
         join_mission(db, session_id, request["options"]["mission"])
+
+
+def check_worker(db, session_id):
+    return db.execute("SELECT 1 FROM workers WHERE session_id = ?", (session_id,)).fetchone() is not None
+
+
+def list_worker_news(db, session_id=None):
+    """What each lead that waits for orders has yet to hear: its requests started, declined or failed, and its workers' reports once a turn ends."""
+    listening = "ships.orders_hook IS NOT NULL AND ships.status != 'left' AND (? IS NULL OR ships.session_id = ?)"
+    requests = db.execute(
+        "SELECT entries.id, entries.session_id, 'request' AS kind, entries.text, entries.repo, entries.outcome, entries.options FROM entries"
+        f" JOIN ships USING (session_id) WHERE kind = 'worker' AND resolved_at IS NOT NULL AND told_at IS NULL AND {listening}", (session_id, session_id),
+    ).fetchall()
+    reports = db.execute(
+        "SELECT entries.id, missions.lead AS session_id, 'report' AS kind, entries.text, COALESCE(workers.name, substr(entries.session_id, 1, 8)) AS worker"
+        " FROM entries JOIN mission_members AS members USING (session_id) JOIN missions ON missions.id = members.mission_id"
+        " JOIN ships AS workers ON workers.session_id = entries.session_id JOIN ships ON ships.session_id = missions.lead"
+        " WHERE entries.kind = 'report' AND entries.told_at IS NULL AND entries.created_at >= members.joined_at AND missions.ended_at IS NULL"
+        " AND json_extract(entries.options, '$.error') IS NULL AND NOT COALESCE(workers.in_turn, 0)"
+        f" AND entries.session_id IN (SELECT session_id FROM workers) AND {listening} ORDER BY entries.id", (session_id, session_id),
+    ).fetchall()
+    return [{**row, "options": json.loads(row["options"])} for row in requests] + [dict(row) for row in reports]
+
+
+def take_worker_news(db, session_id):
+    rows = list_worker_news(db, session_id)
+    if rows:
+        db.executemany("UPDATE entries SET told_at = ? WHERE id = ?", [(time.time(), row["id"]) for row in rows])
+        start_ship_turn(db, session_id)
+    return rows

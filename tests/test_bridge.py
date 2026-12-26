@@ -4596,14 +4596,42 @@ def test_a_lead_starts_a_worker_in_its_missions_repo_and_the_worker_joins_the_mi
         assert mission["name"] == "Sign-in pages" and worker["session_id"] in mission["ships"] and worker["worker"]
 
 
+def start_worker(fleet, bridge, task="Move the sign-in button under the logo."):
+    """Ask for a worker as the lead and return its session once it runs."""
+    assert fleet.run_command("worker", "web", task)[0] == 0
+    bridge.wait_for_ship("web-worker-1")
+    return next(ship["session_id"] for ship in bridge.read_fleet()["ships"] if ship["name"] == "web-worker-1")
+
+
+def test_a_workers_reports_and_questions_go_to_its_lead_and_not_to_you(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        assert fleet.end_turn("The button sits under the logo now.", session=worker) is None
+        assert fleet.end_turn("Should it keep its old color, or match the logo?", session=worker) is None
+        assert {message["kind"] for message in bridge.read_fleet()["messages"]} == {"report"}
+        waiting = fleet.start_orders_hook(session="s1")
+        news = fleet.read_order(waiting)
+        assert news.startswith(transcript.WORKER_NEWS_INTRODUCTION)
+        assert "web-worker-1 reported:\n> The button sits under the logo now." in news
+        assert "web-worker-1 reported:\n> Should it keep its old color, or match the logo?" in news
+        again = fleet.start_orders_hook(session="s1")
+        time.sleep(2)
+        assert again.poll() is None
+
+
 def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):
     start_led_mission(fleet)
     status, printed = fleet.run_command("worker", "web", "Move the sign-in button under the logo.")
     assert status == 0 and "The bridge isn't running" in printed
     assert not Path(fleet.env["FAKE_BACKGROUND_CALLS"]).exists()
-    with fleet.start_bridge():
+    with fleet.start_bridge() as bridge:
         [call] = fleet.read_background_calls()
         assert read_first_prompt(call).startswith("Move the sign-in button under the logo.")
+        waiting = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        assert "Started web-worker-1 at web: Move the sign-in button under the logo." in fleet.read_order(waiting)
 
 
 def test_only_a_missions_lead_asks_for_workers_and_only_in_a_repo_claude_code_ran_in(fleet):
