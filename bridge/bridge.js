@@ -312,7 +312,9 @@ function describeSource(message) {
   const ships = message.kind === "step"
     ? message.waiters.map(waiter => nameShip(waiter.ship, waiter.session_id))
     : [nameShip(message.ship || findShip(message.session_id)?.name || "a ship that left", message.session_id)];
-  return `${listNames(ships)} ${describePlace(findRepo(message))}`;
+  // A worker request's repo is where the worker would run, not where the lead is.
+  const place = message.kind === "worker" ? findShip(message.session_id)?.repo : findRepo(message);
+  return `${listNames(ships)} ${describePlace(place)}`;
 }
 
 /** The card a mission's page is open on, with where it comes from, answered in place. */

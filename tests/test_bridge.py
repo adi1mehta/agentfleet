@@ -4679,6 +4679,7 @@ def test_you_start_or_decline_a_worker_request_that_waits_for_you_and_the_lead_h
         current = page.locator("#card .current")
         expect_text(current, "Add the sign-in endpoint.")
         expect_text(current, "sign-in lead asks for a worker at mobile. It waits for you, since mobile isn't one of the mission's repos.")
+        expect_text(page.locator("#card .current-source"), "sign-in lead at web")
         [request] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"]
         stranger = Bridge(bridge.base, None)
         assert stranger.send_request(f"/api/workers/{request['id']}/start", "POST", {"Origin": bridge.base}, {}) == 403

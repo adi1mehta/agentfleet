@@ -1006,7 +1006,10 @@ def answer_worker_request(db, request_id, start):
 
 
 def end_worker(db, session_id):
-    db.execute("UPDATE workers SET ending_at = ? WHERE session_id = ?", (time.time(), session_id))
+    db.execute(
+        "UPDATE workers SET ending_at = ? WHERE session_id = ? AND session_id IN (SELECT session_id FROM ships WHERE status != 'left')",
+        (time.time(), session_id),
+    )
 
 
 def take_ending_workers(db):
