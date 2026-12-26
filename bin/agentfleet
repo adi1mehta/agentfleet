@@ -198,6 +198,7 @@ def ask_for_worker(db, session_id, repo, task):
     elif request["outcome"] == "waiting":
         print(f"The request waits for the user on the bridge, since {request['options']['reason']}. You hear at the end of a turn whether they start it.")
     elif request["outcome"] == "failed":
+        fleet_log.mark_worker_request_told(db, request_id)
         print(f"The worker didn't start: {request['options']['error']}.")
     else:
         print("The bridge has yet to decide the request. You hear at the end of a turn whether the worker starts.")
@@ -273,6 +274,9 @@ def main():
             return 0
         if arguments.command == "mission" and not session_id:
             print("Only a Claude Code session can start, join or end a mission.")
+            return 1
+        if arguments.command in ("mission", "worker") and words[:1] != ["end"] and fleet_log.check_worker(db, session_id):
+            print("A worker stays on its lead's mission: it can't start or join one, or ask for workers. Put what you need in your reply; it reaches the lead.")
             return 1
         if arguments.command == "mission" and words == ["end"]:
             return end_mission(db, session_id)

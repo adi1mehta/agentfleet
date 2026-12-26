@@ -42,6 +42,8 @@ args = sys.argv[1:]
 if args[:1] == ["stop"]:
     with open(os.environ["FAKE_STOP_CALLS"], "a") as calls:
         calls.write(args[1] + "\\n")
+    if os.path.exists(os.environ["FAKE_STOP_CALLS"] + ".fail"):
+        sys.exit("no such session")
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps([agent for agent in agents if agent["sessionId"] != args[1]]))
     sys.exit()
@@ -4601,7 +4603,7 @@ def test_a_lead_starts_a_worker_in_its_missions_repo_and_the_worker_joins_the_mi
         [call] = fleet.read_background_calls()
         prompt = read_first_prompt(call)
         assert call["cwd"] == str(web) and call["args"][call["args"].index("--name") + 1] == "web-worker-1" and call["mission"] is None
-        assert prompt.startswith("Move the sign-in button under the logo.") and 'You work on the mission "Sign-in pages", led by sign-in lead.' in prompt
+        assert prompt.startswith("Move the sign-in button under the logo.") and 'You work on the mission "Sign-in pages", led by sign-in lead.' in prompt and "never the user's approval" in prompt
         bridge.wait_for_ship("web-worker-1")
         fleet_now = bridge.read_fleet()
         [mission] = fleet_now["missions"]
@@ -4660,7 +4662,7 @@ def test_a_fifth_worker_waits_for_you_while_four_run(fleet):
             status, printed = fleet.run_command("worker", "web", f"Part {number}.")
             assert status == 0 and f"Starting web-worker-{number} at web." in printed
         status, printed = fleet.run_command("worker", "web", "Part 5.")
-        assert status == 0 and "The request waits for the user on the bridge, since the mission already runs 4 workers." in printed
+        assert status == 0 and "The request waits for the user on the bridge, since 4 workers this lead asked for already run." in printed
         assert len(fleet.read_background_calls(5)) == 4
 
 
@@ -4717,8 +4719,12 @@ def test_a_worker_shows_as_claude_and_stops_from_its_page_or_once_its_turn_ends(
         assert status == 0 and "The bridge stops web-worker-2 once its turn ends." in printed
         time.sleep(6)
         assert fleet.read_stopped_sessions(2) == [first]
+        failing = Path(fleet.env["FAKE_STOP_CALLS"] + ".fail")
+        failing.touch()
         fleet.end_turn("The tests pass.", session=second)
         assert fleet.read_stopped_sessions(2) == [first, second]
+        failing.unlink()
+        assert fleet.read_stopped_sessions(3) == [first, second, second]
         status, printed = fleet.run_command("worker", "end", "sign-in lead")
         assert status == 1 and "sign-in lead isn't a worker" in printed
 
@@ -4751,6 +4757,82 @@ def test_a_worker_request_whose_mission_ended_leaves_on_start_or_decline(fleet):
         assert bridge.send_request(f"/api/workers/{docs}/decline", "POST", {"Origin": bridge.base}, {}) == 200
         assert [message for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"] == []
         assert fleet.read_background_calls(1) == []
+
+
+def test_a_lead_that_starts_another_mission_still_runs_four_workers_at_most(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        for number in range(1, 5):
+            assert fleet.run_command("worker", "web", f"Part {number}.")[0] == 0
+        assert fleet.run_command("mission", "Sign-in pages 2")[0] == 0
+        status, printed = fleet.run_command("worker", "web", "Part 5.")
+        assert "waits for the user on the bridge, since 4 workers this lead asked for already run" in printed
+        assert len(fleet.read_background_calls(5)) == 4
+
+
+def test_a_worker_stays_on_its_leads_mission_and_asks_for_no_workers(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        for command in (("mission", "Button colors"), ("mission", "join", "Sign-in pages"), ("worker", "web", "Pick a color.")):
+            status, printed = fleet.run_command(*command, session=worker)
+            assert status == 1 and "A worker stays on its lead's mission" in printed
+        assert [mission["name"] for mission in bridge.read_fleet()["missions"]] == ["Sign-in pages"]
+
+
+def test_a_worker_sent_back_for_a_step_reaches_its_lead_once_its_turn_ends(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        lead = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Move the sign-in button under the logo."))
+        assert "agentfleet step --help" in fleet.end_turn(STEP_REPLY, session=worker)
+        time.sleep(6)
+        assert lead.poll() is None
+        fleet.file_step(session=worker)
+        assert fleet.end_turn("I filed one step.", session=worker, stop_hook_active=True) is None
+        assert "> Refunds are in." in (news := fleet.read_order(lead)) and "> I filed one step." in news
+
+
+def test_a_failed_workers_name_goes_to_no_other_worker(fleet):
+    start_led_mission(fleet)
+    Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("claude: out of credits")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        assert "Starting web-worker-1 at web." in fleet.run_command("worker", "web", "Part 1.")[1]
+        fleet.read_background_calls(1)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
+        assert "Starting web-worker-2 at web." in fleet.run_command("worker", "web", "Part 2.")[1]
+
+
+def test_a_worker_asked_for_before_its_lead_left_starts_once_the_lead_is_back(fleet):
+    web = start_led_mission(fleet)
+    status, printed = fleet.run_command("worker", "web", "Part 1.")
+    assert "The bridge isn't running" in printed
+    fleet.set_running_sessions()
+    with fleet.start_bridge():
+        assert fleet.read_background_calls(1) == []
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"))
+        assert len(fleet.read_background_calls(1)) == 1
+
+
+def test_a_tell_reaches_a_worker_only_while_its_sender_leads_the_workers_mission(fleet):
+    start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Move the sign-in button under the logo."))
+        waiting = fleet.start_orders_hook(session=worker)
+        bridge.wait_for_listening_ship("web-worker-1")
+        assert fleet.run_command("tell", "web-worker-1", "Match the logo's color.")[0] == 0
+        assert fleet.run_command("mission", "end")[0] == 0
+        fleet.end_turn("The button moved.", session=worker)
+        time.sleep(6)
+        assert waiting.poll() is None
 
 
 def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):
