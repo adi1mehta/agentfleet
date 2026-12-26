@@ -260,9 +260,10 @@ function drawPermission(card, actions, hail) {
 function composeAnswers(hail) {
   const answers = {};
   for (const item of hail.request.tool_input.questions || []) {
-    const { chosen, typed } = drafts[hail.request.key][item.question];
+    const { chosen, typed, pictures } = drafts[hail.request.key][item.question];
     const own = typed.trim();
-    const answer = item.multiSelect ? [...chosen, own].filter(Boolean).join(", ") : own || chosen[0];
+    const picked = item.multiSelect ? [...chosen, own].filter(Boolean).join(", ") : own || chosen[0];
+    const answer = [picked, describePictures(pictures)].filter(Boolean).join("\n\n");
     if (!answer) return null;
     answers[item.question] = answer;
   }
@@ -278,10 +279,17 @@ function drawQuestion(item, parent) {
 
 function drawPicker(card, actions, hail) {
   const draft = drafts[hail.request.key] ||= {};
-  const sendAnswers = () => { if (composeAnswers(hail)) sendAnswer(hail, { answers: composeAnswers(hail) }); };
+  const checkSaving = () => Object.values(draft).some(state => state.saving);
+  const sendAnswers = () => { if (!checkSaving() && composeAnswers(hail)) sendAnswer(hail, { answers: composeAnswers(hail) }); };
+  // The card and the conversation draw the same picker, and neither redraws for what you type.
+  const redrawPicker = () => {
+    delete drawn.card;
+    delete drawn.waiting;
+    drawBridge();
+  };
   const send = makeButton("Send", sendAnswers, { class: "primary", "data-field": `send ${hail.id}` }, actions);
   for (const item of hail.request.tool_input.questions || []) {
-    const state = draft[item.question] ||= { chosen: [], typed: "" };
+    const state = draft[item.question] ||= { chosen: [], typed: "", ...makeTyping() };
     const block = drawQuestion(item, card), choices = makeElement("div", { class: "options" }, block);
     const options = (item.options || []).map(option => {
       const button = makeButton(undefined, () => {
@@ -296,13 +304,19 @@ function drawPicker(card, actions, hail) {
     });
     const typed = makeElement("textarea", {
       class: "typed", rows: 1, "aria-label": `Your own answer: ${item.question}`, "data-field": `${hail.id} ${item.question}`,
-      placeholder: item.multiSelect ? "Add your own answer, or a question" : "Or type your own answer, or a question",
+      placeholder: `${item.multiSelect ? "Add your own answer, or a question" : "Or type your own answer, or a question"}. Paste a screenshot to attach it.`,
     }, block);
     typed.value = state.typed;
+    takePictures(typed, state, redrawPicker);
+    if (state.notice) makeElement("p", { class: "hint", role: "status", text: state.notice }, block);
+    if (state.pictures.length) drawPictures(state.pictures, block, index => {
+      state.pictures.splice(index, 1);
+      redrawPicker();
+    });
     const updatePicker = () => {
       state.typed = typed.value;
       for (const [label, button] of options) button.setAttribute("aria-pressed", state.chosen.includes(label) && (item.multiSelect || !state.typed.trim()));
-      send.disabled = !composeAnswers(hail);
+      send.disabled = checkSaving() || !composeAnswers(hail);
     };
     typed.addEventListener("input", updatePicker);
     typed.addEventListener("keydown", event => {

@@ -112,7 +112,7 @@ New mission at the top opens a form: what the mission is for, its repos, its nam
 | A mission by that name is open, or something is missing | The form | It says so and starts nothing |
 | Claude Code was never opened in the first repo, or `claude --bg` fails | The reader | The mission says "Its lead didn't start" with why, such as `cd ~/projects/web && claude .` to open the folder once; Dismiss drops it |
 
-A screenshot pasted or dropped on a ship's order box goes with the order the same way: a thumbnail above the box until you send, and the order ends with the screenshots' paths. Send and Enter wait while one is saving, and a refused one is left out with a note under the box.
+A screenshot pasted or dropped on a ship's order box, or on the box under a picker's question, goes with it the same way: a thumbnail by the box until you send, and the order, or that question's answer after the option you picked, ends with the screenshots' paths. Send and Enter wait while one is saving, and a refused one is left out with a note by the box.
 
 ## Today writes the day's summary
 
@@ -219,7 +219,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 
 ## Answering from the bridge
 
-- **A picker** shows each question with its options and what each means; "(pick any)" marks a multi-select question. Type in the box under a question to give your own answer, or to ask something back: for a single-choice question it replaces the option you picked, for a multi-select one it joins them. Enter sends, and Shift+Enter starts a new line. Send stays greyed out until every question has an answer, and what you typed stays while you look at other messages. The card says "Sent" until the ship takes the answer, then the mission's next hail, step or docking request opens. The session gets your answer as if you had picked it in the terminal.
+- **A picker** shows each question with its options and what each means; "(pick any)" marks a multi-select question. Type in the box under a question to give your own answer, or to ask something back: for a single-choice question it replaces the option you picked, for a multi-select one it joins them. A screenshot pasted or dropped there goes with that answer. Enter sends, and Shift+Enter starts a new line. Send stays greyed out until every question has an answer, and what you typed stays while you look at other messages. The card says "Sent" until the ship takes the answer, then the mission's next hail, step or docking request opens. The session gets your answer as if you had picked it in the terminal.
 - **A permission prompt** shows the session's description and the tool's full input: a `Bash` command in full with any other settings under it (such as `run_in_background`), any other tool's input as JSON. Characters that are invisible, look like a space or reorder the text around them show as their code, such as `\u{202e}`. Allow runs it once; Deny tells the session "The user denied this on the bridge." Neither changes the session's permission rules.
 - **Dismiss** takes a hail, a step or a pull request off the bridge without answering it. A picker or permission prompt stays open in the terminal, and its waiting hook stops, so after Undo you answer it there; a pull request stays open on GitHub.
 - **The terminal still works.** The prompt is on screen there the whole time; answering it there clears the hail and stops the waiting hook.
