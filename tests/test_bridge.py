@@ -3263,13 +3263,13 @@ def test_a_message_typed_in_the_terminal_mid_turn_leaves_the_picker_and_the_turn
         state = bridge.read_fleet()
         assert ([hail["kind"] for hail in list_hails(state)], find_ship(state, "checkout")["orders"]) == (["picker"], "Also the changelog")
     fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={}))
-    fleet.write_transcript(write_tool_result("a.txt"))
+    fleet.write_transcript(write_tool_result("a.txt"), *write_reply(write_text("Writing a.txt now."), message="m1b", stop_reason=None))
     type_prompt("And the docs")
     assert fleet.end_turn(STEP_REPLY) is None
     type_prompt("Now the tests")
     fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
-    fleet.write_transcript(write_tool_result("The user doesn't want to proceed with this tool use."), write_prompt([write_text("[Request interrupted by user for tool use]")], origin=None))
+    fleet.write_transcript(write_tool_result("The user doesn't want to proceed with this tool use."), write_prompt([write_text("[Request interrupted by user for tool use]")], origin=None), write_prompt("Skip the tests"))
     type_prompt("Skip the tests")
     with fleet.start_bridge() as bridge:
         assert list_hails(bridge.read_fleet()) == []

@@ -7,6 +7,7 @@ import re
 FIRST_READ_BYTES = 4_000_000
 PAGE_MESSAGES = 40
 TAIL_BYTES = 1_000_000
+INTERRUPTION = "[Request interrupted by user"
 COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
 # Claude Code labels an order as no approval, and this says the same: consent comes only through a picker.
 ORDER_INTRODUCTION = (
@@ -57,16 +58,20 @@ def find_transcript(session_id):
 
 
 def check_turn_running(path):
-    """Whether the transcript ends in a turn's tool call or its result; an Esc adds a line of its own after them."""
+    """Whether the transcript's last turn goes on: Esc ends one with a line of its own, which prompts can follow."""
     try:
         end = os.path.getsize(path)
         records = [record for _, record in read_records(path, max(0, end - TAIL_BYTES), end)]
     except (OSError, TypeError):
         return False
     for record in reversed(records):
-        if record.get("type") in ("user", "assistant") and not record.get("isSidechain") and not record.get("isMeta"):
-            content = (record.get("message") or {}).get("content")
-            return isinstance(content, list) and any(isinstance(block, dict) and block.get("type") in ("tool_use", "tool_result") for block in content)
+        content = (record.get("message") or {}).get("content")
+        if record.get("isSidechain") or record.get("isMeta") or record.get("type") not in ("user", "assistant"):
+            continue
+        if record["type"] == "assistant" or any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content or []):
+            return True
+        if join_text(content).startswith(INTERRUPTION):
+            return False
     return False
 
 
