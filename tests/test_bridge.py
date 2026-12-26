@@ -4691,7 +4691,7 @@ def test_you_start_or_decline_a_worker_request_that_waits_for_you_and_the_lead_h
         assert len(fleet.read_background_calls(2)) == 1
 
 
-def test_you_stop_a_worker_on_its_page_and_the_lead_ends_one_once_its_turn_ends(fleet, open_page):
+def test_a_worker_shows_as_claude_and_stops_from_its_page_or_once_its_turn_ends(fleet, open_page):
     start_led_mission(fleet)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
@@ -4699,6 +4699,8 @@ def test_you_stop_a_worker_on_its_page_and_the_lead_ends_one_once_its_turn_ends(
         first = start_worker(fleet, bridge)
         chip = page.locator(f'[data-field="chip {first}"]')
         expect_text(chip, "Claude worker at web")
+        fleet.send_hook(build_event("PermissionRequest", session=first, tool_name="Bash", tool_input={"command": "npm run migrate"}))
+        expect_text(page.locator("#card .current-source"), "web-worker-1 (Claude)")
         chip.click()
         page.get_by_role("button", name="Stop web-worker-1").click()
         assert fleet.read_stopped_sessions() == [first]

@@ -305,8 +305,13 @@ function drawRow(message, container) {
   if (message.kind === "pr") drawPullRequestState(message, source);
 }
 
+// A worker's agent shows beside its name, since its hails and pull requests come to you under the mission.
+const nameShip = (name, session) => (findShip(session)?.worker ? `${name} (Claude)` : name);
+
 function describeSource(message) {
-  const ships = message.kind === "step" ? message.waiters.map(waiter => waiter.ship) : [message.ship || findShip(message.session_id)?.name || "a ship that left"];
+  const ships = message.kind === "step"
+    ? message.waiters.map(waiter => nameShip(waiter.ship, waiter.session_id))
+    : [nameShip(message.ship || findShip(message.session_id)?.name || "a ship that left", message.session_id)];
   return `${listNames(ships)} ${describePlace(findRepo(message))}`;
 }
 
