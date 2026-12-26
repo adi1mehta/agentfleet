@@ -22,24 +22,25 @@ A session on no mission is a mission of one, named after its ship. The list on t
 
 Each row has the mission's name, a mark for each kind of message waiting, who leads it and where its ships are, and the first line of its briefing or of what waits longest. The strip above shows the same missions left to right, each ship a button colored by its state: red while anything of it waits on you. Clicking a mission's name there opens it, and clicking a ship opens its mission and its conversation.
 
-## Opening a mission shows its briefing and what waits on you
+## Opening a mission puts what waits on you longest on top
 
-The reader shows the mission you opened, or the first in the list until you open one:
+The reader shows the mission you opened, else the one whose card is open, else the first in the list that waits on you:
 
 | Part | Shows |
 |---|---|
 | Heading | Its name, who leads it and where its ships are |
+| Card | Its hail, step or docking request that waits longest, or the one you clicked, with the ship and place it comes from; you answer it there |
+| Also waiting on you | Its other hails, steps and docking requests; clicking one puts it in the card's place |
 | Ships | A chip for each ship with its role and state; clicking one opens its conversation |
 | Briefing | The mission's briefing, or for a mission of one its ship's, with the day's reports folded under it, one click each, and any unread report it doesn't cover, such as an API error; with no briefing yet, the reports since you looked |
-| Waits on you | Its hails, steps and docking requests, each opening in the reader where you answer it |
-| End mission | Ends it; a mission of one has "Open the conversation" instead |
-| Order box | Sends to its lead, and says so |
+| End mission | Ends it; a mission of one has "Open the conversation" instead while nothing waits |
+| Order box | Sends to the card's ship, or with no card to the lead, and says so |
 
-- **Nothing opens by itself.** A message opens when you click it, in the mission's place, with "Back to Account pages" above it. Answering it opens the mission's next hail, step or docking request, and once none is left, the mission again.
-- **Reports count as read once you leave the mission,** for another mission or Today, after you opened it. The mission the reader shows before you open any isn't marked, and sending its lead a prompt reads them too.
-- **What you are reading stays open** when something new arrives. If it is read, answered or closed meanwhile, it stays readable without its buttons and says so.
-- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, with its buttons dimmed, so a double click on one message can't press Allow on the next. The same happens when the pull requests and pages above it appear, change size or go, and on a mission's page when a row in "Waits on you" comes or goes.
-- **Undo** shows under the list after you dismiss a message, until you open another message. It puts the message back and opens it again, unless you went to another message or mission meanwhile.
+- **What waits longest opens by itself.** When the page loads, the reader is on the first mission that waits on you, with its oldest hail, step or docking request open as the card. Answering it, Done or Dismiss opens the mission's next one, and once none is left, the first other mission that waits on you; with none anywhere, the reader stays on the mission. Nothing opens while you are typing an order, and a report never opens by itself.
+- **Reports count as read once you leave the mission,** for another mission or Today, if its page showed them with no card above: you opened it with nothing waiting, or answered its last wait on its page with nothing waiting anywhere else. A mission the reader only passed through isn't marked, nor is one whose last wait you answered in a conversation or in the terminal, and sending its lead a prompt reads them too.
+- **A card you clicked stays open** when something new arrives. If it is answered or closed elsewhere meanwhile, it stays readable without its buttons and says so; a card that opened by itself gives way to the next, as if you had answered it, once you aren't typing an order to its ship.
+- **A card ignores the mouse for its first 0.7 seconds** when it takes another one's place, the next mission's included, with its buttons dimmed, so a double click on one message can't press Allow on the next. The same happens when the pull requests and pages above it appear, change size or go, when a row under it comes or goes, and when anything else on the page moves it, such as a report folding under it or, on a phone, a new mission row above it.
+- **Undo** shows under the list after you dismiss a message, until you open another message. It puts the message back and opens it again, also after the reader moved on to the next mission, unless you went to another message or mission meanwhile.
 - **"Open the conversation"** puts the ship's conversation in the reader, with its hails at the end, beside the list.
 
 ## A briefing folds a ship's reports of the day into one
@@ -52,7 +53,7 @@ Once a ship has two reports in a day, the bridge writes it a briefing, and its m
 | Where it stands | What is done, what is in progress and what it waits on | The model |
 | Waits on you | The ship's hails, steps and pull requests, each opening where you answer it | The fleet log |
 
-Under it is every report of the day, folded, one click each. Opening the mission counts its reports as read once you go to another mission; they stay under the briefing, which opening the mission shows again. Sending the ship a prompt reads them too, and the briefing stays.
+Under it is every report of the day, folded, one click each. They count as read once you leave a mission whose page showed them with no card above; they stay under the briefing, which opening the mission shows again. Sending the ship a prompt reads them too, and the briefing stays.
 
 | When | What happens |
 |---|---|
@@ -76,7 +77,7 @@ You start a mission with New mission on the bridge, or a session you tell to lea
 | A session runs `agentfleet mission join 'Account pages'` | Its terminal | It's on the mission, and its reports count toward the mission from now. A session is on one mission at a time, so joining another moves it. A name that isn't open fails and lists the open missions |
 | A session runs `agentfleet missions` | Its terminal | Each open mission with its lead and ships, "(left)" after one that exited |
 | The mission's ships report | The list | Their reports go to the mission's row, with the ship before each. Once the mission has two reports, it has a briefing, written from all of its ships' reports since each joined, with the ship of each; its ships get no briefing of their own |
-| You open the mission, in the list or the strip | The reader | Its lead and ships, its briefing, what waits on you and End mission. The order box under it sends to the lead, and says so |
+| You open the mission, in the list or the strip | The reader | What waits on you longest as the card, then the rest of what waits, its lead and ships, its briefing and End mission. The order box under it sends to the card's ship, or with no card to the lead, and says so |
 | A pull request of a ship on the mission merges or closes | The ship and the lead | The ship gets its notice as always. The lead gets a line with the ship and the link, to update its plan; it cleans up nothing. Every notice the lead gets, its own pull requests' included, ends by asking it to run `agentfleet mission end` once the mission's work is done |
 | The lead runs `agentfleet mission end` | Its terminal | The mission ends as with End mission; a lead that moved to another mission still ends the one it leads. Another session on the mission that runs it is told who leads, and the mission stays open |
 | A ship on the mission exits, and maybe resumes | The list | It stays on the mission, and its reports stay with the mission. While none of the mission's ships runs, the mission is hidden, and it shows again when one resumes |
@@ -105,7 +106,7 @@ The Today button next to the summary at the top shows, across ships, what merged
 
 Above a message or a conversation, the reader has a button for each pull request the ship has open, except one already open in the reader, with how it stands. Beside them are links to the two pages the ship made or changed last, each opening in a new tab; "+3 pages" lists the rest until the reader shows another ship. Pages show only there: they add nothing to the list or its counts.
 
-- **A pull request's button opens it in the reader,** as its row in the mission does: its title, "Open on GitHub", how it stands, its size, what other ships last said about it, and its description, with "Back to Account pages" above it.
+- **A pull request's button opens it as the card,** as its row in the mission does: its title, "Open on GitHub", how it stands, its size, what other ships last said about it, and its description, on its mission's page.
 - **What other ships said:** each other ship's latest report or question, since the pull request opened, that names it by link or `repo#N`, also once read or after that ship left. Only the paragraphs, or the list items, that name it show.
 - **How it stands** shows on its button, its row in the mission and its card, as the first label that fits. Nothing shows until GitHub first answers, and the ship isn't told about failed checks.
 
@@ -196,7 +197,7 @@ The text comes from the session's transcript, which Claude Code keeps under `~/.
 
 ## Sending orders
 
-The box at the bottom of the reader sends orders to the ship you are looking at: the one whose message is open, whose conversation is open, or the lead of the mission you opened. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. An order sent while a step is open starts with the step it answers, `About step 12, "Revoke the test API key":`, since the ship may have filed it long before. It goes to a ship of the mission you opened it from if one waits on the step, else to the session that wrote the step's text, else to any waiting ship that takes orders. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, the same in every tab and after a reload.
+The box at the bottom of the reader sends orders to the ship you are looking at: the ship of the card on top, the one whose conversation is open, or the lead of the mission shown. It is hidden while a picker or a permission prompt is open in the reader, since those have their own buttons. An order sent while a step is open starts with the step it answers, `About step 12, "Revoke the test API key":`, since the ship may have filed it long before. It goes to a ship of the mission you opened it from if one waits on the step, else to the session that wrote the step's text, else to any waiting ship that takes orders. Enter sends, and Shift+Enter starts a new line. What you type stays in this browser for each ship, the same in every tab and after a reload.
 
 | You see | It means |
 |---|---|

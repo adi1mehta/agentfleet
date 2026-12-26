@@ -40,9 +40,9 @@ function redrawElement(id, content, draw) {
 }
 
 /** Lets no click through for a moment after other buttons take a place, so a click meant for the last ones can't allow a command. */
-function pauseClicks(id, buttons) {
+function pauseClicks(id, buttons, moved) {
   const shown = JSON.stringify(buttons), container = findElement(id);
-  if (clickPauses[id]?.shown === shown) return;
+  if (clickPauses[id]?.shown === shown && !moved) return;
   clearTimeout(clickPauses[id]?.timer);
   container.toggleAttribute("data-paused", true);
   clickPauses[id] = { shown, timer: setTimeout(() => container.removeAttribute("data-paused"), CLICK_PAUSE_MS) };
