@@ -4814,9 +4814,10 @@ def test_a_worker_asked_for_before_its_lead_left_starts_once_the_lead_is_back(fl
     status, printed = fleet.run_command("worker", "web", "Part 1.")
     assert "The bridge isn't running" in printed
     fleet.set_running_sessions()
-    with fleet.start_bridge():
+    with fleet.start_bridge() as bridge:
         assert fleet.read_background_calls(1) == []
         fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"))
+        bridge.wait_for_ship("sign-in lead")
         assert len(fleet.read_background_calls(1)) == 1
 
 
