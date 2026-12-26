@@ -59,7 +59,7 @@ PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
 PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
-You lead the mission "{name}", which the user started on the bridge, in {repos}. Once its work is done, run `agentfleet mission end`."""
+You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at the end of your turns; answer a worker with `agentfleet tell '<worker>' '<text>'`. Once the mission's work is done, run `agentfleet mission end`."""
 WORKER_PROMPT = """{task}
 
 You work on the mission "{mission}", led by {lead}. Your reports and your questions about the work go to the lead. Ask the user, with AskUserQuestion, only for what needs their yes."""
