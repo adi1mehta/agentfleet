@@ -263,7 +263,7 @@ def main():
     if reason:
         print(json.dumps({"decision": "block", "reason": reason}))
     # A subagent's tool call would hand the order to the subagent, which the session never hears from.
-    elif event["hook_event_name"] == "PostToolUse" and not event.get("agent_id") and waiting.check_terminal_session():
+    elif event["hook_event_name"] == "PostToolUse" and not event.get("agent_id"):
         hand_over_order(event["session_id"])
 
 
