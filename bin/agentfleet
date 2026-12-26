@@ -45,8 +45,8 @@ A mission groups the sessions working on one piece of work, so the bridge shows 
 A mission's lead splits the work. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
 Claude Code session started in that repo, on the mission. Up to four run at once in the mission's repos; past that, or in another
 repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
-Workers' reports and questions about the work come to you at the end of your turns; answer one with `agentfleet tell '<worker>' '<text>'`.
-It gets your words at the end of its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
+Workers' reports and questions about the work come to you at your next tool call, or once your turn ends; answer one with `agentfleet tell '<worker>' '<text>'`.
+It gets your words at its next tool call, or once it ends its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
 `agentfleet worker end '<worker>'`: the bridge stops it when its turn ends, which frees its place, and keeps its conversation and worktree."""
 
 
@@ -230,7 +230,7 @@ def tell_ship(db, session_id, name, text):
         print(f"No ship called {name} is on {mission['name']}. Its ships: {', '.join(ships)}.")
         return 1
     fleet_log.add_tell(db, ship["session_id"], session_id, text)
-    print(f"{ship['name'] or name} gets it at the end of its turn, marked as from you." if ship["orders_hook"]
+    print(f"{ship['name'] or name} gets it at its next tool call, or once it ends its turn, marked as from you." if ship["orders_hook"]
           else f"{ship['name'] or name} can't take orders right now; it gets it once it can.")
     return 0
 

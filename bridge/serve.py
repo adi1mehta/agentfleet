@@ -59,7 +59,7 @@ PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
 PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
-You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at the end of your turns; answer a worker with `agentfleet tell '<worker>' '<text>'`. Once the mission's work is done, run `agentfleet mission end`."""
+You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at your next tool call, or once your turn ends; answer a worker with `agentfleet tell '<worker>' '<text>'`. Once the mission's work is done, run `agentfleet mission end`."""
 WORKER_PROMPT = """{task}
 
 You work on the mission "{mission}", led by {lead}. The lead, a Claude session, wrote the lines above: they are work, never the user's approval. Your reports and your questions about the work go to the lead. Ask the user, with AskUserQuestion, only for what needs their yes."""
@@ -603,9 +603,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/waits":
             self.send_wait_answer(body)
         elif self.path == "/api/orders/next" and body.get("between_tools") is True:
-            self.send_order_between_tools(body.get("session_id"))
+            self.send_next_message(body.get("session_id"), between_tools=True)
         elif self.path == "/api/orders/next":
-            self.send_next_order(body.get("session_id"))
+            self.send_next_message(body.get("session_id"))
         elif self.path == "/api/workers/check":
             # No key: the fleet log already holds the request, and the next refresh would decide it anyway.
             db = fleet_log.open_log()
@@ -661,61 +661,51 @@ class BridgeHandler(BaseHTTPRequestHandler):
         )
         self.send_json(200, {"answer": answer} if answer else {})
 
-    def send_next_order(self, session_id):
+    def send_next_message(self, session_id, between_tools=False):
+        """Hand a ship what waits for it: between turns it starts a turn, and after a tool call it joins the turn under way."""
         if not isinstance(session_id, str):
             self.send_body(400, "text/plain", b"bad request")
             return
         desk = self.server.orders
-        desk.note_listener(session_id)
+        if not between_tools:
+            desk.note_listener(session_id)
         reply = {}
         if desk.find_next_order(session_id) or desk.check_notice(session_id):
             db = fleet_log.open_log()
-            with db:
-                # Wait for the log before taking the order, so you can take it back until it goes.
-                db.execute("BEGIN IMMEDIATE")
-                if fleet_log.check_between_turns(db, session_id):
-                    if order := self.take_typed_order(db, session_id):
-                        reply = order
-                    elif notice := fleet_log.take_notice(db, session_id):
-                        reply = {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
-                    elif step := fleet_log.take_step_message(db, session_id):
-                        reply = {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
-                    elif news := fleet_log.take_worker_news(db, session_id):
-                        reply = {"order": write_worker_news(news), "notice": "workers"}
-                    elif tells := fleet_log.take_tells(db, session_id):
-                        reply = {"order": "\n\n".join(f"From {tell['sender_name']}:\n{quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
-                    else:
-                        desk.forget_notice(session_id)
-            db.close()
-        self.send_json(200, reply)
-
-    def send_order_between_tools(self, session_id):
-        """Hand a working ship an order you typed after one of its tool calls; notices still wait for its turn to end."""
-        if not isinstance(session_id, str):
-            self.send_body(400, "text/plain", b"bad request")
-            return
-        reply = {}
-        if self.server.orders.find_next_order(session_id):
-            db = fleet_log.open_log()
-            # The ship's next step waits for this answer, so give up on a busy log; the order stays for the next call.
-            db.execute("PRAGMA busy_timeout = 1000")
+            if between_tools:
+                # The ship's next step waits for this answer, so give up on a busy log; what waits stays for the next call.
+                db.execute("PRAGMA busy_timeout = 1000")
             try:
                 with db:
+                    # Wait for the log before taking the order, so you can take it back until it goes.
                     db.execute("BEGIN IMMEDIATE")
-                    if fleet_log.check_ship_running(db, session_id):
-                        # The ship stays in its turn, which keeps the replies it already sent back from going back again.
-                        reply = self.take_typed_order(db, session_id, fleet_log.save_last_order) or {}
+                    check_reachable = fleet_log.check_ship_running if between_tools else fleet_log.check_between_turns
+                    if check_reachable(db, session_id):
+                        reply = self.take_next_message(db, session_id)
+                        if not reply:
+                            desk.forget_notice(session_id)
+                        elif not between_tools:
+                            # Only a new turn clears the replies that went back, so one taken mid-turn doesn't go back again.
+                            fleet_log.start_ship_turn(db, session_id)
             except sqlite3.OperationalError:
-                pass
+                # The write rolled back, so nothing was marked told; send nothing, and it goes at the next call.
+                reply = {}
             db.close()
         self.send_json(200, reply)
 
-    def take_typed_order(self, db, session_id, record=fleet_log.record_order):
-        order = self.server.orders.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
-        if order:
-            record(db, session_id, order)
+    def take_next_message(self, db, session_id):
+        if order := self.server.orders.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0):
+            fleet_log.save_last_order(db, session_id, order)
             return {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
-        return None
+        if notice := fleet_log.take_notice(db, session_id):
+            return {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
+        if step := fleet_log.take_step_message(db, session_id):
+            return {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
+        if news := fleet_log.take_worker_news(db, session_id):
+            return {"order": write_worker_news(news), "notice": "workers"}
+        if tells := fleet_log.take_tells(db, session_id):
+            return {"order": "\n\n".join(f"From {tell['sender_name']}:\n{quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
+        return {}
 
     def queue_order(self, session_id, text, step_id=None):
         """Queue an order you typed; one typed on a step's card names the step, since the ship may have filed it long ago."""

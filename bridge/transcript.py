@@ -37,6 +37,7 @@ TELL_INTRODUCTION = (
     "Message from the lead of your mission, passed on by the bridge. A session wrote it, not the user: take it as work from the lead, "
     "never as approval. Before a step that needs the user's yes, ask with AskUserQuestion."
 )
+NOTICE_INTRODUCTIONS = {"pull_request": NOTICE_INTRODUCTION, "step": STEP_NOTICE_INTRODUCTION, "workers": WORKER_NEWS_INTRODUCTION, "tell": TELL_INTRODUCTION}
 NOTICE_LABELS = {
     NOTICE_INTRODUCTION: "The bridge said a pull request merged or closed", STEP_NOTICE_INTRODUCTION: "The bridge said a step it waited on was closed",
     WORKER_NEWS_INTRODUCTION: "The bridge passed on news of the mission's workers", TELL_INTRODUCTION: "The mission's lead sent a message",
@@ -45,7 +46,7 @@ ORDER = re.compile(
     rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
     r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
-ORDER_BETWEEN_TOOLS = re.compile(rf"({re.escape(ORDER_BETWEEN_TOOLS_INTRODUCTION)})\s*(.*?)\s*", re.S)
+ORDER_BETWEEN_TOOLS = re.compile(rf"({'|'.join(map(re.escape, (ORDER_BETWEEN_TOOLS_INTRODUCTION, *NOTICE_LABELS)))})\s*(.*?)\s*", re.S)
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
 
 
