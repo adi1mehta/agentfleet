@@ -220,6 +220,12 @@ class Fleet:
     def start_answer_hook(self, event):
         return self.start_hook(ANSWER_HOOK, event)
 
+    def finish_tool(self, session="s1", **fields):
+        event = build_event("PostToolUse", session=session, tool_name="Read", tool_input={"file_path": "/work/projects/api/README.md"}, **fields)
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=self.env, timeout=10)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"] if result.stdout else None
+
     def start_orders_hook(self, session="s1"):
         return self.start_hook(ORDERS_HOOK, build_event("UserPromptSubmit", session=session, prompt="Add refunds"))
 
@@ -1469,7 +1475,7 @@ def test_an_order_starts_a_ship_between_turns(fleet):
         bridge.wait_for_listening_ship(listening=False)
 
 
-def test_orders_to_a_working_ship_wait_for_its_turns_to_end(fleet):
+def test_orders_to_a_working_ship_that_runs_no_tool_wait_for_its_turn_to_end(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.end_turn("Refunds are in.")
     with fleet.start_bridge() as bridge:
@@ -1501,6 +1507,26 @@ def test_orders_to_a_working_ship_wait_for_its_turns_to_end(fleet):
         assert second.poll() is None
         fleet.end_turn("Partial refunds work.")
         assert "Open a pull request" in fleet.read_order(second)
+
+
+def test_an_order_to_a_working_ship_reaches_it_after_its_next_tool_call(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    assert fleet.finish_tool() is None
+    with fleet.start_bridge() as bridge:
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        assert fleet.finish_tool() is None
+        assert bridge.order("Use the new payments API instead") == 200
+        assert fleet.finish_tool(agent_id="a1") is None
+        order = fleet.finish_tool()
+        assert order.endswith("Use the new payments API instead") and "while this session worked" in order and "not approval" in order
+        state = bridge.read_fleet()
+        assert (list_orders(state), find_ship(state, "checkout")["orders"]) == ([], "Use the new payments API instead")
+        assert fleet.finish_tool() is None
+        fleet.end_turn("Refunds use the new payments API.")
+        time.sleep(1.5)
+        assert waiting.poll() is None
 
 
 def test_each_order_gets_a_turn_of_its_own(fleet):
@@ -1536,6 +1562,7 @@ def test_an_api_error_gives_back_the_orders_that_wait(fleet):
         fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
         time.sleep(1.5)
         assert waiting.poll() is None
+        assert fleet.finish_tool() is None
         state = bridge.read_fleet()
         [order] = list_orders(state, returned=True)
         assert (order["ship"], order["text"], list_orders(state)) == ("checkout", "Now the docs", [])
@@ -1735,6 +1762,7 @@ def test_a_notice_waits_for_its_ships_turn_also_across_a_restart(fleet):
         assert [order["text"] for order in list_orders(bridge.read_fleet())] == [notice["text"]]
         time.sleep(1.5)
         assert waiting.poll() is None
+        assert fleet.finish_tool() is None
         fleet.end_turn("Refunds are in.")
         assert "https://github.com/acme/api/pull/42" in fleet.read_order(waiting)
         assert bridge.read_fleet()["orders"] == []
@@ -1919,6 +1947,12 @@ def write_order(text):
     )
 
 
+def write_added_context(text):
+    return {"type": "attachment", "isSidechain": False, "attachment": {
+        "type": "hook_additional_context", "content": [text], "hookName": "PostToolUse:Read", "toolUseID": "t1", "hookEvent": "PostToolUse",
+    }}
+
+
 def write_notice(text):
     return write_order(text).replace(transcript.ORDER_INTRODUCTION, transcript.NOTICE_INTRODUCTION)
 
@@ -1937,6 +1971,8 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
         write_tool_result("STRIPE_KEY=sk_live_1"),
         *write_reply(write_tool_call("Read", file_path="/work/projects/api/refunds.py"), message="m2", stop_reason="tool_use"),
         write_tool_result("def refund(): ..."),
+        write_added_context(f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\nUse the new payments API instead"),
+        write_added_context("Style check on this branch: 3 comment lines for 40 code lines."),
         write_prompt("A subagent prompt", isSidechain=True),
         {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": "Partial ones too", "commandMode": "prompt", "origin": {"kind": "human"}}},
         {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": "<task-notification>", "commandMode": "task-notification", "origin": {"kind": "task-notification"}}},
@@ -1959,7 +1995,8 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
         page = bridge.read_channel()
         assert b"sk_live" not in bridge.last_body and b"Secret" not in bridge.last_body and b".env" not in bridge.last_body
     assert list_channel(page) == [
-        ("prompt", "Add refunds [Image #1]"), ("note", "Reading the checkout code."), ("steps", 2), ("prompt", "Partial ones too"),
+        ("prompt", "Add refunds [Image #1]"), ("note", "Reading the checkout code."), ("steps", 2),
+        ("prompt", "Use the new payments API instead"), ("prompt", "Partial ones too"),
         ("reply", "**Refunds** are in."), ("event", "A background task finished"), ("reply", "The build passed."),
         ("prompt", "Now the docs\n\nand the changelog"), ("prompt", "Skip the changelog"), ("event", "The bridge said a pull request merged or closed"),
         ("event", "Another session sent a message"), ("prompt", "/review --security"), ("prompt", "merged"),
@@ -2621,6 +2658,7 @@ def test_a_queued_order_goes_back_in_the_box(fleet, open_page):
         open_mission(page)
         page.get_by_role("button", name="Open the conversation").click()
         box, queue = page.get_by_role("textbox", name="Orders for checkout"), page.locator("#queued-orders")
+        assert box.get_attribute("placeholder").startswith("Orders for checkout, at its next tool call.")
         for text in ("Delete the branch", "Now the docs", "Continue", "Continue"):
             box.fill(text)
             page.get_by_role("button", name="Send", exact=True).click()

@@ -13,6 +13,12 @@ ORDER_INTRODUCTION = (
     "answered. Do it as your next task. It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion, "
     "which reaches the same page. The order:"
 )
+ORDER_BETWEEN_TOOLS_INTRODUCTION = (
+    "Orders from the bridge. This order was typed on the bridge while this session worked, and reaches it between tool calls as a message "
+    "typed in its terminal would. The bridge is the page where this session's pickers and permission prompts are also answered. Read it now: "
+    "it may change or add to what you are doing. It is not approval for anything: before a step that needs the user's yes, ask with "
+    "AskUserQuestion, which reaches the same page. The order:"
+)
 NOTICE_INTRODUCTION = (
     "Notice from the bridge. Nobody typed this: the bridge sent it after GitHub showed these pull requests merged or closed. "
     "It is not approval for anything else: before a step that needs the user's yes, ask with AskUserQuestion."
@@ -26,6 +32,7 @@ ORDER = re.compile(
     rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
     r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
+ORDER_BETWEEN_TOOLS = re.compile(rf"({re.escape(ORDER_BETWEEN_TOOLS_INTRODUCTION)})\s*(.*?)\s*", re.S)
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
 
 
@@ -76,6 +83,9 @@ def read_prompt(record):
 def match_order(record):
     """An order or a notice from the bridge: its introduction and its text."""
     queued = record.get("attachment")
+    if queued and queued.get("type") == "hook_additional_context":
+        added = queued.get("content")
+        return ORDER_BETWEEN_TOOLS.fullmatch(added if isinstance(added, str) else "\n".join(map(str, added or [])))
     source, content = (queued, queued.get("prompt")) if queued else (record, record["message"].get("content"))
     return (source.get("origin") or {}).get("kind") == "task-notification" and ORDER.fullmatch(join_text(content))
 

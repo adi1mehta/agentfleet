@@ -17,6 +17,7 @@ import time
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
 import fleet_log  # noqa: E402
+import transcript  # noqa: E402
 import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
@@ -261,6 +262,20 @@ def main():
         return
     if reason:
         print(json.dumps({"decision": "block", "reason": reason}))
+    # A subagent's tool call would hand the order to the subagent, which the session never hears from.
+    elif event["hook_event_name"] == "PostToolUse" and not event.get("agent_id") and waiting.check_terminal_session():
+        hand_over_order(event["session_id"])
+
+
+def hand_over_order(session_id):
+    # Claude Code hands a message typed in its terminal over between tool calls too.
+    try:
+        reply = waiting.call_bridge("/api/orders/next", {"session_id": session_id, "between_tools": True}, timeout=3)
+    except ConnectionRefusedError:
+        return
+    if reply.get("order"):
+        added = f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\n{reply['order']}"
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": added}}))
 
 
 if __name__ == "__main__":

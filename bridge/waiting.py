@@ -40,7 +40,7 @@ def watch_session():
     return lambda: os.getppid() == shell and check_process(session)
 
 
-def call_bridge(path, body):
+def call_bridge(path, body, timeout=10):
     """Post to the bridge and return its reply, empty when it gives none; raise ConnectionRefusedError when no bridge runs."""
     request = urllib.request.Request(
         f"http://127.0.0.1:{os.environ.get('AGENTFLEET_BRIDGE_PORT', '1701')}{path}", data=json.dumps(body).encode(), method="POST",
@@ -48,7 +48,7 @@ def call_bridge(path, body):
     )
     try:
         # Longer than the bridge waits for the fleet log, so what it hands over still finds this hook.
-        with BRIDGE.open(request, timeout=10) as response:
+        with BRIDGE.open(request, timeout=timeout) as response:
             return json.load(response)
     except urllib.error.URLError as error:
         if isinstance(error.reason, ConnectionRefusedError):
