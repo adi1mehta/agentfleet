@@ -33,19 +33,19 @@ function drawPullRequestDetails(pullRequest, parent) {
   for (const word of words) {
     const block = makeElement("section", { class: "word" }, parent), heading = makeElement("h3", { text: `${word.ship} said, ` }, block);
     makeAge(word.created_at, heading, { "data-past": "" });
-    makeElement("div", { class: "said" }, block).appendChild(formatText(word.text));
+    makeElement("div", { class: "said", "data-fold": `word ${pullRequest.id} ${word.session_id}` }, block).appendChild(formatText(word.text));
   }
-  if (details?.body) makeElement("div", { class: "said" }, parent).appendChild(formatText(details.body));
 }
 
-// Above a message: what its ship made
+// Above a message: what its ship made, each opening in a new tab
 
 function drawShipLinks(box, pullRequests, pages) {
-  for (const pullRequest of pullRequests) {
-    const link = makeButton(undefined, () => openMessage(pullRequest), { class: "ship-link", title: pullRequest.title, "data-field": `link ${pullRequest.id}` }, box);
+  for (const pullRequest of pullRequests.filter(({ url }) => url.startsWith("https://github.com/"))) {
+    const link = makeElement("a", { class: "ship-link", href: pullRequest.url, target: "_blank", rel: "noopener", title: pullRequest.title, "data-field": `link ${pullRequest.id}` }, box);
     makeElement("span", { class: "icon dock", "aria-hidden": "true" }, link);
     makeElement("b", { text: `PR ${pullRequest.url.split("/").pop()}` }, link);
     drawPullRequestState(pullRequest, link);
+    makeElement("span", { text: "↗", "aria-hidden": "true" }, link);
   }
   const showAll = view.allPagesOf === findReaderSession();
   for (const { url, title } of showAll ? pages : pages.slice(0, NEWEST_PAGES)) {

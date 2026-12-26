@@ -6,6 +6,7 @@ const CLICK_PAUSE_MS = 700;
 const drawn = {};
 const clickPauses = {};
 
+const shownTexts = new Set();
 const findElement = id => document.getElementById(id);
 
 function makeElement(tag, { text, style = {}, ...attrs } = {}, parent) {
@@ -46,6 +47,22 @@ function pauseClicks(id, buttons, moved) {
   clearTimeout(clickPauses[id]?.timer);
   container.toggleAttribute("data-paused", true);
   clickPauses[id] = { shown, timer: setTimeout(() => container.removeAttribute("data-paused"), CLICK_PAUSE_MS) };
+}
+
+/** Folds each text taller than its share of the screen behind Show more, until you open it. */
+function foldLongText(container) {
+  for (const text of container.querySelectorAll("[data-fold]")) {
+    if (shownTexts.has(text.dataset.fold)) continue;
+    text.toggleAttribute("data-folded", true);
+    if (text.scrollHeight <= text.clientHeight + 1) {
+      text.removeAttribute("data-folded");
+      continue;
+    }
+    text.after(makeButton("Show more", () => {
+      shownTexts.add(text.dataset.fold);
+      drawBridge();
+    }, { class: "show-more", "data-field": `show more ${text.dataset.fold}` }));
+  }
 }
 
 function describeAge(seconds) {

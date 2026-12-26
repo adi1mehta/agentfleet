@@ -10,17 +10,19 @@
 <body>
 <header>
   <h1>Bridge</h1>
-  <p id="trouble" role="status"></p>
-  <p id="summary"></p>
-  <button id="today" type="button" data-field="today" hidden>Today</button>
-  <button id="new-mission" type="button" data-field="new-mission" hidden>New mission</button>
-</header>
-<nav id="strip" aria-label="Ships"></nav>
-<main>
-  <section id="inbox" aria-label="Missions">
-    <div id="controls">
+  <nav id="strip" aria-label="Missions"></nav>
+  <div id="tools">
+    <p id="summary"></p>
+    <div class="tool-row">
       <input id="search" type="search" autocomplete="off" placeholder="Search missions" aria-label="Search missions">
+      <button id="today" type="button" data-field="today" hidden>Today</button>
+      <button id="new-mission" type="button" data-field="new-mission" hidden>New mission</button>
     </div>
+  </div>
+  <p id="trouble" role="status"></p>
+</header>
+<main>
+  <section id="inbox" aria-label="What waits on you in the mission">
     <div id="rows" tabindex="-1"></div>
     <div id="returned-orders" role="status" tabindex="-1"></div>
     <div id="undo-bar" role="status" hidden></div>

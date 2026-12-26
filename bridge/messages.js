@@ -28,10 +28,11 @@ function drawMessage(message, parent) {
   const card = makeElement("article", { class: "message", style: { "--kind": `var(--${findKind(message)})` } }, parent);
   const actions = makeElement("div", { class: "actions" });
   if (message.kind === "pr") drawPullRequest(card, actions, message);
+  else if (message.kind === "report") drawReply(card, actions, message, waiting);
   else if (message.kind === "step") drawStep(card, actions, message, waiting);
   else if (message.kind === "worker") drawWorkerRequest(card, actions, message, waiting);
   else drawHail(card, actions, message, waiting);
-  if (waiting && message.kind !== "worker") {
+  if (waiting && !["worker", "report"].includes(message.kind)) {
     makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title: DISMISS_TITLES[findKind(message)], "data-field": `dismiss ${message.id}` }, actions);
   }
   if (!waiting) makeElement("p", { class: "hint", text: describeOutcome(message) }, card);
@@ -42,6 +43,7 @@ function drawMessage(message, parent) {
 }
 
 function describeOutcome(message) {
+  if (message.kind === "report") return "Read, so it left the list.";
   if (message.kind === "step") return "Done, dismissed or closed by a session, so it left the list.";
   if (!findShip(message.session_id)) return "This ship left, so its messages left the list.";
   return "Answered or closed, so it left the list.";
@@ -54,6 +56,13 @@ function drawPullRequest(card, actions, pullRequest) {
   }
   drawPullRequestDetails(pullRequest, card);
   drawGitHubLink(pullRequest, actions, { class: "primary" });
+}
+
+/** A ship's reply to an order you typed on the bridge, which stays on top until you read it. */
+function drawReply(card, actions, reply, waiting) {
+  makeElement("p", { class: "kicker", text: `Reply to your order: ${reply.options.order}` }, card);
+  makeElement("div", { class: "said", "data-fold": `report ${reply.id}` }, card).appendChild(formatText(reply.text));
+  if (waiting) makeButton("Got it", () => clearMessages([reply], "Read."), { class: "primary", "data-field": `got ${reply.id}` }, actions);
 }
 
 // Steps
@@ -120,7 +129,7 @@ function drawReport(report, parent) {
     text.append(` ${report.preview}`);
   }
   makeAge(report.created_at, toggle, { "data-past": "" });
-  if (shown) makeElement("div", { class: "said" }, block).appendChild(formatText(report.text));
+  if (shown) makeElement("div", { class: "said", "data-fold": `report ${report.id}` }, block).appendChild(formatText(report.text));
 }
 
 // Briefings
@@ -190,7 +199,7 @@ function drawWorkerRequest(card, actions, request, waiting) {
   makeElement("p", { class: "kicker", text: "Worker request" }, card);
   const [first, ...rest] = request.text.trim().split("\n");
   makeElement("h2", { text: first }, card);
-  if (rest.length) makeElement("div", { class: "said" }, card).appendChild(formatText(rest.join("\n")));
+  if (rest.length) makeElement("div", { class: "said", "data-fold": `worker ${request.id}` }, card).appendChild(formatText(rest.join("\n")));
   if (!waiting) return;
   const lead = findShip(request.session_id)?.name || "The lead";
   makeElement("p", { class: "hint", text: `${lead} asks for a worker at ${request.repo}. It waits for you, since ${request.options.reason}.` }, card);
@@ -220,7 +229,7 @@ function drawUnanswerableHail(card, hail, waiting) {
     }
   } else {
     makeElement("h2", { text: hail.title }, card);
-    if (hail.text.trim() !== hail.title) makeElement("div", { class: "said" }, card).appendChild(formatText(hail.text));
+    if (hail.text.trim() !== hail.title) makeElement("div", { class: "said", "data-fold": `hail ${hail.id}` }, card).appendChild(formatText(hail.text));
   }
   if (!waiting) return;
   const place = findShip(hail.session_id).listening ? "in the box below" : "in the terminal";
