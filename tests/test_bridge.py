@@ -457,6 +457,10 @@ def write_tool_call(name="Bash", **tool_input):
     return {"type": "tool_use", "id": "t1", "name": name, "input": tool_input}
 
 
+def write_queue(operation, **fields):
+    return {"type": "queue-operation", "operation": operation, "timestamp": "2026-12-15T09:03:00.000Z", "content": "Also the changelog", **fields}
+
+
 def write_tool_result(content, **fields):
     return {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": content}]},
             "isSidechain": False, "timestamp": "2026-12-15T09:02:00.000Z", **fields}
@@ -3258,12 +3262,14 @@ def test_a_message_typed_in_the_terminal_mid_turn_leaves_the_picker_and_the_turn
     fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), stop_reason="tool_use"))
     fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
     type_prompt("Also the changelog")
+    fleet.write_transcript(write_queue("enqueue"))
     fleet.send_hook(build_event("Notification", notification_type="permission_prompt", message="Claude needs your permission"))
     with fleet.start_bridge() as bridge:
         state = bridge.read_fleet()
         assert ([hail["kind"] for hail in list_hails(state)], find_ship(state, "checkout")["orders"]) == (["picker"], "Also the changelog")
     fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={}))
-    fleet.write_transcript(write_tool_result("a.txt"), *write_reply(write_text("Writing a.txt now."), message="m1b", stop_reason=None))
+    fleet.write_transcript(write_tool_result("a.txt"), write_queue("remove", reason="absorbed_mid_turn"),
+                           *write_reply(write_text("Writing a.txt now."), message="m1b", stop_reason=None))
     type_prompt("And the docs")
     assert fleet.end_turn(STEP_REPLY) is None
     type_prompt("Now the tests")
@@ -3278,6 +3284,40 @@ def test_a_message_typed_in_the_terminal_mid_turn_leaves_the_picker_and_the_turn
     type_prompt("Try again")
     with fleet.start_bridge() as bridge:
         assert find_ship(bridge.read_fleet(), "checkout")["in_turn"]
+
+
+def start_picker_turn(fleet):
+    start_two_ships(fleet, status="busy")
+    path = fleet.write_transcript(write_prompt("Add refunds"))
+    send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
+    send("UserPromptSubmit", prompt="Add refunds")
+    fleet.run_command("steps")
+    fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), stop_reason="tool_use"))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
+    return path, send
+
+
+def test_a_message_typed_mid_turn_and_sent_with_esc_starts_a_turn_of_its_own(fleet):
+    path, send = start_picker_turn(fleet)
+    send("UserPromptSubmit", prompt="Also the changelog")
+    fleet.write_transcript(write_queue("enqueue"), write_queue("dequeue"), write_prompt("Also the changelog"),
+                           write_tool_result("The user doesn't want to proceed with this tool use."),
+                           write_prompt([write_text("[Request interrupted by user for tool use]")], origin=None))
+    fleet.write_transcript(*write_reply(write_tool_call("Read", file_path="CHANGELOG.md"), message="m2", stop_reason="tool_use"))
+    send("PreToolUse", tool_name="Read", tool_input={"file_path": "CHANGELOG.md"})
+    with fleet.start_bridge() as bridge:
+        assert list_hails(bridge.read_fleet()) == []
+    assert fleet.end_turn(STEP_REPLY, transcript_path=str(path)) is not None
+
+
+def test_a_wake_after_an_esc_starts_a_turn_without_the_interrupted_picker(fleet):
+    path, send = start_picker_turn(fleet)
+    fleet.write_transcript(write_tool_result("The user doesn't want to proceed with this tool use."),
+                           write_prompt([write_text("[Request interrupted by user for tool use]")], origin=None),
+                           write_queue("enqueue"), write_queue("dequeue"), *write_reply(write_text("No response requested."), message="m2"))
+    send("UserPromptSubmit", prompt="<task-notification>\n<summary>Orders from the bridge</summary>\n</task-notification>")
+    with fleet.start_bridge() as bridge:
+        assert list_hails(bridge.read_fleet()) == []
 
 
 def test_a_reply_with_a_question_and_a_step_goes_back_for_both(fleet):

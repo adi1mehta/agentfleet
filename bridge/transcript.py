@@ -75,6 +75,14 @@ def check_turn_running(path):
     return False
 
 
+def list_queue_operations(path, start):
+    try:
+        end = os.path.getsize(path)
+        return [record.get("operation") for _, record in read_records(path, min(start, end), end) if record.get("type") == "queue-operation"]
+    except (OSError, TypeError):
+        return []
+
+
 def read_records(path, start, end):
     with open(path, "rb") as transcript:
         transcript.seek(start)

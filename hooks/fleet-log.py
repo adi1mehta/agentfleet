@@ -152,9 +152,29 @@ def record_page(db, session, event):
             return
 
 
+def start_turn(db, session, cwd):
+    fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None)
+    fleet_log.clear_prompts(db, session)
+    fleet_log.clear_api_errors(db, session)
+
+
+def settle_typed_prompt(db, session, path, cwd):
+    """Settle a message typed mid-turn: Claude Code takes it into the turn, or runs it as a turn of its own after an Esc."""
+    ship = fleet_log.read_ship(db, session)
+    if not ship or ship["queue_offset"] is None:
+        return
+    operations = transcript.list_queue_operations(path, ship["queue_offset"])
+    if "dequeue" in operations:
+        start_turn(db, session, cwd)
+    elif "popAll" in operations or "remove" in operations and operations.count("remove") >= operations.count("enqueue"):
+        fleet_log.save_ship(db, session, queue_offset=None)
+
+
 def record_event(db, event):
     """Record the event; return a reason when the ship should go on with its turn."""
     session, name, cwd = event["session_id"], event["hook_event_name"], event.get("cwd")
+    if name in (*TOOL_EVENTS, "Stop", "StopFailure") and not event.get("agent_id"):
+        settle_typed_prompt(db, session, event.get("transcript_path"), cwd)
     # A Stop hook can send a ship back to work with no prompt; a background agent's tools say nothing about its turn.
     if name in TOOL_EVENTS and not event.get("agent_id"):
         fleet_log.save_ship(db, session, status="working", in_turn=True)
@@ -166,18 +186,17 @@ def record_event(db, event):
             fleet_log.claim_worker(db, session, int(os.environ["AGENTFLEET_WORKER"]))
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
-            fleet_log.save_ship(db, session, status="idle")
+            fleet_log.save_ship(db, session, status="idle", queue_offset=None)
             fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
-        ship = fleet_log.read_ship(db, session)
-        # A message typed in the terminal while the turn runs comes here too, and the turn goes on with its picker open.
-        if ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path")):
-            fleet_log.save_ship(db, session, cwd)
+        ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(event.get("prompt", ""))
+        # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
+        if typed and ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path")):
+            if ship["queue_offset"] is None:
+                fleet_log.save_ship(db, session, cwd, queue_offset=os.path.getsize(event["transcript_path"]))
         else:
-            fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None)
-            fleet_log.clear_prompts(db, session)
-            fleet_log.clear_api_errors(db, session)
-        if not WAKING_PROMPT.match(event.get("prompt", "")):
+            start_turn(db, session, cwd)
+        if typed:
             fleet_log.save_ship(db, session, last_order=fleet_log.read_first_line(event.get("prompt", ""))[:200])
             fleet_log.resolve_entries(db, session, ("question", "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
@@ -234,7 +253,7 @@ def record_event(db, event):
                 fleet_log.add_entry(db, session, "report", message)
             fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back="" if STEP_REASON in reasons else message)
             return "\n\n".join(reasons)
-        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None)
+        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None, queue_offset=None)
         if name == "StopFailure":
             fleet_log.return_orders(db, session)
         # The error is a report of its own, since the ship's next turn clears it and not the reply that went back.
