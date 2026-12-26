@@ -89,6 +89,11 @@ CREATE TABLE IF NOT EXISTS mission_notices (
     told_at REAL,
     PRIMARY KEY (entry_id, session_id)
 );
+CREATE TABLE IF NOT EXISTS workers (
+    session_id TEXT PRIMARY KEY,
+    request_id INTEGER NOT NULL UNIQUE,
+    ending_at REAL
+);
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
     url TEXT NOT NULL,
@@ -505,7 +510,7 @@ def list_messages(db, ships):
     rows = db.execute(
         "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
         " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
-        " FROM entries WHERE resolved_at IS NULL AND kind != 'step' ORDER BY created_at, id"
+        " FROM entries WHERE resolved_at IS NULL AND kind != 'step' AND (kind != 'worker' OR outcome = 'waiting') ORDER BY created_at, id"
     ).fetchall()
     hails, pull_requests, reports = [], [], []
     for row in rows:
@@ -526,13 +531,13 @@ def list_pages(db, session_id):
     return [dict(row) for row in rows]
 
 
-def describe_ship(ship, messages, pages, mission_id):
+def describe_ship(ship, messages, pages, mission_id, workers):
     state = choose_state(ship, {message["kind"] for message in messages})
     waits = [message["created_at"] for message in messages if message["kind"] in WAITING_KINDS.get(state, ())]
     return {
         "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["last_order"] or ""),
-        "in_turn": check_in_turn(ship), "pages": pages, "mission": mission_id,
+        "in_turn": check_in_turn(ship), "pages": pages, "mission": mission_id, "worker": ship["session_id"] in workers,
     }
 
 
@@ -541,8 +546,9 @@ def read_fleet(db):
     messages = list_messages(db, rows)
     missions = list_shown_missions(db) + list_starting_missions(db)
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
+    workers = {row["session_id"] for row in db.execute("SELECT session_id FROM workers")}
     ships = [
-        describe_ship(row, [message for message in messages if message["session_id"] == session_id], list_pages(db, session_id), mission_ids.get(session_id))
+        describe_ship(row, [message for message in messages if message["session_id"] == session_id], list_pages(db, session_id), mission_ids.get(session_id), workers)
         for session_id, row in rows.items()
     ]
     return {
@@ -812,3 +818,97 @@ def list_shown_missions(db):
         {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None}
         for mission in list_missions(db) if mission["lead"] and (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]
+
+
+# Workers a mission's lead asks for
+
+MAX_WORKERS = 4
+# A worker the bridge started counts toward the limit before its session reaches the hooks, for as long as a start can take.
+LAUNCH_SECONDS = 120
+
+
+def add_worker_request(db, session_id, mission_id, repo, task):
+    return db.execute(
+        "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'worker', ?, ?, ?, ?)",
+        (session_id, task, json.dumps({"mission": mission_id}), repo, time.time()),
+    ).lastrowid
+
+
+def read_worker_request(db, request_id):
+    row = db.execute("SELECT * FROM entries WHERE id = ? AND kind = 'worker'", (request_id,)).fetchone()
+    return row and {**row, "options": json.loads(row["options"])}
+
+
+def list_mission_repos(db, mission):
+    """The repos named when the mission started, and those its running sessions work in."""
+    running = db.execute(
+        "SELECT repo FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left' AND repo IS NOT NULL", (mission["id"],),
+    )
+    return set(json.loads(mission["repos"] or "[]")) | {row["repo"] for row in running}
+
+
+def count_mission_workers(db, mission_id):
+    running = db.execute(
+        "SELECT COUNT(*) FROM workers JOIN mission_members USING (session_id) JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left'",
+        (mission_id,),
+    ).fetchone()[0]
+    starting = db.execute(
+        "SELECT COUNT(*) FROM entries WHERE kind = 'worker' AND outcome = 'started' AND json_extract(options, '$.mission') = ? AND resolved_at > ?"
+        " AND id NOT IN (SELECT request_id FROM workers)", (mission_id, time.time() - LAUNCH_SECONDS),
+    ).fetchone()[0]
+    return running + starting
+
+
+def start_worker_request(db, request, mission, folder):
+    """Name the worker and mark its request started; return what the bridge needs to start it."""
+    number = db.execute(
+        "SELECT COUNT(*) FROM entries WHERE kind = 'worker' AND outcome = 'started' AND repo = ? AND json_extract(options, '$.mission') = ?",
+        (request["repo"], mission["id"]),
+    ).fetchone()[0] + 1
+    name = f"{request['repo']}-worker-{number}"
+    db.execute(
+        "UPDATE entries SET resolved_at = ?, outcome = 'started', options = json_set(options, '$.name', ?) WHERE id = ?", (time.time(), name, request["id"]),
+    )
+    return {"id": request["id"], "name": name, "folder": folder, "task": request["text"], "mission": mission["name"], "lead": mission["lead_name"]}
+
+
+def decide_worker_requests(db):
+    """Start what leads asked for within the limits and leave the rest to you as cards; return the workers to start."""
+    folders, starting = list_repo_folders(db), []
+    for request in db.execute("SELECT * FROM entries WHERE kind = 'worker' AND outcome IS NULL AND resolved_at IS NULL ORDER BY id").fetchall():
+        mission = db.execute(
+            MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL AND lead = ?", (json.loads(request["options"])["mission"], request["session_id"]),
+        ).fetchone()
+        if not mission or request["repo"] not in folders:
+            fail_worker_request(db, request["id"], "its mission ended" if not mission else f"no session has run in {request['repo']} on this machine")
+        elif request["repo"] not in list_mission_repos(db, mission):
+            hold_worker_request(db, request["id"], f"{request['repo']} isn't one of the mission's repos")
+        elif count_mission_workers(db, mission["id"]) >= MAX_WORKERS:
+            hold_worker_request(db, request["id"], f"the mission already runs {MAX_WORKERS} workers")
+        else:
+            starting.append(start_worker_request(db, request, mission, folders[request["repo"]]))
+    return starting
+
+
+def hold_worker_request(db, request_id, reason):
+    db.execute("UPDATE entries SET outcome = 'waiting', options = json_set(options, '$.reason', ?) WHERE id = ?", (reason, request_id))
+
+
+def fail_worker_request(db, request_id, error):
+    db.execute(
+        "UPDATE entries SET resolved_at = ?, outcome = 'failed', told_at = NULL, options = json_set(options, '$.error', ?) WHERE id = ?",
+        (time.time(), error, request_id),
+    )
+
+
+def mark_worker_request_told(db, request_id):
+    db.execute("UPDATE entries SET told_at = ? WHERE id = ?", (time.time(), request_id))
+
+
+def claim_worker(db, session_id, request_id):
+    """The session the bridge started for a request; it joins the mission once, so a resume or compaction stays where it moved."""
+    request = read_worker_request(db, request_id)
+    if request and request["outcome"] == "started" and db.execute(
+        "INSERT OR IGNORE INTO workers (session_id, request_id) VALUES (?, ?)", (session_id, request_id),
+    ).rowcount:
+        join_mission(db, session_id, request["options"]["mission"])

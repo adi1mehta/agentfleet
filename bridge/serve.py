@@ -58,6 +58,9 @@ PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
 You lead the mission "{name}", which the user started on the bridge, in {repos}. Once its work is done, run `agentfleet mission end`."""
+WORKER_PROMPT = """{task}
+
+You work on the mission "{mission}", led by {lead}. Your reports and your questions about the work go to the lead. Ask the user, with AskUserQuestion, only for what needs their yes."""
 UNTRUSTED_FOLDER = "Claude Code was never opened in {folder}, so it can't start a session there. Open it there once: cd {folder} && claude ."
 
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
@@ -203,6 +206,7 @@ def refresh_fleet(orders, new_pull_requests_only):
     with db:
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
+    decide_workers(db)
     orders.note_notices(fleet_log.list_notice_sessions(db))
     db.close()
 
@@ -258,26 +262,49 @@ def write_lead_prompt(what, name, folders, attachments):
     return prompt + (f"\n\nScreenshots: {', '.join(attachments)}" if attachments else "")
 
 
+def launch_session(command, folder, variables):
+    """Run `claude --bg` in the folder; return why it failed, or None."""
+    try:
+        result = subprocess.run(command, cwd=folder, env={**os.environ, **variables}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as failure:
+        error = str(failure)
+    if error and "not trusted" in error.lower():
+        return UNTRUSTED_FOLDER.format(folder=shlex.quote(folder))
+    return error and error[-2000:]
+
+
 def start_lead(mission_id, name, folder, prompt):
     """Start the lead in the background; its SessionStart hook reads the mission from the variable and claims it."""
     attachments = find_attachments_folder()
     os.makedirs(attachments, mode=0o700, exist_ok=True)
     command = ["claude", "--bg", "--name", f"{name} lead", "--add-dir", attachments, "--", prompt]
-    try:
-        result = subprocess.run(
-            command, cwd=folder, env={**os.environ, "AGENTFLEET_MISSION": str(mission_id)}, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=120,
-        )
-        error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
-    except (OSError, subprocess.TimeoutExpired) as failure:
-        error = str(failure)
-    if error and "not trusted" in error.lower():
-        error = UNTRUSTED_FOLDER.format(folder=shlex.quote(folder))
+    error = launch_session(command, folder, {"AGENTFLEET_MISSION": str(mission_id)})
     if error:
         db = fleet_log.open_log()
         with db:
-            fleet_log.save_mission_error(db, mission_id, error[-2000:])
+            fleet_log.save_mission_error(db, mission_id, error)
         db.close()
+
+
+def start_worker(worker):
+    """Start a worker in the background; its SessionStart hook reads the request from the variable and joins the mission."""
+    prompt = WORKER_PROMPT.format(task=worker["task"], mission=worker["mission"], lead=worker["lead"])
+    error = launch_session(["claude", "--bg", "--name", worker["name"], "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
+    if error:
+        db = fleet_log.open_log()
+        with db:
+            fleet_log.fail_worker_request(db, worker["id"], error)
+        db.close()
+
+
+def decide_workers(db):
+    """Start what leads asked for within the limits, each in a thread, since a start takes seconds."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        workers = fleet_log.decide_worker_requests(db)
+    for worker in workers:
+        threading.Thread(target=start_worker, args=(worker,), daemon=True).start()
 
 
 def read_messages(session_id, **cursor):
@@ -533,6 +560,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_wait_answer(body)
         elif self.path == "/api/orders/next":
             self.send_next_order(body.get("session_id"))
+        elif self.path == "/api/workers/check":
+            # No key: the fleet log already holds the request, and the next refresh would decide it anyway.
+            db = fleet_log.open_log()
+            decide_workers(db)
+            db.close()
+            self.send_json(200, {})
         elif not self.check_key():
             self.send_body(403, "text/plain", b"pair this browser: restart the bridge and it opens its pairing link")
         elif ANSWER_PATH.match(self.path):
