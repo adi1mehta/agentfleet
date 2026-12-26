@@ -2254,6 +2254,25 @@ def test_folding_a_report_that_moves_the_card_ignores_the_next_click(fleet, open
         assert hook.poll() is None
 
 
+def test_on_a_phone_a_new_mission_row_that_moves_the_card_ignores_the_next_click(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "search", "/work/projects/web", "idle"))
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.set_viewport_size({"width": 800, "height": 640})
+        hook = fleet.start_answer_hook(request)
+        allow = page.locator("#card").get_by_role("button", name="Allow")
+        wait_for_missions(page, "checkout", "search")
+        page.locator("#card:not([data-paused])").wait_for()
+        before = allow.bounding_box()["y"]
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "search", "/work/projects/web", "idle"), ("s3", "docs", "/work/projects/docs", "idle"))
+        fleet.send_hook(build_event("SessionStart", session="s3", cwd="/work/projects/docs", source="startup"))
+        wait_for_missions(page, "checkout", "search", "docs")
+        click_at_once(page, allow)
+        page.wait_for_timeout(1500)
+        assert allow.bounding_box()["y"] != before and hook.poll() is None
+
+
 def test_an_order_typed_to_a_cards_ship_stays_with_it_when_the_card_settles(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"))
     fleet.run_command("mission", "Release")
@@ -4162,6 +4181,23 @@ def test_answering_in_a_conversation_leaves_the_missions_reports_unread(fleet, o
         assert fleet.read_decision(hook) == {"behavior": "allow"}
         page.locator("#waiting .message").wait_for(state="detached")
         page.wait_for_timeout(2500)
+        page.get_by_role("button", name="Today").click()
+        page.wait_for_timeout(1000)
+        assert read_report_texts(bridge) == ["Refunds are in."]
+
+
+def test_answering_in_the_terminal_leaves_the_missions_reports_unread(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.end_turn("Refunds are in.")
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        fleet.start_answer_hook(request)
+        current = page.locator("#card .current")
+        expect_text(current, "make deploy")
+        fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input=DEPLOY, tool_response={}))
+        current.wait_for(state="detached")
         page.get_by_role("button", name="Today").click()
         page.wait_for_timeout(1000)
         assert read_report_texts(bridge) == ["Refunds are in."]
