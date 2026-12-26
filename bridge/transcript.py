@@ -6,6 +6,8 @@ import re
 
 FIRST_READ_BYTES = 4_000_000
 PAGE_MESSAGES = 40
+TAIL_BYTES = 1_000_000
+INTERRUPTION = "[Request interrupted by user"
 COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
 # Claude Code labels an order as no approval, and this says the same: consent comes only through a picker.
 ORDER_INTRODUCTION = (
@@ -54,6 +56,43 @@ def find_transcript(session_id):
     home = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~/.claude")
     found = glob.glob(os.path.join(glob.escape(home), "projects", "*", f"{session_id}.jsonl"))
     return max(found, key=os.path.getmtime, default=None)
+
+
+def check_turn_running(path):
+    """Whether the transcript's last turn goes on: Esc ends one with a line of its own, which prompts can follow."""
+    try:
+        end = os.path.getsize(path)
+        records = [record for _, record in read_records(path, max(0, end - TAIL_BYTES), end)]
+    except (OSError, TypeError):
+        return False
+    for record in reversed(records):
+        content = (record.get("message") or {}).get("content")
+        if record.get("isSidechain") or record.get("isMeta") or record.get("type") not in ("user", "assistant"):
+            continue
+        if record["type"] == "assistant" or any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content or []):
+            return True
+        if join_text(content).startswith(INTERRUPTION):
+            return False
+    return False
+
+
+def list_queue_records(path, start):
+    """Claude Code's queue records from byte `start` on; other lines are skipped unparsed, since a turn can write megabytes."""
+    try:
+        with open(path, "rb") as transcript:
+            transcript.seek(start)
+            lines = [line for line in transcript if b'"queue-operation"' in line]
+    except (OSError, TypeError):
+        return []
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "queue-operation":
+            records.append(record)
+    return records
 
 
 def read_records(path, start, end):
