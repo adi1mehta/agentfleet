@@ -119,6 +119,18 @@ Above a message or a conversation, the reader has a button for each pull request
 | Ready to merge | GitHub's merge state is clean |
 | Ready for review | Anything else, such as a required review that's missing |
 
+## A mission's lead starts workers, and they report to it
+
+| Who acts | Where | What happens |
+|---|---|---|
+| The lead runs `agentfleet worker '<repo>' '<what to do>'` | Its shell | The bridge starts a Claude session with `claude --bg` in that repo, named like `web-worker-1`, with the lead's words and a line saying whose mission it works on as its first prompt. It joins the mission within seconds and shows in the strip and on the mission's page as "Claude worker at web". The command prints the name; with the bridge off, the request waits until the bridge starts, and while the lead isn't running, until it is |
+| The lead asks for a fifth running worker, counting those it asked for on any mission, or one in a repo no ship of the mission runs in and the mission didn't start in | The mission's page | A card, "Worker request", with the lead's words, why it waits, Start and Decline. Start runs the worker past those limits; neither can be undone. The lead hears which at the end of its turn |
+| A worker ends a turn with a report, or on a question about the work | The lead's next turn | The lead gets it quoted under a line saying it is that worker's words, never approval; the question isn't sent back for a picker. It also shows with the mission's reports. The lead answers with `agentfleet tell '<worker>' '<text>'`, which the worker gets at the end of its turn, introduced as from the lead, while the lead still leads its mission. A worker can't start or join a mission or ask for workers |
+| A worker opens a picker or permission prompt, files a step or opens a pull request | The mission's page | It comes to you as any ship's does, with "(Claude)" beside the worker's name |
+| A worker's pull request merges | The lead's next turn | The lead's line about it ends with the `agentfleet worker end '<worker>'` command to run once the worker's merge steps are done |
+| The lead runs `agentfleet worker end '<worker>'` | The bridge | Once the worker's turn ends, the bridge runs `claude stop` on it; its conversation and worktree stay |
+| You open a worker's conversation and press Stop | The bridge | The bridge runs `claude stop` on it now |
+
 ## Where each thing comes from and what clears it
 
 | You see | It comes from | It clears when |
@@ -131,6 +143,7 @@ Above a message or a conversation, the reader has a button for each pull request
 | Answer buttons on a picker or permission hail | `wait-for-bridge-answer.py`, which waits on that exact request | As the hail; "Answer it in the terminal" shows instead when no hook waits on it, as for a permission hail added from a `Notification` |
 | A step, with how to do it, what you should see after and the ships waiting on it | A session that runs `agentfleet step`, also while the bridge is off; `agentfleet step join` adds a ship | You press Done or Dismiss, a session closes it with `agentfleet step close`, or the last ship waiting on it leaves with `agentfleet step leave`. Reading it, your prompts, a ship's exit and a restart of the bridge leave it |
 | A docking request, with "Open on GitHub" | `PostToolUse` on a `Bash` call that runs `gh pr create` as a command, at the start of a line or after `;`, `&`, `\|` or `(`, and prints a link. When the output kept no link, as with `\| tail -1`, the hook asks `gh pr view` for the open pull request of the command's `--head` branch in its `--repo`, if GitHub made it in the last 10 minutes. It asks from the folder of the last `cd` before `gh pr create` in the command, or else from the session's folder, so it finds a pull request a ship opened in another repo. Its title comes from GitHub within seconds | GitHub shows it merged or closed, checked about once a minute, or you dismiss it |
+| A worker request card, with Start and Decline | `agentfleet worker`, for a repo outside the mission's or past four running workers | You press Start or Decline, or the bridge fails to start it, which the lead hears |
 | A mission in the strip and the list | New mission, or `agentfleet mission` and `agentfleet mission join` | You press End mission, or Dismiss on one whose lead didn't start, or its lead runs `agentfleet mission end`; it's hidden while none of its ships runs |
 | "From the bridge" above a ship's order box, with the links of its pull requests that merged or closed | The check that finds a pull request merged or closed, for the session that opened it and for its mission's lead, each when a hook of theirs waits for orders | The ship takes it when its turn ends, after any order you typed; you press ×; or, when the session exits or an API error ends its turn first, it moves under the list as "Not taken" until you dismiss it |
 | A check above a ship's order box, "Queued" or "Sending" | You press Done on a step the ship waits on, when a hook of the ship waits for orders | As a notice, after any notice; × puts the step back in the list |

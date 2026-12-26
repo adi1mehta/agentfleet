@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The command sessions use to file, list and close steps only the user can do, and to start, join and end missions."""
+"""The command sessions use to file, list and close steps only the user can do, to start, join and end missions, and for a lead to start workers."""
 import argparse
 import os
 import shlex
@@ -9,6 +9,7 @@ import time
 # setup links this file into ~/.local/bin, so find the repo from the link's target.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
 import fleet_log  # noqa: E402
+import waiting  # noqa: E402
 
 USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --check '<what the user sees after>' [--machine]
        agentfleet steps
@@ -18,7 +19,10 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
        agentfleet mission '<name>'
        agentfleet mission join '<name>'
        agentfleet mission end
-       agentfleet missions"""
+       agentfleet missions
+       agentfleet worker '<repo>' '<what to do>'
+       agentfleet worker end '<worker>'
+       agentfleet tell '<ship>' '<what to say>'"""
 HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
 When the user does one, every session waiting on it gets an order to check it.
 
@@ -33,7 +37,14 @@ A mission groups the sessions working on one piece of work, so the bridge shows 
 - When the user's prompt says you lead a mission, run `agentfleet mission '<name>'`. Tell each session you hand work to that it's on
   the mission, and to run `agentfleet mission join '<name>'`.
 - Once the mission's work is done, its lead runs `agentfleet mission end`. The user can also end it on the bridge.
-- A session is on one mission at a time. It stays on it when it exits and resumes, until the mission ends."""
+- A session is on one mission at a time. It stays on it when it exits and resumes, until the mission ends.
+
+A mission's lead splits the work. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
+Claude Code session started in that repo, on the mission. Up to four run at once in the mission's repos; past that, or in another
+repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
+Workers' reports and questions about the work come to you at the end of your turns; answer one with `agentfleet tell '<worker>' '<text>'`.
+It gets your words at the end of its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
+`agentfleet worker end '<worker>'`: the bridge stops it when its turn ends, which frees its place, and keeps its conversation and worktree."""
 
 
 def write_date(seconds):
@@ -163,9 +174,67 @@ def join_mission(db, session_id, name):
     return 1
 
 
+def ask_for_worker(db, session_id, repo, task):
+    mission = fleet_log.find_led_mission(db, session_id)
+    if not mission:
+        print("Only a mission's lead asks for workers. If you lead one, run `agentfleet mission '<name>'` first.")
+        return 1
+    folders = fleet_log.list_repo_folders(db)
+    if repo not in folders:
+        print(f"Claude Code hasn't run in a repo called {repo} on this machine, so no worker can start there. It has run in: {', '.join(folders)}.")
+        return 1
+    request_id = fleet_log.add_worker_request(db, session_id, mission["id"], repo, task)
+    # The bridge decides the request in its own write.
+    db.commit()
+    try:
+        waiting.call_bridge("/api/workers/check", {})
+    except ConnectionRefusedError:
+        print("The bridge isn't running, so the request waits until it starts. You hear at the end of a turn when the worker starts.")
+        return 0
+    request = fleet_log.read_worker_request(db, request_id)
+    if request["outcome"] == "started":
+        fleet_log.mark_worker_request_told(db, request)
+        print(f"Starting {request['options']['name']} at {repo}. It joins the mission within seconds.")
+    elif request["outcome"] == "waiting":
+        print(f"The request waits for the user on the bridge, since {request['options']['reason']}. You hear at the end of a turn whether they start it.")
+    elif request["outcome"] == "failed":
+        fleet_log.mark_worker_request_told(db, request)
+        print(f"The worker didn't start: {request['options']['error']}.")
+    else:
+        print("The bridge has yet to decide the request. You hear at the end of a turn whether the worker starts.")
+    return 0
+
+
+def end_worker(db, session_id, name):
+    mission = fleet_log.find_led_mission(db, session_id)
+    ship = mission and fleet_log.find_mission_ship(db, mission["id"], name)
+    if not (ship and fleet_log.check_worker(db, ship["session_id"])):
+        print(f"{name} isn't a worker on a mission you lead." if mission else "Only a mission's lead ends its workers.")
+        return 1
+    fleet_log.end_worker(db, ship["session_id"])
+    print(f"The bridge stops {ship['name'] or name} once its turn ends. Its conversation and worktree stay.")
+    return 0
+
+
+def tell_ship(db, session_id, name, text):
+    mission = fleet_log.find_led_mission(db, session_id)
+    if not mission:
+        print("Only a mission's lead tells its ships what to do. Put a question for your lead in your reply; it reaches the lead.")
+        return 1
+    ship = fleet_log.find_mission_ship(db, mission["id"], name)
+    if not ship:
+        ships = [member["ship"] for member in next(found for found in fleet_log.list_missions(db) if found["id"] == mission["id"])["members"] if member["running"]]
+        print(f"No ship called {name} is on {mission['name']}. Its ships: {', '.join(ships)}.")
+        return 1
+    fleet_log.add_tell(db, ship["session_id"], session_id, text)
+    print(f"{ship['name'] or name} gets it at the end of its turn, marked as from you." if ship["orders_hook"]
+          else f"{ship['name'] or name} can't take orders right now; it gets it once it can.")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog="agentfleet", usage=USAGE, description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("step", "steps", "mission", "missions"), help=argparse.SUPPRESS)
+    parser.add_argument("command", choices=("step", "steps", "mission", "missions", "worker", "tell"), help=argparse.SUPPRESS)
     parser.add_argument("words", nargs="*", help=argparse.SUPPRESS)
     parser.add_argument("--how", default="", help=argparse.SUPPRESS)
     parser.add_argument("--check", default="", help=argparse.SUPPRESS)
@@ -187,6 +256,10 @@ def main():
         parser.error("a mission takes its name in quotes, after join to join it")
     if arguments.command == "mission" and len(words[-1]) > 200:
         parser.error("a mission's name has at most 200 characters")
+    if arguments.command == "worker" and not (len(words) == 2 and all(words)):
+        parser.error("a worker takes a repo and what to do, each in quotes")
+    if arguments.command == "tell" and not (len(words) == 2 and all(words)):
+        parser.error("tell takes a ship's name and what to say, each in quotes")
     if len(words[0] if words else "") > 200:
         parser.error("a title has at most 200 characters")
 
@@ -202,10 +275,22 @@ def main():
         if arguments.command == "mission" and not session_id:
             print("Only a Claude Code session can start, join or end a mission.")
             return 1
+        if arguments.command in ("mission", "worker") and words[:1] != ["end"] and fleet_log.check_worker(db, session_id):
+            print("A worker stays on its lead's mission: it can't start or join one, or ask for workers. Put what you need in your reply; it reaches the lead.")
+            return 1
         if arguments.command == "mission" and words == ["end"]:
             return end_mission(db, session_id)
         if arguments.command == "mission":
             return join_mission(db, session_id, words[1]) if joining else start_mission(db, session_id, words[0])
+        if arguments.command in ("worker", "tell") and not session_id:
+            print("Only a Claude Code session can ask for a worker or tell one what to do.")
+            return 1
+        if arguments.command == "tell":
+            return tell_ship(db, session_id, *words)
+        if arguments.command == "worker" and words[0] == "end":
+            return end_worker(db, session_id, words[1])
+        if arguments.command == "worker":
+            return ask_for_worker(db, session_id, *words)
         if arguments.command == "steps":
             print_steps(fleet_log.list_open_steps(db))
             return 0

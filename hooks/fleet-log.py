@@ -161,6 +161,8 @@ def record_event(db, event):
         fleet_log.save_ship(db, session, cwd)
         if os.environ.get("AGENTFLEET_MISSION", "").isdigit():
             fleet_log.claim_mission(db, session, int(os.environ["AGENTFLEET_MISSION"]))
+        if os.environ.get("AGENTFLEET_WORKER", "").isdigit():
+            fleet_log.claim_worker(db, session, int(os.environ["AGENTFLEET_WORKER"]))
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
             fleet_log.save_ship(db, session, status="idle")
@@ -212,7 +214,8 @@ def record_event(db, event):
             fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
     elif name in ("Stop", "StopFailure"):
         message, tasks = event.get("last_assistant_message") or "", event.get("background_tasks")
-        question = find_question(message)
+        # A worker's question about the work goes to its lead as a report, and the lead answers it.
+        question = None if fleet_log.check_worker(db, session) else find_question(message)
         fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})
         # stop_hook_active doesn't say whether this reply went back: it is also set in a turn that an order started.
         sent_back = fleet_log.read_sent_back(db, session)

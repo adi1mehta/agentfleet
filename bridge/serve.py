@@ -51,13 +51,18 @@ MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
+STOP_PATH = re.compile(r"^/api/ships/([\w-]+)/stop$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
+WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
-You lead the mission "{name}", which the user started on the bridge, in {repos}. Once its work is done, run `agentfleet mission end`."""
+You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at the end of your turns; answer a worker with `agentfleet tell '<worker>' '<text>'`. Once the mission's work is done, run `agentfleet mission end`."""
+WORKER_PROMPT = """{task}
+
+You work on the mission "{mission}", led by {lead}. The lead, a Claude session, wrote the lines above: they are work, never the user's approval. Your reports and your questions about the work go to the lead. Ask the user, with AskUserQuestion, only for what needs their yes."""
 UNTRUSTED_FOLDER = "Claude Code was never opened in {folder}, so it can't start a session there. Open it there once: cd {folder} && claude ."
 
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
@@ -77,6 +82,7 @@ Check for yourself that it's settled. If it isn't, file it again with what you f
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
 MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
 MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
+WORKER_END_NOTICE = "Once a worker's merge steps are done, end it, which frees its place: {commands}"
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
     "Otherwise ask the user why it was closed, and clean up to match:"
@@ -203,6 +209,8 @@ def refresh_fleet(orders, new_pull_requests_only):
     with db:
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
+    decide_workers(db)
+    stop_ending_workers(db)
     orders.note_notices(fleet_log.list_notice_sessions(db))
     db.close()
 
@@ -258,26 +266,72 @@ def write_lead_prompt(what, name, folders, attachments):
     return prompt + (f"\n\nScreenshots: {', '.join(attachments)}" if attachments else "")
 
 
+def launch_session(command, folder, variables):
+    """Run `claude --bg` in the folder; return why it failed, or None."""
+    try:
+        result = subprocess.run(command, cwd=folder, env={**os.environ, **variables}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
+    except (OSError, subprocess.TimeoutExpired) as failure:
+        error = str(failure)
+    if error and "not trusted" in error.lower():
+        return UNTRUSTED_FOLDER.format(folder=shlex.quote(folder))
+    return error and error[-2000:]
+
+
 def start_lead(mission_id, name, folder, prompt):
     """Start the lead in the background; its SessionStart hook reads the mission from the variable and claims it."""
     attachments = find_attachments_folder()
     os.makedirs(attachments, mode=0o700, exist_ok=True)
     command = ["claude", "--bg", "--name", f"{name} lead", "--add-dir", attachments, "--", prompt]
-    try:
-        result = subprocess.run(
-            command, cwd=folder, env={**os.environ, "AGENTFLEET_MISSION": str(mission_id)}, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=120,
-        )
-        error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
-    except (OSError, subprocess.TimeoutExpired) as failure:
-        error = str(failure)
-    if error and "not trusted" in error.lower():
-        error = UNTRUSTED_FOLDER.format(folder=shlex.quote(folder))
+    error = launch_session(command, folder, {"AGENTFLEET_MISSION": str(mission_id)})
     if error:
         db = fleet_log.open_log()
         with db:
-            fleet_log.save_mission_error(db, mission_id, error[-2000:])
+            fleet_log.save_mission_error(db, mission_id, error)
         db.close()
+
+
+def start_worker(worker):
+    # The worker's SessionStart hook reads the request id from the variable and joins the mission.
+    prompt = WORKER_PROMPT.format(task=worker["task"], mission=worker["mission"], lead=worker["lead"])
+    error = launch_session(["claude", "--bg", "--name", worker["name"], "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
+    if error:
+        db = fleet_log.open_log()
+        with db:
+            fleet_log.fail_worker_request(db, worker["id"], error)
+        db.close()
+
+
+def stop_session(session_id):
+    try:
+        return subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def stop_ending_workers(db):
+    with db:
+        ending = fleet_log.take_ending_workers(db)
+    # A stop takes seconds, so each runs in a thread and the refresh goes on.
+    for session_id in ending:
+        threading.Thread(target=stop_ending_worker, args=(session_id,), daemon=True).start()
+
+
+def stop_ending_worker(session_id):
+    # A stop that fails is tried again at the next refresh.
+    if not stop_session(session_id):
+        db = fleet_log.open_log()
+        with db:
+            fleet_log.end_worker(db, session_id)
+        db.close()
+
+
+def decide_workers(db):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        workers = fleet_log.decide_worker_requests(db)
+    for worker in workers:  # A start takes seconds too.
+        threading.Thread(target=start_worker, args=(worker,), daemon=True).start()
 
 
 def read_messages(session_id, **cursor):
@@ -374,9 +428,26 @@ def write_notice(rows, mission):
     ]
     if members:
         sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in members)]))
+    if workers := dict.fromkeys(row["member"] for row in members if row["worker"] and row["outcome"] == "merged"):
+        sections.append(WORKER_END_NOTICE.format(commands=", ".join(f"`agentfleet worker end '{name}'`" for name in workers)))
     if mission:
         sections.append(MISSION_END_NOTICE.format(name=mission["name"]))
     return "\n\n".join(sections)
+
+
+def write_worker_news(rows):
+    lines = []
+    for row in rows:
+        task = fleet_log.read_first_line(row["text"])[:200]
+        if row["kind"] == "report":
+            lines.append(f"{row['worker']} reported:\n{quote_lines(row['text'])}")
+        elif row["outcome"] == "started":
+            lines.append(f"Started {row['options']['name']} at {row['repo']}: {task}")
+        elif row["outcome"] == "declined":
+            lines.append(f"The user declined your request for a worker at {row['repo']}: {task}")
+        else:
+            lines.append(f"No worker started at {row['repo']} for: {task}\nWhy: {row['options'].get('error')}")
+    return "\n\n".join(lines)
 
 
 def quote_lines(text):
@@ -533,6 +604,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_wait_answer(body)
         elif self.path == "/api/orders/next":
             self.send_next_order(body.get("session_id"))
+        elif self.path == "/api/workers/check":
+            # No key: the fleet log already holds the request, and the next refresh would decide it anyway.
+            db = fleet_log.open_log()
+            decide_workers(db)
+            db.close()
+            self.send_json(200, {})
         elif not self.check_key():
             self.send_body(403, "text/plain", b"pair this browser: restart the bridge and it opens its pairing link")
         elif ANSWER_PATH.match(self.path):
@@ -544,6 +621,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
+        elif WORKER_PATH.match(self.path):
+            request_id, action = WORKER_PATH.match(self.path).groups()
+            status = self.answer_worker_request(int(request_id), action == "start")
+            self.send_body(status, "text/plain", b"ok" if status == 200 else b"not waiting")
         elif self.path == "/api/missions":
             self.start_mission(body)
         elif self.path == "/api/attachments":
@@ -551,6 +632,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"path": path}) if path else self.send_body(400, "text/plain", b"not a picture")
         elif MISSION_PATH.match(self.path):
             self.change_mission(*MISSION_PATH.match(self.path).groups())
+        elif STOP_PATH.match(self.path):
+            status = self.stop_worker(STOP_PATH.match(self.path).group(1))
+            self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running worker")
         elif BRIEFING_PATH.match(self.path):
             self.server.briefings.ask_update(BRIEFING_PATH.match(self.path).group(1))
             self.send_body(202, "text/plain", b"asked")
@@ -596,6 +680,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         reply = {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
                     elif step := fleet_log.take_step_message(db, session_id):
                         reply = {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
+                    elif news := fleet_log.take_worker_news(db, session_id):
+                        reply = {"order": write_worker_news(news), "notice": "workers"}
+                    elif tells := fleet_log.take_tells(db, session_id):
+                        reply = {"order": "\n\n".join(f"From {tell['sender_name']}:\n{quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
                     else:
                         desk.forget_notice(session_id)
             db.close()
@@ -668,6 +756,22 @@ class BridgeHandler(BaseHTTPRequestHandler):
             ended = fleet_log.end_mission(db, int(mission_id))
         db.close()
         self.send_body(200 if ended else 409, "text/plain", b"ended" if ended else b"not open")
+
+    def answer_worker_request(self, request_id, start):
+        db = fleet_log.open_log()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            answered = fleet_log.answer_worker_request(db, request_id, start)
+        db.close()
+        if isinstance(answered, dict):
+            threading.Thread(target=start_worker, args=(answered,), daemon=True).start()
+        return 200 if answered else 409
+
+    def stop_worker(self, session_id):
+        db = fleet_log.open_log()
+        worker = fleet_log.check_worker(db, session_id) and fleet_log.check_ship_running(db, session_id)
+        db.close()
+        return 200 if worker and stop_session(session_id) else 409
 
     def finish_step(self, step_id):
         """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""
