@@ -1766,7 +1766,7 @@ def test_a_merge_starts_its_ship_with_a_notice_that_clears_nothing(fleet):
     assert find_ship(state, "checkout")["orders"] == "Add refunds"
 
 
-def test_a_notice_waits_for_its_ships_turn_also_across_a_restart(fleet):
+def test_a_notice_reaches_a_working_ship_at_its_next_tool_call_also_across_a_restart(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
     open_pull_request(fleet, 42)
@@ -1777,12 +1777,13 @@ def test_a_notice_waits_for_its_ships_turn_also_across_a_restart(fleet):
     assert (notice["ship"], notice["notice"]) == ("checkout", True) and "https://github.com/acme/api/pull/42" in notice["text"]
     with fleet.start_bridge() as bridge:
         assert [order["text"] for order in list_orders(bridge.read_fleet())] == [notice["text"]]
+        assert fleet.finish_tool(agent_id="a1") is None
+        told = fleet.finish_tool()
+        assert told.startswith(transcript.NOTICE_INTRODUCTION) and "https://github.com/acme/api/pull/42" in told
+        assert bridge.read_fleet()["orders"] == [] and fleet.finish_tool() is None
+        fleet.end_turn("Refunds are in.")
         time.sleep(1.5)
         assert waiting.poll() is None
-        assert fleet.finish_tool() is None
-        fleet.end_turn("Refunds are in.")
-        assert "https://github.com/acme/api/pull/42" in fleet.read_order(waiting)
-        assert bridge.read_fleet()["orders"] == []
 
 
 def test_a_slow_first_check_still_tells_the_ship(fleet):
@@ -1990,6 +1991,7 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
         write_tool_result("def refund(): ..."),
         write_added_context("Style check on this branch: 3 comment lines for 40 code lines.", f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\nUse the new payments API instead"),
         write_added_context("Style check on this branch: 3 comment lines for 40 code lines."),
+        write_added_context(f"{transcript.NOTICE_INTRODUCTION}\n\nMerged: https://github.com/acme/api/pull/41"),
         write_prompt("A subagent prompt", isSidechain=True),
         {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": "Partial ones too", "commandMode": "prompt", "origin": {"kind": "human"}}},
         {"type": "attachment", "isSidechain": False, "attachment": {"type": "queued_command", "prompt": "<task-notification>", "commandMode": "task-notification", "origin": {"kind": "task-notification"}}},
@@ -2013,7 +2015,7 @@ def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
         assert b"sk_live" not in bridge.last_body and b"Secret" not in bridge.last_body and b".env" not in bridge.last_body
     assert list_channel(page) == [
         ("prompt", "Add refunds [Image #1]"), ("note", "Reading the checkout code."), ("steps", 2),
-        ("prompt", "Use the new payments API instead"), ("prompt", "Partial ones too"),
+        ("prompt", "Use the new payments API instead"), ("event", "The bridge said a pull request merged or closed"), ("prompt", "Partial ones too"),
         ("reply", "**Refunds** are in."), ("event", "A background task finished"), ("reply", "The build passed."),
         ("prompt", "Now the docs\n\nand the changelog"), ("prompt", "Skip the changelog"), ("event", "The bridge said a pull request merged or closed"),
         ("event", "Another session sent a message"), ("prompt", "/review --security"), ("prompt", "merged"),
@@ -3256,6 +3258,20 @@ def test_an_order_taken_between_tool_calls_leaves_the_ships_turn_as_it_was(fleet
         assert bridge.order("Use the new template") == 200
         assert fleet.finish_tool()
         assert fleet.end_turn("The docs are in. Shall I open the pull request?", stop_hook_active=True) is None
+
+
+def test_a_notice_taken_between_tool_calls_leaves_the_ships_turn_as_it_was(fleet):
+    start_two_ships(fleet, status="busy")
+    open_pull_request(fleet, 42)
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    fleet.run_command("steps")
+    start_orders_hook_before_bridge(fleet)
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge() as bridge:
+        assert list_orders(bridge.read_fleet())
+        assert "https://github.com/acme/api/pull/42" in fleet.finish_tool()
+        assert fleet.end_turn(STEP_REPLY) is None
+        assert find_ship(bridge.read_fleet(), "checkout")["orders"] == "Add refunds"
 
 
 def test_a_reply_with_a_question_and_a_step_goes_back_for_both(fleet):
@@ -4712,9 +4728,13 @@ def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lea
         waiting = fleet.start_orders_hook(session=worker)
         bridge.wait_for_listening_ship("web-worker-1")
         status, printed = fleet.run_command("tell", "Web-Worker-1", "Match the logo's color.\nKeep the old size.")
-        assert status == 0 and "web-worker-1 gets it at the end of its turn" in printed
+        assert status == 0 and "web-worker-1 gets it at its next tool call, or once it ends its turn" in printed
         message = fleet.read_order(waiting)
         assert message.startswith(transcript.TELL_INTRODUCTION) and "From sign-in lead:\n> Match the logo's color.\n> Keep the old size." in message
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Move the sign-in button under the logo."))
+        assert fleet.run_command("tell", "web-worker-1", "Keep the old margin.")[0] == 0
+        told = fleet.finish_tool(session=worker)
+        assert told.startswith(transcript.TELL_INTRODUCTION) and "> Keep the old margin." in told
         status, printed = fleet.run_command("tell", "sign-in lead", "Done?", session=worker)
         assert status == 1 and "Only a mission's lead tells its ships" in printed
         status, printed = fleet.run_command("tell", "mobile-worker-1", "Match the logo.")
