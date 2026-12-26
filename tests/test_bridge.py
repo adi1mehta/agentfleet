@@ -3482,8 +3482,8 @@ def test_you_read_a_step_and_copy_its_command(fleet, open_page):
         wait_for_missions(page, "search")
 
         fleet.run_command("step", "close", str(create["id"]), "It exists already")
-        expect_text(card, "Nothing waits on you")
-        assert page.get_by_role("button", name="Done", exact=True).count() == 0
+        expect_text(card.locator(".current"), "Revoke the test API key")
+        assert "Create a sign-in client" not in card.inner_text()
 
 
 @pytest.mark.parametrize("written, shown", [
