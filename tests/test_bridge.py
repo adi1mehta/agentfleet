@@ -2263,11 +2263,12 @@ def test_on_a_phone_a_new_mission_row_that_moves_the_card_ignores_the_next_click
         hook = fleet.start_answer_hook(request)
         allow = page.locator("#card").get_by_role("button", name="Allow")
         wait_for_missions(page, "checkout", "search")
+        page.evaluate("y => scrollBy(0, y)", allow.bounding_box()["y"] - 200)
         page.locator("#card:not([data-paused])").wait_for()
         before = allow.bounding_box()["y"]
         fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "search", "/work/projects/web", "idle"), ("s3", "docs", "/work/projects/docs", "idle"))
         fleet.send_hook(build_event("SessionStart", session="s3", cwd="/work/projects/docs", source="startup"))
-        wait_for_missions(page, "checkout", "search", "docs")
+        page.locator(".mission-title").nth(2).wait_for()
         click_at_once(page, allow)
         page.wait_for_timeout(1500)
         assert allow.bounding_box()["y"] != before and hook.poll() is None
