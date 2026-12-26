@@ -124,7 +124,8 @@ a.ship-link { color: var(--text); }
 .ship-chip .ship { --scale: 1.5; }
 .ship-chip span { display: flex; flex-direction: column; }
 .ship-chip small { color: var(--muted); font-size: 14px; }
-.ship-chip .working-on { max-width: 48ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.ship-chip .working-on, .ship-chip .waiting-on { max-width: 48ch; }
+.ship-chip .working-on { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .form-error { color: var(--hail); white-space: pre-wrap; }
 .message { display: flex; flex-direction: column; gap: 12px; }
 .message h3 { font-size: 18px; }

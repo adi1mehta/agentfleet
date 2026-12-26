@@ -364,7 +364,7 @@ function drawMissionChips(entry, parent) {
     makeElement("b", { text: ship.name }, text);
     makeElement("small", { text: `${role} at ${ship.repo}, ${STATES[ship.state].toLowerCase()}` }, text);
     if (ship.working_on) makeElement("small", { class: "working-on", text: ship.working_on, title: ship.working_on }, text);
-    if (ship.background.length) makeElement("small", { text: `Waiting on ${listNames(ship.background)}` }, text);
+    if (ship.background.length) makeElement("small", { class: "waiting-on", text: `Waiting on ${listNames(ship.background)}` }, text);
   }
 }
 

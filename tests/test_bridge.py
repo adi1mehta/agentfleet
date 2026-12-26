@@ -2627,7 +2627,7 @@ def test_time_passing_changes_the_ages_and_leaves_the_open_report_alone(fleet, o
     fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         card = page.locator("#card")
-        card.get_by_role("button", name="Refunds are in.").click()
+        card.get_by_role("button", name="Refunds are in.", exact=True).click()
         page.evaluate("getSelection().selectAllChildren(document.querySelector('.said'))")
         page.evaluate("const now = Date.now; Date.now = () => now() + 5 * 60_000")
         card.get_by_text("5 min ago").wait_for()
