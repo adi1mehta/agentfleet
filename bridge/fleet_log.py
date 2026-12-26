@@ -19,6 +19,7 @@ ADDED_COLUMNS = (
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
     ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
+    ("ships", "queue_offset", "INTEGER"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS ships (
     in_turn INTEGER,
     sent_back TEXT,
     used_steps INTEGER,
+    queue_offset INTEGER,
     orders_hook TEXT,
     orders_returned_at REAL,
     last_order TEXT,
