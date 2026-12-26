@@ -2174,28 +2174,32 @@ def click_at_once(page, button):
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
 
 
-def test_the_bridge_opens_on_what_waits_longest_and_goes_on_to_the_next_mission(fleet, open_page):
+def test_the_bridge_opens_on_what_waits_longest_and_finishes_its_mission_before_the_next(fleet, open_page):
     start_two_ships(fleet, status="waiting")
-    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
-    fleet.send_hook(request)
-    fleet.file_step(session="s2")
+    deploy = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    migrate = build_event("PermissionRequest", session="s2", tool_name="Bash", tool_input={"command": "make migrate"})
+    fleet.send_hook(deploy)
+    fleet.send_hook(migrate)
+    fleet.file_step()
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        hook = fleet.start_answer_hook(request)
+        deploy_hook, migrate_hook = fleet.start_answer_hook(deploy), fleet.start_answer_hook(migrate)
         card, shown = page.locator("#card"), page.locator(".mission-row[data-open] .mission-title")
         expect_text(card.locator(".current-source"), "checkout at api")
         expect_text(shown, "checkout")
         card.get_by_role("button", name="Allow").click()
-        assert fleet.read_decision(hook) == {"behavior": "allow"}
-        click_at_once(page, card.get_by_role("button", name="Done", exact=True))
-        page.wait_for_timeout(1500)
-        assert len(list_steps(bridge.read_fleet())) == 1
-        expect_text(shown, "search")
+        assert fleet.read_decision(deploy_hook) == {"behavior": "allow"}
+        expect_text(card.locator(".current"), "Revoke the test API key")
+        expect_text(shown, "checkout")
         card.get_by_role("button", name="Done", exact=True).click()
-        expect_text(page.locator("#undo-bar"), "Done. Nobody checks it.")
+        click_at_once(page, card.get_by_role("button", name="Allow"))
+        page.wait_for_timeout(1500)
+        assert migrate_hook.poll() is None
+        expect_text(card.locator(".current"), "make migrate")
+        expect_text(shown, "search")
         page.get_by_role("button", name="Undo").click()
-        expect_text(card.locator(".current-source"), "search at api")
-        card.get_by_role("button", name="Done", exact=True).wait_for()
+        expect_text(card.locator(".current"), "Revoke the test API key")
+        expect_text(shown, "checkout")
 
 
 def test_a_mission_you_open_starts_on_what_waits_longest_with_the_rest_below_it(fleet, open_page):
@@ -2445,7 +2449,9 @@ def test_time_passing_changes_the_ages_and_leaves_the_open_report_alone(fleet, o
 
 
 def test_a_card_settled_elsewhere_stays_readable_if_you_picked_it_and_else_gives_way(fleet, open_page):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "deploy", "/work/projects/infra", "busy"))
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "deploy", "/work/projects/infra", "busy"), ("s3", "search", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("SessionStart", session="s3", source="startup"))
+    fleet.file_step(session="s3")
     fleet.run_command("mission", "Release")
     fleet.run_command("mission", "join", "Release", session="s2")
     migrate = {"command": "make migrate"}
@@ -2463,13 +2469,13 @@ def test_a_card_settled_elsewhere_stays_readable_if_you_picked_it_and_else_gives
         current.get_by_text("Answered or closed").wait_for()
         assert current.get_by_role("button").all_inner_texts() == ["Open the conversation"]
         assert "make deploy" in current.inner_text()
-        expect_text(page.locator("#summary"), "Waiting on you: 1 hail.")
+        expect_text(page.locator("#summary"), "Waiting on you: 1 hail, 1 step.")
 
         open_mission(page, "Release")
         expect_text(current, "make migrate")
         fleet.send_hook(build_event("PostToolUse", session="s2", cwd="/work/projects/infra", tool_name="Bash", tool_input=migrate, tool_response={}))
-        current.wait_for(state="detached")
-        expect_text(card, "Nothing waits on you")
+        expect_text(current, "Revoke the test API key")
+        expect_text(page.locator(".mission-row[data-open] .mission-title"), "search")
 
 
 def test_an_answer_picked_in_the_conversation_shows_on_the_card(fleet, open_page):
@@ -4100,6 +4106,25 @@ def test_today_with_nothing_done_says_so_without_a_model_call(fleet):
     assert fleet.read_model_calls() == []
 
 
+def test_answering_in_a_conversation_leaves_the_missions_reports_unread(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    fleet.end_turn("Refunds are in.")
+    request = build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(request)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        hook = fleet.start_answer_hook(request)
+        open_mission(page, "checkout")
+        page.locator("#card").get_by_role("button", name="Open the conversation").click()
+        page.locator("#waiting").get_by_role("button", name="Allow").click()
+        assert fleet.read_decision(hook) == {"behavior": "allow"}
+        page.locator("#waiting .message").wait_for(state="detached")
+        page.wait_for_timeout(2500)
+        page.get_by_role("button", name="Today").click()
+        page.wait_for_timeout(1000)
+        assert read_report_texts(bridge) == ["Refunds are in."]
+
+
 def test_reports_count_as_read_once_you_leave_a_mission_with_nothing_waiting_above_them(fleet, open_page):
     start_briefed_ship(fleet, seconds=6)
     fleet.file_step()
@@ -4446,6 +4471,8 @@ def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page)
 def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(fleet, open_page):
     web = fleet.open_repo("web", "old1")
     fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         form, card = page.get_by_role("dialog", name="New mission"), page.locator("#card")
         page.get_by_role("button", name="New mission").click()
@@ -4453,10 +4480,13 @@ def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(flee
         form.get_by_role("button", name="web").click()
         form.get_by_role("button", name="Start mission").click()
         expect_text(card.get_by_role("alert"), f"cd {web} && claude .")
-        expect_text(page.locator(".mission-row"), "Its lead didn't start.")
+        expect_text(page.locator(".mission-row[data-failed]"), "Its lead didn't start.")
         expect_text(page.locator("#strip"), "Didn't start")
+        page.reload()
+        expect_text(card.locator(".current"), "make deploy")
+        page.locator(".mission-row", has_text="Its lead didn't start.").click()
         card.get_by_role("button", name="Dismiss").click()
-        wait_for_missions(page)
+        wait_for_missions(page, "checkout")
         pair_api(bridge, page)
         assert bridge.read_fleet()["missions"] == []
 

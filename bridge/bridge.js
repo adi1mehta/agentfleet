@@ -51,9 +51,10 @@ function listMissions() {
   return steps.length ? [{ key: STEPS_KEY, name: "Your steps", lead: null, ships: [], messages: steps }, ...missions] : missions;
 }
 
-// Unless you picked a mission, the reader shows the one whose card is open, else the first in the list, where what waits on you comes first.
+// Unless the reader is on a mission, it shows the one whose card is open, else the first that waits on you: one starting sorts above it.
 const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission)
-  || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions[0];
+  || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions.find(entry => listWaits(entry).length) || missions[0];
+const checkTyping = () => Boolean(document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value);
 // A mission's briefing is its own, whichever mission its lead is on now; a mission of one has its ship's.
 const findEntryBriefing = entry => entry?.mission ? findMissionBriefing(entry.mission.id) : entry?.lead && findBriefing(entry.lead);
 
@@ -142,8 +143,7 @@ function openMessage(message) {
 
 /** The card a mission's page opens on: the one you picked, else what waits longest. None opens while you type an order, since a picker would hide the box. */
 function chooseCard() {
-  if (view.day || document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value) return;
-  if (view.open && (view.picked || checkWaiting(view.open))) return;
+  if (view.day || view.open || checkTyping()) return;
   Object.assign(view, { open: listWaits(findShownMission())[0] || null, picked: false });
 }
 
@@ -151,14 +151,14 @@ function markReportsOpened(entry) {
   for (const report of (entry?.messages || []).filter(message => message.kind === "report")) openedReports.set(report.id, report);
 }
 
-/** Once you have answered everything in the mission you picked, the reader goes on to the next one that waits on you, or stays on its reports. */
-function openNextWait() {
+/** After a card, the reader stays on its mission while anything there waits on you, then goes on to the next mission that does, or stays on the reports. */
+function openNextWait(key) {
   view.open = null;
-  const missions = listMissions(), shown = findShownMission(missions), next = missions.find(entry => listWaits(entry).length);
-  if (!view.mission || listWaits(shown).length) return;
-  if (!next) return markReportsOpened(shown);
-  leaveMission(next.key);
-  view.mission = null;
+  const missions = listMissions(), shown = missions.find(entry => entry.key === key), next = missions.find(entry => listWaits(entry).length);
+  if (!shown) return;
+  if (!listWaits(shown).length && next) return void (leaveMission(next.key), view.mission = null);
+  view.mission = key;
+  if (!next && !view.talking) markReportsOpened(shown);
 }
 
 async function openDay() {
@@ -210,7 +210,7 @@ function dropMessages(ids, text, open) {
   lastClear = { ids, text, open, mission: findShownMission()?.key };
   forgetReports(ids);
   fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
-  if (view.open && ids.includes(view.open.id)) openNextWait();
+  if (view.open && ids.includes(view.open.id)) openNextWait(lastClear.mission);
   drawBridge();
   refreshBridge();
 }
@@ -406,7 +406,8 @@ function drawBridge() {
   updateAges();
 }
 
-function followFleet() {
+/** Takes in the fleet the page just read; `shown` is the mission the reader was on before. A card you clicked stays readable once settled elsewhere. */
+function followFleet(shown) {
   if (view.talking && !(fleet.paired && findShip(view.talking))) view.talking = null;
   // A ship that joins a mission takes you along to it.
   const moved = view.mission?.startsWith("s") && findShip(view.mission.slice(1))?.mission;
@@ -415,16 +416,17 @@ function followFleet() {
   if (!fleet.paired) view.open = null;
   view.open = fleet.messages.find(({ id }) => id === view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
-  if (view.open && sentAnswers.has(view.open.id) && !checkWaiting(view.open)) openNextWait();
+  if (view.open && !checkWaiting(view.open) && (sentAnswers.has(view.open.id) || !view.picked && !checkTyping())) openNextWait(shown);
 }
 
 async function refreshBridge() {
   const count = ++refreshCount;
   const nextFleet = await (await callBridge("/api/fleet")).json();
   if (count !== refreshCount) return;
+  const shown = findShownMission()?.key;
   returnLostOrders(nextFleet);
   fleet = nextFleet;
-  followFleet();
+  followFleet(shown);
   drawBridge();
   await refreshConversation();
 }
