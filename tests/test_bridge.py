@@ -4629,8 +4629,9 @@ def test_a_workers_reports_and_questions_go_to_its_lead_and_not_to_you(fleet):
         assert news.startswith(transcript.WORKER_NEWS_INTRODUCTION)
         assert "web-worker-1 reported:\n> The button sits under the logo now." in news
         assert "web-worker-1 reported:\n> Should it keep its old color, or match the logo?" in news
+        fleet.end_turn("Keep the old color.", session="s1")
         again = fleet.start_orders_hook(session="s1")
-        time.sleep(2)
+        time.sleep(6)
         assert again.poll() is None
 
 
@@ -4734,6 +4735,22 @@ def test_the_lead_hears_to_end_a_worker_whose_pull_request_merged(fleet):
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged: https://github.com/acme/web/pull/42" in notice
     assert "Once a worker's merge steps are done, end it, which frees its place: `agentfleet worker end 'web-worker-1'`" in notice
+
+
+def test_a_worker_request_whose_mission_ended_leaves_on_start_or_decline(fleet):
+    start_led_mission(fleet)
+    fleet.open_repo("mobile", "old2")
+    fleet.open_repo("docs", "old3")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        fleet.run_command("worker", "mobile", "Add the sign-in screen.")
+        fleet.run_command("worker", "docs", "Document sign-in.")
+        mobile, docs = [message["id"] for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"]
+        assert fleet.run_command("mission", "end")[0] == 0
+        assert bridge.send_request(f"/api/workers/{mobile}/start", "POST", {"Origin": bridge.base}, {}) == 409
+        assert bridge.send_request(f"/api/workers/{docs}/decline", "POST", {"Origin": bridge.base}, {}) == 200
+        assert [message for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"] == []
+        assert fleet.read_background_calls(1) == []
 
 
 def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fleet):

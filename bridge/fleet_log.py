@@ -943,7 +943,7 @@ def list_worker_news(db, session_id=None):
         " FROM entries JOIN mission_members AS members USING (session_id) JOIN missions ON missions.id = members.mission_id"
         " JOIN ships AS workers ON workers.session_id = entries.session_id JOIN ships ON ships.session_id = missions.lead"
         " WHERE entries.kind = 'report' AND entries.told_at IS NULL AND entries.created_at >= members.joined_at AND missions.ended_at IS NULL"
-        " AND json_extract(entries.options, '$.error') IS NULL AND NOT COALESCE(workers.in_turn, 0)"
+        " AND json_extract(entries.options, '$.error') IS NULL"
         f" AND entries.session_id IN (SELECT session_id FROM workers) AND {listening} ORDER BY entries.id", (session_id, session_id),
     ).fetchall()
     return [{**row, "options": json.loads(row["options"])} for row in requests] + [dict(row) for row in reports]
@@ -988,14 +988,17 @@ def take_tells(db, session_id):
 def answer_worker_request(db, request_id, start):
     """Start or decline a request that waits for you; the lead hears either way. Return the worker to start, True when declined, or None."""
     request = db.execute("SELECT * FROM entries WHERE id = ? AND kind = 'worker' AND outcome = 'waiting' AND resolved_at IS NULL", (request_id,)).fetchone()
-    mission = request and db.execute(MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL", (json.loads(request["options"])["mission"],)).fetchone()
-    folder = request and list_repo_folders(db).get(request["repo"])
-    if not (mission and folder):
+    if not request:
         return None
-    if start:
-        return start_worker_request(db, request, mission, folder)
-    db.execute("UPDATE entries SET resolved_at = ?, outcome = 'declined' WHERE id = ?", (time.time(), request_id))
-    return True
+    if not start:
+        db.execute("UPDATE entries SET resolved_at = ?, outcome = 'declined' WHERE id = ?", (time.time(), request_id))
+        return True
+    mission = db.execute(MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL", (json.loads(request["options"])["mission"],)).fetchone()
+    folder = list_repo_folders(db).get(request["repo"])
+    if not (mission and folder):
+        fail_worker_request(db, request_id, "its mission ended" if not mission else f"no session has run in {request['repo']} on this machine")
+        return None
+    return start_worker_request(db, request, mission, folder)
 
 
 def end_worker(db, session_id):

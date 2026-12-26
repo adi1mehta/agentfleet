@@ -311,11 +311,11 @@ def stop_session(session_id):
 
 
 def stop_ending_workers(db):
-    """Stop the workers their lead ended, once their turn is over."""
+    """Stop the workers their lead ended, once their turn is over, each in a thread so the refresh goes on."""
     with db:
         ending = fleet_log.take_ending_workers(db)
     for session_id in ending:
-        stop_session(session_id)
+        threading.Thread(target=stop_session, args=(session_id,), daemon=True).start()
 
 
 def decide_workers(db):

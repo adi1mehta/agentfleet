@@ -197,8 +197,10 @@ def ask_for_worker(db, session_id, repo, task):
         print(f"Starting {request['options']['name']} at {repo}. It joins the mission within seconds.")
     elif request["outcome"] == "waiting":
         print(f"The request waits for the user on the bridge, since {request['options']['reason']}. You hear at the end of a turn whether they start it.")
+    elif request["outcome"] == "failed":
+        print(f"The worker didn't start: {request['options']['error']}.")
     else:
-        print(f"The worker didn't start: {request['options'].get('error', 'the bridge has yet to look at the request')}.")
+        print("The bridge has yet to decide the request. You hear at the end of a turn whether the worker starts.")
     return 0
 
 
