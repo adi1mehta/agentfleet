@@ -5364,6 +5364,7 @@ def test_you_send_orders_to_a_missions_lead_from_its_page(fleet, open_page):
 def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wait_on(fleet, open_page):
     start_mission_reports(fleet)
     path = fleet.write_transcript(
+        *write_reply(write_text("The account page plan is ready."), message="m0"),
         write_prompt("Run the tests"),
         *write_reply(write_text("Running the **focused** tests now.\n\nThey take a minute."), write_tool_call(command="pytest -k accounts"), stop_reason="tool_use"),
         *write_reply(write_text("Reading the old page."), message="m2", isSidechain=True),
@@ -5396,7 +5397,7 @@ def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wa
         fleet.end_turn("The suite passed.", background_tasks=running[1:2])
         expect_text(lead, "Waiting on Review the diff")
         fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
-        page.wait_for_timeout(1000)
+        expect_text(page.locator("#card .reports"), "API Error: Rate limit reached")
         assert lead.inner_text().splitlines()[2:] == ["The suite passed.", "Waiting on Review the diff"]
         assert "Waiting on" not in ship.inner_text()
 
