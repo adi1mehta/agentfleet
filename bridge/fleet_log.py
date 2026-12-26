@@ -305,11 +305,6 @@ def clear_api_errors(db, session_id):
     )
 
 
-def record_order(db, session_id, order):
-    start_ship_turn(db, session_id)
-    save_last_order(db, session_id, order)
-
-
 def save_last_order(db, session_id, order):
     """The order becomes the ship's last, and the one its next report answers, and clears the question and reports that were open when you sent it."""
     first_line = read_first_line(order["text"])[:200]
@@ -443,7 +438,6 @@ def take_notice(db, session_id):
     rows = [row for row in list_untold_pull_requests(db, session_id) if not row["returned"]]
     if rows:
         mark_notices_told(db, session_id, [row["id"] for row in rows])
-        start_ship_turn(db, session_id)
     return rows
 
 
@@ -740,7 +734,8 @@ def take_step_message(db, session_id):
     row = next((row for row in list_untold_steps(db, session_id) if not row["returned"]), None)
     if row:
         mark_step_told(db, session_id, row["step_id"])
-        start_ship_turn(db, session_id)
+        # The message asks the ship to file the step again if it isn't done, so a step it filed earlier in the turn no longer counts.
+        save_ship(db, session_id, used_steps=None)
     return row
 
 
@@ -966,7 +961,6 @@ def take_worker_news(db, session_id):
     rows = list_worker_news(db, session_id)
     if rows:
         db.executemany("UPDATE entries SET told_at = ? WHERE id = ?", [(time.time(), row["id"]) for row in rows])
-        start_ship_turn(db, session_id)
     return rows
 
 
@@ -995,7 +989,6 @@ def take_tells(db, session_id):
     rows = list_untold_tells(db, session_id)
     if rows:
         db.executemany("UPDATE tells SET told_at = ? WHERE id = ?", [(time.time(), row["id"]) for row in rows])
-        start_ship_turn(db, session_id)
     return rows
 
 
