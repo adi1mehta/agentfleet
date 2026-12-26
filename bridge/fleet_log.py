@@ -569,15 +569,16 @@ def read_fleet(db):
     ]
     return {
         "ships": ships, "messages": messages, "missions": missions,
-        "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id")],
+        "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url, json_extract(options, '$.mission') AS mission FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id")],
         "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }
 
 
-def pin_checklist(db, session_id, url):
+def pin_checklist(db, session_id, url, mission_id):
+    # The pin keeps its mission, since the release comes after the session that pinned it has left.
     if db.execute("SELECT 1 FROM entries WHERE kind = 'checklist' AND session_id = ? AND url = ? AND resolved_at IS NULL", (session_id, url)).fetchone():
         return False
-    add_entry(db, session_id, "checklist", url, url=url)
+    add_entry(db, session_id, "checklist", url, options={"mission": mission_id}, url=url)
     return True
 
 

@@ -246,7 +246,7 @@ def pin_release_checklist(db, session_id, url):
         return 1
     mission = fleet_log.find_ship_mission(db, session_id)
     place = mission["name"] if mission else "this session"
-    pinned = fleet_log.pin_checklist(db, session_id, url)
+    pinned = fleet_log.pin_checklist(db, session_id, url, mission and mission["id"])
     print(f"Pinned the release checklist to {place} on the bridge." if pinned else f"This release checklist is already pinned to {place}.")
     return 0
 

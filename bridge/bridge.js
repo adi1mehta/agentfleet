@@ -29,8 +29,9 @@ const listShipMessages = session => fleet.messages.filter(message => checkShipMe
 // A reply to your order comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
 const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
 const rankItem = message => (checkReply(message) ? 0 : Object.keys(KINDS).indexOf(findKind(message)) + 1);
+const checkPinned = (entry, { mission, session_id }) => (mission ? entry.mission?.id === mission : entry.ships.includes(session_id));
 // Ships on one mission can pin the same release checklist, and it shows once.
-const listChecklists = entry => fleet.checklists.filter(({ session_id, url }, at, all) => entry.ships.includes(session_id) && all.findIndex(other => other.url === url && entry.ships.includes(other.session_id)) === at);
+const listChecklists = entry => fleet.checklists.filter((checklist, at, all) => checkPinned(entry, checklist) && all.findIndex(other => other.url === checklist.url && checkPinned(entry, other)) === at);
 const listWaits = entry => (entry?.messages || []).filter(message => message.kind !== "report" || checkReply(message)).sort((a, b) => rankItem(a) - rankItem(b));
 const MACHINE_PLACE = "/";
 const describePlace = repo => repo === MACHINE_PLACE ? "on this machine" : `at ${repo}`;

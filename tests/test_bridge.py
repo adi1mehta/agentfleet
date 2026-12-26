@@ -1144,7 +1144,7 @@ def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_blo
 
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
     settings = json.loads((claude_home / "settings.json").read_text())
-    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)"]}
+    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)", "Bash(agentfleet checklist:*)"]}
     command = fleet.tmp_path / ".local" / "bin" / "agentfleet"
     assert subprocess.run([str(command), "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
 
@@ -5388,6 +5388,18 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
         assert bridge.read_fleet()["checklists"] == []
         assert fleet.run_command("checklist", CHECKLIST, session="s2")[0] == 0
         checklist.wait_for()
+        assert fleet.run_command("checklist", "https://github.com/acme/infra/issues/5", session="s3")[1] == "Pinned the release checklist to this session on the bridge.\n"
+        open_mission(page, "accounts-infra")
+        expect_text(checklist, "Release checklist github.com/acme/infra/issues/5")
+        fleet.run_command("mission", "Infra work", session="s3")
+        fleet.run_command("mission", "join", "Infra work", session="s2")
+        page.locator(".fleet-name", has_text="Infra work").wait_for()
+        open_mission(page, "Account pages")
+        expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
+        fleet.set_running_sessions(("s1", "lead", "/work/projects/web", "idle"), ("s3", "accounts-infra", "/work/projects/infra", "idle"))
+        fleet.send_hook(build_event("SessionEnd", session="s2"))
+        page.locator(".fleet-name", has_text="Your steps").wait_for()
+        expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
         assert fleet.run_command("checklist", "close", CHECKLIST) == (0, "Closed the release checklist on the bridge.\n")
         checklist.wait_for(state="detached")
     assert fleet.run_command("checklist", "close", CHECKLIST)[1] == "No release checklist with that link is pinned.\n"
