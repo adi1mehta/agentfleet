@@ -4814,6 +4814,7 @@ def test_a_lead_starts_a_worker_in_its_missions_repo_and_the_worker_joins_the_mi
 
 def test_a_lead_in_its_turn_hears_its_workers_report_at_its_next_tool_call(fleet):
     web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "busy"))
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
         worker = start_worker(fleet, bridge)
