@@ -166,7 +166,7 @@ def settle_typed_prompt(db, session, path, cwd):
         return
     records, queued = transcript.list_queue_records(path, ship["queue_offset"]), collections.Counter()
     for record in records:
-        operation, text = record.get("operation"), record.get("content")
+        operation, text = record.get("operation"), str(record.get("content"))
         if operation == "dequeue":
             return start_turn(db, session, cwd)
         if operation == "enqueue":
