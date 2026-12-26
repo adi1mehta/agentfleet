@@ -215,7 +215,7 @@ The box at the bottom of the reader sends orders to the ship you are looking at:
 | You see | It means |
 |---|---|
 | "Orders for checkout" | The ship is between turns. It takes the order within about a second, goes under way and shows the order as its last |
-| "Orders for checkout, once its turn ends" | The ship is working, or waits on your answer. Orders wait above the box, marked "Queued", and go one per turn in the order you sent them |
+| "Orders for checkout, at its next tool call" | The ship is working, or waits on your answer. Orders wait above the box, marked "Queued", and go one at a time in the order you sent them: after the ship's next tool call, as a message typed in its terminal would, or when its turn ends if it runs no more tools. A tool call of one of its subagents doesn't count |
 | × on a queued order | It goes back in the box, unless the ship has just taken it |
 | "From the bridge" above the box | A pull request of this ship merged or closed, and the bridge tells the ship when its turn ends. × drops it, and the ship isn't told |
 | "Reply in the terminal" | No hook of this ship waits for orders: it doesn't run in a terminal, or it was open when `setup` registered `wait-for-bridge-orders.py` and has had no prompt since. The box comes back after your next prompt there, and text you had typed shows above this line until then |

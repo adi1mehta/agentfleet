@@ -154,7 +154,7 @@ function drawOrders(ship, leading) {
   const pictures = (orderPictures[session] || []).map(({ path }) => path);
   redrawElement("order-box", [session, name, listening, orderNotices[session], leading, pictures, savingPictures[session]], box => drawOrderBox(ship, box, leading));
   const typed = findElement("order-box").querySelector("textarea");
-  if (typed) typed.placeholder = `${ship.in_turn ? `Orders for ${name}, once its turn ends` : `Orders for ${name}`}. Paste a screenshot to attach it.`;
+  if (typed) typed.placeholder = `${ship.in_turn ? `Orders for ${name}, at its next tool call` : `Orders for ${name}`}. Paste a screenshot to attach it.`;
 }
 
 window.addEventListener("storage", ({ key }) => {

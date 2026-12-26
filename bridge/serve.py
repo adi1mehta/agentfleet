@@ -602,6 +602,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"key": key}) if key else self.send_body(403, "text/plain", b"forbidden")
         elif self.path == "/api/waits":
             self.send_wait_answer(body)
+        elif self.path == "/api/orders/next" and body.get("between_tools") is True:
+            self.send_order_between_tools(body.get("session_id"))
         elif self.path == "/api/orders/next":
             self.send_next_order(body.get("session_id"))
         elif self.path == "/api/workers/check":
@@ -672,10 +674,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 # Wait for the log before taking the order, so you can take it back until it goes.
                 db.execute("BEGIN IMMEDIATE")
                 if fleet_log.check_between_turns(db, session_id):
-                    order = desk.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
-                    if order:
-                        fleet_log.record_order(db, session_id, order)
-                        reply = {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
+                    if order := self.take_typed_order(db, session_id):
+                        reply = order
                     elif notice := fleet_log.take_notice(db, session_id):
                         reply = {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
                     elif step := fleet_log.take_step_message(db, session_id):
@@ -688,6 +688,34 @@ class BridgeHandler(BaseHTTPRequestHandler):
                         desk.forget_notice(session_id)
             db.close()
         self.send_json(200, reply)
+
+    def send_order_between_tools(self, session_id):
+        """Hand a working ship an order you typed after one of its tool calls; notices still wait for its turn to end."""
+        if not isinstance(session_id, str):
+            self.send_body(400, "text/plain", b"bad request")
+            return
+        reply = {}
+        if self.server.orders.find_next_order(session_id):
+            db = fleet_log.open_log()
+            # The ship's next step waits for this answer, so give up on a busy log; the order stays for the next call.
+            db.execute("PRAGMA busy_timeout = 1000")
+            try:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if fleet_log.check_ship_running(db, session_id):
+                        # The ship stays in its turn, which keeps the replies it already sent back from going back again.
+                        reply = self.take_typed_order(db, session_id, fleet_log.save_last_order) or {}
+            except sqlite3.OperationalError:
+                pass
+            db.close()
+        self.send_json(200, reply)
+
+    def take_typed_order(self, db, session_id, record=fleet_log.record_order):
+        order = self.server.orders.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0)
+        if order:
+            record(db, session_id, order)
+            return {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
+        return None
 
     def queue_order(self, session_id, text, step_id=None):
         """Queue an order you typed; one typed on a step's card names the step, since the ship may have filed it long ago."""
