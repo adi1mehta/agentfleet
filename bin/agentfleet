@@ -252,7 +252,7 @@ def main():
         parser.error(f"{'leaving' if action == 'leave' else 'closing'} a step takes its number and a reason")
     if arguments.command == "step" and not action and not (len(words) == 1 and words[0] and how and check):
         parser.error("a step takes one title, --how and --check")
-    if arguments.command == "step" and not action and WAITING_FOR_RELEASE.match(words[0]):
+    if arguments.command == "step" and WAITING_FOR_RELEASE.match(words[0]):
         parser.error("a step that waits for a release goes on the release checklist, not the bridge")
     if arguments.machine and (action or arguments.command != "step"):
         parser.error("only filing a step takes --machine")
