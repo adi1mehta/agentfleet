@@ -4117,6 +4117,39 @@ def test_a_reply_typed_on_a_step_names_the_step(fleet, open_page):
         expect_text(page.locator("#card"), "Revoke the test API key")
 
 
+def test_an_order_typed_on_a_pull_request_report_or_question_names_it(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Refund part of an order")
+    open_pull_request(fleet, 42)
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        box = page.locator("#orders").get_by_role("textbox", name="Orders for checkout")
+        page.locator(".row-title", has_text="PR 42: Refund part of an order").click()
+        box.fill("Split the refund form")
+        box.press("Enter")
+        assert 'About your pull request "Refund part of an order" (https://github.com/acme/api/pull/42):\n\nSplit the refund form\n' in fleet.read_order(waiting)
+        fleet.end_turn("**Refunds** now round to the cent.\n\nThe form is split in two.")
+        waiting = fleet.start_orders_hook()
+        page.locator(".row-title", has_text="Refunds now round to the cent.").click()
+        box.fill("Show me the new form")
+        box.press("Enter")
+        assert 'About your report "Refunds now round to the cent.":\n\nShow me the new form\n' in fleet.read_order(waiting)
+        fleet.leave_question("It is ready.\n\nShould I run it on staging now?")
+        waiting = fleet.start_orders_hook()
+        page.locator(".row-title", has_text="Should I run it on staging now?").click()
+        box.fill("Yes, on staging")
+        box.press("Enter")
+        assert 'About your question "Should I run it on staging now?":\n\nYes, on staging\n' in fleet.read_order(waiting)
+        fleet.end_turn("Ran it on staging.")
+        waiting = fleet.start_orders_hook()
+        page.locator("#card").get_by_role("button", name="Open the conversation").click()
+        box.fill("Thanks")
+        box.press("Enter")
+        order = fleet.read_order(waiting)
+        assert order.endswith("\n\nThanks\n") and "About" not in order
+
+
 def test_a_reply_on_a_step_goes_to_the_ship_whose_mission_you_opened_it_from(fleet, open_page):
     start_two_ships(fleet)
     step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
