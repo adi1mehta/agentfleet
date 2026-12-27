@@ -1150,7 +1150,7 @@ def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_blo
 
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
     settings = json.loads((claude_home / "settings.json").read_text())
-    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)"]}
+    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)", "Bash(agentfleet checklist:*)"]}
     command = fleet.tmp_path / ".local" / "bin" / "agentfleet"
     assert subprocess.run([str(command), "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
 
@@ -1933,6 +1933,7 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.send_hook(build_event("Stop", last_assistant_message="The token works on staging."))
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     make_page(fleet, "Where the token goes")
+    assert fleet.run_command("checklist", "https://github.com/acme/api/issues/9#rotate-the-token")[0] == 0
     fleet.answer_model("Since you last looked\nThe staging token is set.")
     with fleet.start_bridge(paired=False) as bridge:
         paired = Bridge(bridge.base, bridge.pairing_code)
@@ -5408,6 +5409,49 @@ def test_you_send_orders_to_a_missions_lead_from_its_page(fleet, open_page):
         orders.get_by_role("textbox", name="Orders for lead").fill("Add the billing page to the plan")
         orders.get_by_role("button", name="Send").click()
         assert "Add the billing page to the plan" in fleet.read_order(lead)
+
+
+CHECKLIST_LINK = "https://github.com/acme/web/issues/88"
+
+
+def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dismissed_or_released(fleet, open_page):
+    start_mission_reports(fleet)
+    fleet.file_step(session="s2")
+    assert fleet.run_command("checklist", CHECKLIST_LINK) == (0, "Pinned the release checklist to Account pages on the bridge.\n")
+    assert fleet.run_command("checklist", CHECKLIST_LINK)[1] == "This release checklist is already pinned to Account pages.\n"
+    assert fleet.run_command("checklist", CHECKLIST_LINK, session="s2")[0] == 0
+    assert fleet.run_command("checklist", "ENG-15505")[0] == fleet.run_command("checklist", "Release 12", CHECKLIST_LINK)[0] == 2
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        open_mission(page, "Account pages")
+        rows = page.locator("#rows")
+        checklist = rows.locator(".checklist")
+        expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
+        assert checklist.count() == 1 and "Release checklist" in rows.locator(".row").last.inner_text()
+        assert checklist.get_by_role("link", name="Open the release checklist").get_attribute("href") == CHECKLIST_LINK
+        assert list_titles(page) == ["Revoke the test API key"]
+        page.locator("#rows .overview-title").click()
+        expect_text(page.locator("#card"), "Waits on you: 1 step, listed on the left")
+        checklist.get_by_role("button", name="Dismiss").click()
+        checklist.wait_for(state="detached")
+        assert bridge.read_fleet()["checklists"] == []
+        assert fleet.run_command("checklist", CHECKLIST_LINK, session="s2")[0] == 0
+        checklist.wait_for()
+        assert fleet.run_command("checklist", "https://github.com/acme/infra/issues/5", session="s3")[1] == "Pinned the release checklist to this session on the bridge.\n"
+        open_mission(page, "accounts-infra")
+        expect_text(checklist, "Release checklist github.com/acme/infra/issues/5")
+        fleet.run_command("mission", "Infra work", session="s3")
+        fleet.run_command("mission", "join", "Infra work", session="s2")
+        page.locator(".fleet-name", has_text="Infra work").wait_for()
+        open_mission(page, "Account pages")
+        expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
+        fleet.set_running_sessions(("s1", "lead", "/work/projects/web", "idle"), ("s3", "accounts-infra", "/work/projects/infra", "idle"))
+        fleet.send_hook(build_event("SessionEnd", session="s2"))
+        page.locator(".fleet-name", has_text="Your steps").wait_for()
+        expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
+        assert fleet.run_command("checklist", "close", CHECKLIST_LINK) == (0, "Closed the release checklist on the bridge.\n")
+        checklist.wait_for(state="detached")
+    assert fleet.run_command("checklist", "close", CHECKLIST_LINK)[1] == "No release checklist with that link is pinned.\n"
 
 
 def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wait_on(fleet, open_page):

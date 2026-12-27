@@ -29,7 +29,8 @@ Existing code is not evidence of the standard.
   changes nothing". Priority is not implementation order.
 - **A step only I can do goes on the bridge,** not just in your reply: revoking a key,
   a setting in an admin page, signing in somewhere. One that waits for a release goes
-  on that release's checklist instead, since I release many PRs at once. `agentfleet steps` lists the open
+  on that release's checklist instead, since I release many PRs at once, and
+  `agentfleet checklist '<link>'` pins that checklist to your mission. `agentfleet steps` lists the open
   ones on this machine and `agentfleet step --help` shows how to file, join or close
   one; run each by itself, since a longer command waits for my approval. Join a step
   that's already open, from any repo, and close one you find settled. Without the
@@ -203,7 +204,7 @@ match: replaced by another PR, remove its worktree and branch; the approach is
 dropped, also move the issue back to where it was before work started; dropped
 with its issue, also cancel the issue and drop its TODOs; closed by mistake or to
 reopen, keep everything. **When I say "released":** move the release's issues to
-Done.
+Done, and run `agentfleet checklist close '<link>'` for its checklist.
 
 ## Captain's log
 

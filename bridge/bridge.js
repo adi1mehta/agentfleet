@@ -10,7 +10,7 @@ const STEPS_KEY = "steps";
 const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], repos: [] };
+let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], repos: [], checklists: [] };
 let lastClear = null;
 let shownCard;
 let refreshCount = 0;
@@ -28,6 +28,9 @@ const checkShipMessage = (message, session) => message.kind === "step" ? message
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
 // A reply to your order comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
 const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
+const checkPinned = (entry, { mission, session_id }) => (mission ? entry.mission?.id === mission : entry.ships.includes(session_id));
+// Ships on one mission can pin the same release checklist, and it shows once.
+const listChecklists = entry => fleet.checklists.filter((checklist, at, all) => checkPinned(entry, checklist) && all.findIndex(other => other.url === checklist.url && checkPinned(entry, other)) === at);
 // Replies and hails come first; the briefing orders pull requests and steps, and those it doesn't name follow by kind.
 const rankItem = (message, order) => {
   if (checkReply(message)) return -2;
@@ -285,6 +288,25 @@ function drawItems(entry, items, container) {
   if (entry.key !== STEPS_KEY) drawOverviewRow(entry, container);
   for (const message of items) drawRow(message, container);
   if (!items.length) makeElement("p", { class: "empty", text: "Nothing waits on you here." }, container);
+  for (const checklist of listChecklists(entry)) drawChecklistRow(checklist, container);
+}
+
+function drawChecklistRow(checklist, container) {
+  const row = makeElement("div", { class: "row checklist" }, container);
+  makeElement("span", { class: "icon page", "aria-hidden": "true" }, row);
+  const text = makeElement("span", { class: "row-text" }, row);
+  makeElement("b", { text: "Release checklist" }, text);
+  text.append(` ${checklist.url.replace(/^https?:\/\//, "")}`);
+  const source = makeElement("div", { class: "row-source" }, row);
+  makeElement("a", { class: "row-link", href: checklist.url, target: "_blank", rel: "noopener", text: "Open ↗", "aria-label": "Open the release checklist" }, source);
+  makeButton("Dismiss", () => dismissChecklist(checklist), { class: "row-link", "data-field": `dismiss checklist ${checklist.id}` }, source);
+}
+
+async function dismissChecklist(checklist) {
+  const ids = fleet.checklists.filter(({ url }) => url === checklist.url).map(({ id }) => id);
+  if (!(await changeMessages("resolve", ids))) return;
+  fleet.checklists = fleet.checklists.filter(({ id }) => !ids.includes(id));
+  drawBridge();
 }
 
 function drawInbox() {
@@ -298,7 +320,7 @@ function drawInbox() {
     makeButton("Undo", () => restoreMessages(clear), { "data-field": "undo" }, bar);
   });
   const entry = findShownMission(), items = listWaits(entry);
-  const shown = [fleet.paired, entry?.key, entry?.name, entry && [describeMissionLine(entry), describeOverviewLine(entry)], items, view.open?.id, Boolean(view.day)];
+  const shown = [fleet.paired, entry?.key, entry?.name, entry && [describeMissionLine(entry), describeOverviewLine(entry)], items, entry && listChecklists(entry), view.open?.id, Boolean(view.day)];
   redrawElement("rows", shown, container => drawItems(entry, items, container));
 }
 
