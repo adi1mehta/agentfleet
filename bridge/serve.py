@@ -241,7 +241,6 @@ def open_pairing_link(link):
 
 
 def find_attachments_folder():
-    # A session keeps its own copy of a picture it opens, so these go with the temp folder when the Mac restarts.
     return os.path.join(tempfile.gettempdir(), "agentfleet-attachments")
 
 
