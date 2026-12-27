@@ -5290,7 +5290,7 @@ def find_message_ids(bridge):
     return {message.get("url") or message["text"]: message["id"] for message in bridge.read_fleet()["messages"] if message["kind"] in ("pr", "step")}
 
 
-GROUPED_ANSWER = {
+GROUPED_BRIEFING_ANSWER = {
     "directions": [
         {"status": "Done", "text": "fix the footer ([PR 5](https://github.com/acme/web/pull/5))"},
         {"status": "Answered", "text": "which files to create"},
@@ -5302,7 +5302,7 @@ GROUPED_ANSWER = {
     ],
     "done_before_today": 2, "stands": "The account pages wait on your review.",
 }
-GROUPED = (
+GROUPED_BRIEFING = (
     "Your directions\n- **Waiting on you**: set the accounts secret\n- **Waiting on you**: merge the account pages\n- **In review**: build the account pages\n"
     "- **In progress**: split the settings page out\n- **Agreed, not built**: keep the old endpoint\n"
     "- **Done**: fix the footer ([PR 5](https://github.com/acme/web/pull/5))\n- **Answered**: which files to create\n2 done before today.\n\n"
@@ -5334,10 +5334,10 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
         ids = find_message_ids(bridge)
         web, api, step = ids["https://github.com/acme/web/pull/7"], ids["https://github.com/acme/api/pull/42"], ids["Set the accounts secret on production"]
         wait_for_titles(page, "Bash: make deploy \\", "PR 42", "PR 7", "Set the accounts secret on production")
-        fleet.answer_model(GROUPED_ANSWER, order=[web, step, 99999, api, web])
+        fleet.answer_model(GROUPED_BRIEFING_ANSWER, order=[web, step, 99999, api, web])
         fleet.end_turn("The account page plan is ready.", cwd="/work/projects/web")
         [mission] = bridge.read_fleet()["missions"]
-        bridge.wait_for_briefing(GROUPED, mission=mission["id"])
+        bridge.wait_for_briefing(GROUPED_BRIEFING, mission=mission["id"])
         wait_for_titles(page, "Bash: make deploy \\", "PR 7", "Set the accounts secret on production", "PR 42")
         page.locator("#rows").get_by_role("button", name="Briefing").click()
         briefing = page.locator("#card .briefing")
