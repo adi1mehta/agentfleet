@@ -151,6 +151,27 @@ async function savePictures(files) {
   return { saved, refused: files.length - saved.length };
 }
 
+const makeTyping = () => ({ pictures: [], saving: 0, notice: "" });
+
+/** Lets you paste or drop screenshots on an element: each is saved and added to `typing.pictures`, and a refused one sets `typing.notice`. */
+function takePictures(element, typing, redraw) {
+  element.addEventListener("dragover", event => event.preventDefault());
+  for (const kind of ["paste", "drop"]) {
+    element.addEventListener(kind, async event => {
+      const files = listEventPictures(event);
+      if (!files.length) return;
+      event.preventDefault();
+      typing.saving += 1;
+      redraw();
+      const { saved, refused } = await savePictures(files);
+      typing.saving -= 1;
+      typing.pictures.push(...saved);
+      if (refused) typing.notice = REFUSED_PICTURE;
+      redraw();
+    });
+  }
+}
+
 function drawPictures(pictures, parent, remove) {
   const list = makeElement("div", { class: "pictures" }, parent);
   pictures.forEach((picture, index) => {

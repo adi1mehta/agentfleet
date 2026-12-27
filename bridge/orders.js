@@ -1,7 +1,6 @@
 const DRAFT_KEY = "orderDraft ";
-const orderNotices = {};
-const orderPictures = {};
-const savingPictures = {};
+const orderBoxes = {};
+const findOrderBox = session => (orderBoxes[session] ||= makeTyping());
 
 // Kept in the browser under each ship, so what you typed outlives a reload and is the same in every tab.
 const readDraft = session => localStorage.getItem(DRAFT_KEY + session) || "";
@@ -25,24 +24,24 @@ function returnLostOrders(nextFleet) {
     const orders = typed.filter(order => order.session_id === session), text = orders.map(order => order.text).join("\n\n");
     // Another tab may have put them back already.
     if (!`\n\n${readDraft(session)}\n\n`.includes(`\n\n${text}\n\n`)) returnOrder(session, text);
-    orderNotices[session] = `The bridge restarted, so your queued orders are back in the box. ${orders[0].ship} may have taken one: its conversation shows it.`;
+    findOrderBox(session).notice = `The bridge restarted, so your queued orders are back in the box. ${orders[0].ship} may have taken one: its conversation shows it.`;
   }
 }
 
 async function sendOrder({ session_id: session, name }) {
-  if (savingPictures[session]) return;
-  const text = [readDraft(session), describePictures(orderPictures[session] || [])].filter(Boolean).join("\n\n");
+  const box = findOrderBox(session);
+  if (box.saving) return;
+  const text = [readDraft(session), describePictures(box.pictures)].filter(Boolean).join("\n\n");
   const step = !view.talking && view.open?.kind === "step" ? { step_id: view.open.id } : {};
   if (!text) return;
   saveDraft(session, "");
-  delete orderPictures[session];
+  Object.assign(box, makeTyping());
   delete drawn["order-box"];
-  orderNotices[session] = "";
   drawBridge();
   const response = await callBridge(`/api/ships/${session}/orders`, { text, ...step }).catch(() => null);
   if (!response?.ok) {
     returnOrder(session, text);
-    orderNotices[session] = response ? `${name} can't take orders right now, so yours is back in the box.` : "Your order didn't reach the bridge. Send it again.";
+    box.notice = response ? `${name} can't take orders right now, so yours is back in the box.` : "Your order didn't reach the bridge. Send it again.";
     drawBridge();
   }
   await refreshBridge();
@@ -59,7 +58,7 @@ async function takeBackOrder(order, button) {
   }
   const response = await callBridge(`/api/ships/${session}/orders/cancel`, { id: order.id }).catch(() => null);
   button.disabled = Boolean(response);
-  orderNotices[session] = response?.status === 409 ? "That order had already left the queue." : "";
+  findOrderBox(session).notice = response?.status === 409 ? "That order had already left the queue." : "";
   const ship = findShip(session);
   if (response?.ok) fleet.orders = fleet.orders.filter(({ id }) => id !== order.id);
   if (response?.ok && ship && !order.notice) {
@@ -97,9 +96,9 @@ function drawReturnedOrders() {
 }
 
 function drawOrderBox(ship, box, leading) {
-  const { session_id: session, name } = ship, pictures = orderPictures[session] || [];
+  const { session_id: session, name } = ship, { pictures, saving, notice } = findOrderBox(session);
   if (leading) makeElement("p", { class: "hint", text: `To ${name}, who leads the mission.` }, box);
-  if (orderNotices[session]) makeElement("p", { class: "hint", role: "status", text: orderNotices[session] }, box);
+  if (notice) makeElement("p", { class: "hint", role: "status", text: notice }, box);
   if (!ship.listening) {
     if (readDraft(session)) makeElement("p", { class: "kept-draft", text: readDraft(session) }, box);
     makeElement("p", { class: "hint", text: `Reply in the terminal. ${name} takes orders from here after your next prompt there.` }, box);
@@ -107,28 +106,14 @@ function drawOrderBox(ship, box, leading) {
   }
   const typed = makeElement("textarea", { class: "typed", rows: 1, "aria-label": `Orders for ${name}`, "data-field": `orders ${session}` }, box);
   const send = makeButton("Send", () => sendOrder(ship), { "data-field": `send orders ${session}` }, box);
-  const updateSend = () => { send.disabled = Boolean(savingPictures[session]) || (!typed.value.trim() && !pictures.length); };
+  const updateSend = () => { send.disabled = Boolean(saving) || (!typed.value.trim() && !pictures.length); };
   typed.value = readDraft(session);
   updateSend();
   typed.addEventListener("input", () => {
     saveDraft(session, typed.value);
     updateSend();
   });
-  typed.addEventListener("dragover", event => event.preventDefault());
-  for (const kind of ["paste", "drop"]) {
-    typed.addEventListener(kind, async event => {
-      const files = listEventPictures(event);
-      if (!files.length) return;
-      event.preventDefault();
-      savingPictures[session] = (savingPictures[session] || 0) + 1;
-      drawBridge();
-      const { saved, refused } = await savePictures(files);
-      savingPictures[session] -= 1;
-      orderPictures[session] = [...(orderPictures[session] || []), ...saved];
-      if (refused) orderNotices[session] = REFUSED_PICTURE;
-      drawBridge();
-    });
-  }
+  takePictures(typed, findOrderBox(session), drawBridge);
   if (pictures.length) drawPictures(pictures, box, index => {
     pictures.splice(index, 1);
     drawBridge();
@@ -151,8 +136,8 @@ function drawOrders(ship, leading) {
   const { session_id: session, name, listening } = ship, queued = listQueuedOrders(session);
   pauseClicks("queued-orders", queued.map(({ id }) => id));
   redrawElement("queued-orders", [session, queued, ship.in_turn], list => drawQueuedOrders(ship, list));
-  const pictures = (orderPictures[session] || []).map(({ path }) => path);
-  redrawElement("order-box", [session, name, listening, orderNotices[session], leading, pictures, savingPictures[session]], box => drawOrderBox(ship, box, leading));
+  const { pictures, saving, notice } = findOrderBox(session);
+  redrawElement("order-box", [session, name, listening, notice, leading, pictures.map(({ path }) => path), saving], box => drawOrderBox(ship, box, leading));
   const typed = findElement("order-box").querySelector("textarea");
   if (typed) typed.placeholder = `${ship.in_turn ? `Orders for ${name}, at its next tool call` : `Orders for ${name}`}. Paste a screenshot to attach it.`;
 }

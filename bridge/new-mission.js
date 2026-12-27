@@ -1,4 +1,4 @@
-const missionForm = { what: "", name: "", named: false, repos: [], pictures: [], error: "", sending: false, saving: 0 };
+const missionForm = { what: "", name: "", named: false, repos: [], pictures: [], notice: "", sending: false, saving: 0 };
 
 /** A mission's name from the first words of what it's for, until you type one yourself. */
 function suggestMissionName(what) {
@@ -7,39 +7,25 @@ function suggestMissionName(what) {
 }
 
 function openMissionForm() {
-  Object.assign(missionForm, { what: "", name: "", named: false, repos: [], pictures: [], error: "", sending: false });
+  Object.assign(missionForm, { what: "", name: "", named: false, repos: [], pictures: [], notice: "", sending: false });
   drawMissionForm();
   findElement("mission-form").showModal();
   findElement("mission-what").focus();
 }
 
-async function attachMissionPictures(event) {
-  const files = listEventPictures(event);
-  if (!files.length) return;
-  event.preventDefault();
-  const { pictures } = missionForm;
-  missionForm.saving += 1;
-  drawMissionForm();
-  const { saved, refused } = await savePictures(files);
-  missionForm.saving -= 1;
-  pictures.push(...saved);
-  if (refused) missionForm.error = REFUSED_PICTURE;
-  drawMissionForm();
-}
-
 async function startMission() {
   const { what, name, repos, pictures } = missionForm;
   if (!what.trim() || !name.trim() || !repos.length) {
-    missionForm.error = "Say what it's for, give it a name and pick at least one repo.";
+    missionForm.notice = "Say what it's for, give it a name and pick at least one repo.";
     drawMissionForm();
     return;
   }
-  Object.assign(missionForm, { sending: true, error: "" });
+  Object.assign(missionForm, { sending: true, notice: "" });
   drawMissionForm();
   const response = await callBridge("/api/missions", { what, name, repos, attachments: pictures.map(({ path }) => path) }).catch(() => null);
   missionForm.sending = false;
   if (!response?.ok) {
-    missionForm.error = !response ? "The bridge didn't answer. Try again."
+    missionForm.notice = !response ? "The bridge didn't answer. Try again."
       : response.status === 409 ? `A mission called ${name.trim()} is open. Give this one another name.`
       : "The bridge refused that. Reload the page and try again.";
     drawMissionForm();
@@ -95,7 +81,7 @@ function drawMissionForm() {
     drawMissionForm();
   });
 
-  if (missionForm.error) makeElement("p", { class: "form-error", role: "alert", text: missionForm.error }, form);
+  if (missionForm.notice) makeElement("p", { class: "form-error", role: "alert", text: missionForm.notice }, form);
   const actions = makeElement("div", { class: "actions" }, form);
   makeElement("p", { class: "hint", text: "The bridge starts the lead in the background, and it joins the strip within seconds." }, actions);
   makeButton("Cancel", () => form.close(), { "data-field": "cancel-mission" }, actions);
@@ -105,5 +91,4 @@ function drawMissionForm() {
 }
 
 findElement("new-mission").addEventListener("click", openMissionForm);
-for (const kind of ["paste", "drop"]) findElement("mission-form").addEventListener(kind, attachMissionPictures);
-findElement("mission-form").addEventListener("dragover", event => event.preventDefault());
+takePictures(findElement("mission-form"), missionForm, drawMissionForm);

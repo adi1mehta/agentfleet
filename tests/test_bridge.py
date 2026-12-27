@@ -5155,6 +5155,47 @@ def test_a_screenshot_pasted_in_the_order_box_goes_with_the_order(fleet, open_pa
         [picture] = re.findall(r"It still overlaps\n\nScreenshots: (.+)\n", order)
         assert Path(picture).read_bytes() == base64.b64decode(ONE_PIXEL_PNG)
         orders.get_by_role("img").wait_for(state="detached")
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        box.fill("Thanks")
+        box.press("Enter")
+        assert "Screenshots" not in fleet.read_order(waiting)
+
+
+def test_a_screenshot_pasted_in_a_pickers_own_answer_goes_with_that_answer(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
+        card = page.locator("#card")
+        files, name = (card.get_by_role("textbox", name=question["question"]) for question in PICKER["questions"])
+        card.get_by_role("button", name="a.txt").click()
+        files.fill("d.txt")
+        give_picture(files, "drop", "logo.png")
+        card.get_by_role("button", name="Remove logo.png").click()
+        card.get_by_role("button", name="one.txt").click()
+        page.route("**/api/attachments", lambda route: (page.wait_for_timeout(1500), route.continue_()))
+        give_picture(name, "paste")
+        assert card.get_by_role("button", name="Send").is_disabled()
+        name.press("Enter")
+        card.get_by_role("img", name="layout.png").wait_for()
+        page.unroute("**/api/attachments")
+        card.get_by_role("button", name="Open the conversation").click()
+        hails = page.locator("#waiting")
+        give_picture(hails.get_by_role("textbox", name=PICKER["questions"][1]["question"]), "paste", "chart.png")
+        hails.get_by_role("img", name="chart.png").wait_for()
+        page.get_by_role("button", name="Close the conversation").click()
+        card.get_by_role("img", name="chart.png").wait_for()
+        page.route("**/api/attachments", lambda route: route.fulfill(status=200, body="not json"))
+        give_picture(name, "paste", "huge.png")
+        expect_text(card.get_by_role("status"), "The bridge didn't save a screenshot")
+        expect_value(files, "d.txt")
+        card.get_by_role("button", name="Send").click()
+        answers = fleet.read_decision(waiting)["updatedInput"]["answers"]
+        [(picture, _)] = re.findall(r"^one\.txt\n\nScreenshots: (.+), (.+)$", answers["What should the extra file be called?"])
+        assert answers["Which files should I create?"] == "a.txt, d.txt"
+        assert Path(picture).read_bytes() == base64.b64decode(ONE_PIXEL_PNG)
 
 
 def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, open_page):
