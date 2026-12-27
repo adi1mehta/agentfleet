@@ -43,9 +43,11 @@ prepare_fleet_home() {
 }
 
 update_settings() {
-  python3 - "$CLAUDE_DIR/settings.json" "$CLAUDE_DIR/hooks" <<'EOF'
+  python3 - "$CLAUDE_DIR/settings.json" "$CLAUDE_DIR/hooks" "$REPO/bridge" <<'EOF'
 import json, os, sys
 path, hooks_dir = sys.argv[1], sys.argv[2]
+sys.path.insert(0, sys.argv[3])
+import fleet_log
 wanted = [
     ("SessionStart", "compact", "remind-after-compaction.py", 10),
     ("PostToolUse", "Bash", "check-code-style.py", 30),
@@ -84,10 +86,17 @@ for event, matcher, script, timeout in wanted:
     groups.append(group)
     added.append(f"{script} on {event}")
 allowed = settings.setdefault("permissions", {}).setdefault("allow", [])
-for rule in ("Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)", "Bash(agentfleet checklist:*)"):
+commands = ("agentfleet step:*", "agentfleet steps", "agentfleet mission:*", "agentfleet missions", "agentfleet checklist:*")
+# Ships open the screenshots you send from the bridge; Claude Code may check a path before or after following its links.
+screenshots = fleet_log.find_attachments_folder()
+folders = dict.fromkeys((screenshots, os.path.realpath(screenshots)))
+for rule, label in (
+    *((f"Bash({command})", f"permission for {command}") for command in commands),
+    *((f"Read(/{folder}/**)", f"permission to read the bridge's screenshots in {folder}") for folder in folders),
+):
     if rule not in allowed:
         allowed.append(rule)
-        added.append(f"permission for {rule[5:-1]}")
+        added.append(label)
 if added:
     with open(path, "w") as out:
         out.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")

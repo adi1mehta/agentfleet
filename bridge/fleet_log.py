@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import time
 import traceback
 
@@ -129,6 +130,10 @@ def log_error():
             log.write(traceback.format_exc())
     except OSError:
         pass
+
+
+def find_attachments_folder():
+    return os.path.join(tempfile.gettempdir(), "agentfleet-attachments")
 
 
 def open_log():

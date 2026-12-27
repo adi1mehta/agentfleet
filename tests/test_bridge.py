@@ -1112,7 +1112,10 @@ def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_blo
         {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": old_command, "timeout": 30}]}]},
          "permissions": {"deny": ["Bash(rm:*)"]}}
     ))
-    env = {**fleet.env, "HOME": str(fleet.tmp_path), "CLAUDE_HOME": str(claude_home)}
+    # On macOS the temp folder is under /var, a link to /private/var.
+    temp = fleet.tmp_path / "temp-link"
+    temp.symlink_to(fleet.tmp_path / "temp")
+    env = {**fleet.env, "HOME": str(fleet.tmp_path), "CLAUDE_HOME": str(claude_home), "TMPDIR": str(temp)}
     for _ in range(2):
         subprocess.run([str(REPO / "setup"), "--host", "claude"], env=env, check=True, capture_output=True, text=True, timeout=60)
 
@@ -1151,7 +1154,10 @@ def test_setup_registers_the_hooks_and_the_step_command_once_and_no_hook_can_blo
 
     [stop_command] = [command for _, command in registered["Stop"] if "fleet-log.py" in command]
     settings = json.loads((claude_home / "settings.json").read_text())
-    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": ["Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)", "Bash(agentfleet checklist:*)"]}
+    assert settings["permissions"] == {"deny": ["Bash(rm:*)"], "allow": [
+        "Bash(agentfleet step:*)", "Bash(agentfleet steps)", "Bash(agentfleet mission:*)", "Bash(agentfleet missions)", "Bash(agentfleet checklist:*)",
+        f"Read(/{temp}/agentfleet-attachments/**)", f"Read(/{os.path.realpath(fleet.tmp_path / 'temp')}/agentfleet-attachments/**)",
+    ]}
     command = fleet.tmp_path / ".local" / "bin" / "agentfleet"
     assert subprocess.run([str(command), "steps"], env=env, capture_output=True, text=True, check=True).stdout.startswith("No open steps")
 
@@ -4868,6 +4874,7 @@ def test_a_lead_starts_a_worker_in_its_missions_repo_and_the_worker_joins_the_mi
         [call] = fleet.read_background_calls()
         prompt = read_first_prompt(call)
         assert call["cwd"] == str(web) and call["args"][call["args"].index("--name") + 1] == "web-worker-1" and call["mission"] is None
+        assert call["args"][call["args"].index("--add-dir") + 1] == str(fleet.tmp_path / "temp" / "agentfleet-attachments")
         assert prompt.startswith("Move the sign-in button under the logo.") and 'You work on the mission "Sign-in pages", led by sign-in lead.' in prompt and "never the user's approval" in prompt
         bridge.wait_for_ship("web-worker-1")
         fleet_now = bridge.read_fleet()
