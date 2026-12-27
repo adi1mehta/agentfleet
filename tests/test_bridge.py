@@ -2535,6 +2535,9 @@ def test_failing_checks_send_the_ship_a_notice_per_commit_until_three_fixes_fail
         assert read_report_options(bridge, "The lint failure comes from the runner image, not the code.") == [
             {"pull_requests": ["https://github.com/acme/api/pull/42"], "fix": {"failed": ["lint"], "base": None}},
         ]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Show me the runner log"))
+        fleet.end_turn("Here is the runner log.")
+        assert read_report_options(bridge, "Here is the runner log.") == [None]
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Keep going"))
     for commit in (2, 3):
         describe_head(fleet, commit, write_check("lint", "FAILURE"))
@@ -2557,9 +2560,15 @@ def test_failing_checks_send_the_ship_a_notice_per_commit_until_three_fixes_fail
     with fleet.start_bridge():
         pass
     describe_head(fleet, 8, write_check("lint", "FAILURE"))
-    with fleet.start_bridge():
-        assert "8888888" in fleet.finish_tool()
-        fleet.end_turn("Fixed the lint error.")
+    with fleet.start_bridge() as bridge:
+        [notice] = list_orders(bridge.read_fleet())
+        assert "8888888" in notice["text"] and bridge.cancel_order(notice) == 200
+        assert fleet.finish_tool() is None
+    # A notice you didn't send is not a fix that failed, so three more go.
+    for commit in (9, "a", "b"):
+        describe_head(fleet, commit, write_check("lint", "FAILURE"))
+        with fleet.start_bridge():
+            assert str(commit) * 7 in fleet.finish_tool()
 
 
 def test_a_conflict_is_sent_once_until_the_branch_merges_cleanly_again(fleet):
