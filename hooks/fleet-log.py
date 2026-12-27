@@ -154,7 +154,7 @@ def record_page(db, session, event):
 
 
 def start_turn(db, session, cwd):
-    fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None)
+    fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None, background=None)
     fleet_log.clear_prompts(db, session)
     fleet_log.clear_api_errors(db, session)
 
@@ -186,7 +186,9 @@ def record_event(db, event):
         settle_typed_prompt(db, session, event.get("transcript_path"), cwd)
     # A Stop hook can send a ship back to work with no prompt; a background agent's tools say nothing about its turn.
     if name in TOOL_EVENTS and not event.get("agent_id"):
-        fleet_log.save_ship(db, session, status="working", in_turn=True)
+        # A tail of big tool results holds no message, and then the line it showed stays.
+        latest = fleet_log.read_first_line(transcript.read_latest_text(event.get("transcript_path")))[:200]
+        fleet_log.save_ship(db, session, status="working", in_turn=True, **({"working_on": latest} if latest else {}))
     if name == "SessionStart":
         fleet_log.save_ship(db, session, cwd)
         if os.environ.get("AGENTFLEET_MISSION", "").isdigit():
@@ -248,6 +250,8 @@ def record_event(db, event):
             fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
     elif name in ("Stop", "StopFailure"):
         message, tasks = event.get("last_assistant_message") or "", event.get("background_tasks")
+        if name == "Stop":
+            fleet_log.save_ship(db, session, working_on=fleet_log.read_first_line(message)[:200], background=json.dumps(tasks or []))
         # A worker's question about the work goes to its lead as a report, and the lead answers it.
         question = None if fleet_log.check_worker(db, session) else find_question(message)
         fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})

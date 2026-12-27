@@ -20,6 +20,7 @@ ADDED_COLUMNS = (
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
     ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
     ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"), ("briefings", "item_order", "TEXT"),
+    ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -38,6 +39,8 @@ CREATE TABLE IF NOT EXISTS ships (
     orders_returned_at REAL,
     last_order TEXT,
     bridge_order TEXT,
+    working_on TEXT,
+    background TEXT,
     updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
@@ -553,7 +556,8 @@ def describe_ship(ship, messages, pages, mission_id, workers):
     return {
         "session_id": ship["session_id"], "name": ship["name"] or ship["session_id"][:8], "repo": ship["repo"] or "unknown",
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["last_order"] or ""),
-        "in_turn": check_in_turn(ship), "pages": pages, "mission": mission_id, "worker": ship["session_id"] in workers,
+        "in_turn": check_in_turn(ship), "pages": pages,
+        "working_on": strip_markdown(ship["working_on"] or ""), "background": [task.get("description") or task.get("type") for task in json.loads(ship["background"] or "[]")], "mission": mission_id, "worker": ship["session_id"] in workers,
     }
 
 

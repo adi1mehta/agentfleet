@@ -2632,7 +2632,7 @@ def test_time_passing_changes_the_ages_and_leaves_the_open_report_alone(fleet, o
     fleet.send_hook(build_event("Stop", last_assistant_message="Refunds are in."))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         card = page.locator("#card")
-        card.get_by_role("button", name="Refunds are in.").click()
+        card.get_by_role("button", name="Refunds are in.", exact=True).click()
         page.evaluate("getSelection().selectAllChildren(document.querySelector('.said'))")
         page.evaluate("const now = Date.now; Date.now = () => now() + 5 * 60_000")
         card.get_by_text("5 min ago").wait_for()
@@ -2735,7 +2735,7 @@ def test_you_reply_to_a_ship_from_its_mission(fleet, open_page):
         box.press_sequentially("and the changelog")
         box.press("Enter")
         assert fleet.read_order(waiting).endswith("Now the docs\nand the changelog\n")
-        page.locator("#card").get_by_text("Refunds are in.").wait_for(state="detached")
+        page.locator("#card .reports").get_by_text("Refunds are in.").wait_for(state="detached")
         assert page.locator("#card h2").inner_text() == "checkout"
         assert page.locator("#queued-orders > *").count() == 0
 
@@ -5451,6 +5451,47 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
     assert fleet.run_command("checklist", "close", CHECKLIST_LINK)[1] == "No release checklist with that link is pinned.\n"
 
 
+def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wait_on(fleet, open_page):
+    start_mission_reports(fleet)
+    path = fleet.write_transcript(
+        *write_reply(write_text("The account page plan is ready."), message="m0"),
+        write_prompt("Run the tests"),
+        *write_reply(write_text("Running the **focused** tests now.\n\nThey take a minute."), write_tool_call(command="pytest -k accounts"), stop_reason="tool_use"),
+        *write_reply(write_text("Reading the old page."), message="m2", isSidechain=True),
+    )
+    fleet.send_hook(build_event("PreToolUse", tool_name="Bash", tool_input={"command": "pytest -k accounts"}, transcript_path=str(path)))
+    fleet.write_transcript({"type": "file-history-snapshot", "snapshot": "x" * 1_500_000})
+    fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input={"command": "pytest -k accounts"}, tool_response={}, transcript_path=str(path)))
+    running = [
+        {"id": "b1", "type": "shell", "status": "running", "description": "full test suite", "command": "pytest"},
+        {"id": "a1", "type": "subagent", "status": "running", "description": "Review the diff", "agent_type": "general-purpose"},
+        {"id": "m1", "type": "monitor", "status": "running"},
+    ]
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        open_mission(page, "Account pages")
+        page.locator("#rows .overview-title").click()
+        lead, ship = page.locator('[data-field="chip s1"]'), page.locator('[data-field="chip s2"]')
+        expect_text(lead, "Running the focused tests now.")
+        assert "They take a minute" not in lead.inner_text()
+        expect_text(ship, "The accounts endpoint is in.")
+        fleet.end_turn("The suite runs in the background.\n\nI'll report when it's done.", background_tasks=running)
+        expect_text(lead, "Waiting on full test suite, Review the diff, and monitor")
+        assert lead.inner_text().splitlines()[2:] == ["The suite runs in the background.", "Waiting on full test suite, Review the diff, and monitor"]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>"))
+        for _ in range(60):
+            if "Waiting on" not in lead.inner_text():
+                break
+            page.wait_for_timeout(100)
+        assert "Waiting on" not in lead.inner_text()
+        fleet.end_turn("The suite passed.", background_tasks=running[1:2])
+        expect_text(lead, "Waiting on Review the diff")
+        fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+        expect_text(page.locator("#card .reports"), "API Error: Rate limit reached")
+        assert lead.inner_text().splitlines()[2:] == ["The suite passed.", "Waiting on Review the diff"]
+        assert "Waiting on" not in ship.inner_text()
+
+
 def test_a_missions_page_shows_its_briefing_ships_and_waits_and_ends_it(fleet, open_page):
     start_mission_reports(fleet)
     fleet.end_turn("The infra secret is set.", session="s3")
@@ -5467,7 +5508,9 @@ def test_a_missions_page_shows_its_briefing_ships_and_waits_and_ends_it(fleet, o
         card = page.locator("#card")
         page.locator("#rows .overview-title").click()
         expect_text(card, "refunds and their emails")
-        assert card.locator(".ship-chip").all_inner_texts() == ["lead\nLead at web, report in", "accounts-api\nShip at api, report in"]
+        assert card.locator(".ship-chip").all_inner_texts() == [
+            "lead\nLead at web, report in\nThe account page plan is ready.", "accounts-api\nShip at api, report in\nThe accounts endpoint is in.",
+        ]
         page.locator("#rows .row-title", has_text="Revoke the test API key").click()
         assert list_titles(page) == ["Revoke the test API key"]
         card.get_by_role("button", name="Dismiss").click()
