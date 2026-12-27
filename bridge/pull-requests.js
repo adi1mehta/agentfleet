@@ -17,6 +17,18 @@ function drawPullRequestState({ options: details }, parent, describe = label => 
   makeElement("span", { class: `pr-state ${tone}`, text: describe(write(details)) }, parent);
 }
 
+// Three fixes in a row failed, so the bridge stopped sending the ship back and the pull request waits on you.
+const checkFixesUsed = ({ kind, options: details, checks_told: told, fixes_sent: sent }) => kind === "pr" && Boolean(details?.failed?.length) && sent >= 3 && details.head !== told;
+
+/** What the bridge did about failing checks or a conflict: sent the ship back to fix them, or stopped after 3 fixes. */
+function drawFixState(pullRequest, parent) {
+  const { options: details, checks_told: told, conflict_told: conflictTold } = pullRequest;
+  if (!details?.failed?.length && !details?.conflicts) return;
+  const sent = (details.failed.length && details.head === told) || (details.conflicts && conflictTold);
+  const text = checkFixesUsed(pullRequest) ? "Still failing after 3 fixes" : sent ? "Sent to the ship" : "";
+  if (text) makeElement("span", { class: "pr-fix", text }, parent);
+}
+
 function drawGitHubLink({ url }, parent, attrs) {
   return url.startsWith("https://github.com/") && makeElement("a", { href: url, target: "_blank", rel: "noopener", text: "Open on GitHub", ...attrs }, parent);
 }

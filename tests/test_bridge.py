@@ -2508,6 +2508,104 @@ def test_a_reply_that_pushed_to_its_pull_request_opens_it_on_github_and_stays(fl
         card.get_by_role("button", name="Got it").click()
         wait_for_titles(page, "PR 42: Refund part of an order")
 
+def describe_head(fleet, commit, *checks, mergeable="MERGEABLE"):
+    """GitHub's answer for PR 42 at commit `commit` (one digit, repeated): its checks and whether it merges cleanly."""
+    fleet.describe_pull_request(
+        42, "Refund part of an order", headRefName="feat/refunds", headRefOid=str(commit) * 40, baseRefName="main", mergeable=mergeable,
+        statusCheckRollup=list(checks),
+    )
+
+
+def test_failing_checks_send_the_ship_a_notice_per_commit_until_three_fixes_fail(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    describe_head(fleet, 1, write_check("lint", "FAILURE"), write_check("unit-tests", None))
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["orders"] == [] and fleet.finish_tool() is None
+    describe_head(fleet, 1, write_check("lint", "FAILURE"), write_check("unit-tests", "SUCCESS"))
+    with fleet.start_bridge() as bridge:
+        [notice] = list_orders(bridge.read_fleet())
+        told = fleet.finish_tool()
+        assert told == f"{transcript.FIX_NOTICE_INTRODUCTION}\n\n{notice['text']}"
+        assert "https://github.com/acme/api/pull/42" in told and "1111111" in told and "lint" in told and "unit-tests" not in told
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["orders"] == [] and fleet.finish_tool() is None
+        fleet.end_turn("The lint failure comes from the runner image, not the code.")
+        assert read_report_options(bridge, "The lint failure comes from the runner image, not the code.") == [
+            {"pull_requests": ["https://github.com/acme/api/pull/42"], "fix": {"failed": ["lint"], "base": None}},
+        ]
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Keep going"))
+    for commit in (2, 3):
+        describe_head(fleet, commit, write_check("lint", "FAILURE"))
+        with fleet.start_bridge():
+            assert str(commit) * 7 in fleet.finish_tool()
+    describe_head(fleet, 4, write_check("lint", "FAILURE"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        assert fleet.finish_tool() is None
+        expect_text(page.locator("#rows .row", has_text="PR 42").locator(".pr-fix"), "Still failing after 3 fixes")
+        assert page.title() == "(1) Bridge"
+    # Right after a push GitHub lists no checks yet, which is not a commit whose checks passed.
+    describe_head(fleet, 5)
+    with fleet.start_bridge():
+        pass
+    describe_head(fleet, 6, write_check("lint", "FAILURE"))
+    with fleet.start_bridge():
+        assert fleet.finish_tool() is None
+    describe_head(fleet, 7, write_check("lint", "SUCCESS"))
+    with fleet.start_bridge():
+        pass
+    describe_head(fleet, 8, write_check("lint", "FAILURE"))
+    with fleet.start_bridge():
+        assert "8888888" in fleet.finish_tool()
+        fleet.end_turn("Fixed the lint error.")
+
+
+def test_a_conflict_is_sent_once_until_the_branch_merges_cleanly_again(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    describe_head(fleet, 1, write_check("lint", "FAILURE"), mergeable="CONFLICTING")
+    with fleet.start_bridge():
+        told = fleet.finish_tool()
+        assert "lint" in told and "conflicts with main" in told
+        assert fleet.finish_tool() is None
+    for mergeable, told in (("UNKNOWN", None), ("CONFLICTING", None), ("MERGEABLE", None)):
+        describe_head(fleet, 1, mergeable=mergeable)
+        with fleet.start_bridge():
+            assert fleet.finish_tool() is told
+    describe_head(fleet, 1, mergeable="CONFLICTING")
+    with fleet.start_bridge() as bridge:
+        [notice] = list_orders(bridge.read_fleet())
+        assert "conflicts with main" in notice["text"] and "lint" not in notice["text"]
+        assert bridge.cancel_order(notice) == 200
+        assert bridge.cancel_order(notice) == 409
+        assert fleet.finish_tool() is None
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["orders"] == [] and fleet.finish_tool() is None
+    fleet.set_running_sessions()
+    describe_head(fleet, 2, write_check("lint", "FAILURE"))
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_fleet()["orders"] == []
+
+
+def test_a_fix_the_ship_pushes_opens_as_an_update_naming_what_failed(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_head(fleet, 1, write_check("lint", "FAILURE"), mergeable="CONFLICTING")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        told = fleet.read_order(waiting)
+        assert told.startswith(transcript.FIX_NOTICE_INTRODUCTION) and "lint" in told and "conflicts with main" in told
+        expect_text(page.locator("#rows .row", has_text="PR 42").locator(".pr-fix"), "Sent to the ship")
+        push_commit(fleet, api)
+        fleet.end_turn("Merged main, kept both refund columns, and removed the unused import lint flagged.")
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint, and it conflicted with main")
+
+
 def test_the_page_fits_a_laptop_window_and_folds_long_text(fleet, open_page):
     fleet.set_running_sessions(*[(f"s{n}", f"ship-{n}", "/work/projects/api", "idle") for n in range(1, 13)])
     fleet.describe_pull_request(42, "Refund part of an order", body="The description on GitHub.")

@@ -60,9 +60,10 @@ function drawPullRequest(card, actions, pullRequest) {
 
 /** A ship's reply to an order you typed on the bridge, or its update to a pull request, which stays on top until you read it. */
 function drawReply(card, actions, reply, waiting) {
-  const { order, after, pull_requests: urls = [] } = reply.options || {};
+  const { order, after, fix, pull_requests: urls = [] } = reply.options || {};
   const numbers = urls.map(url => url.split("/").pop());
-  const updated = `Update to ${numbers.length === 1 ? "PR" : "PRs"} ${listNames(numbers)}${after ? ` after: ${after}` : ""}`;
+  const fixed = fix && [fix.failed.length && `its checks failed: ${fix.failed.join(", ")}`, fix.base && `it conflicted with ${fix.base}`].filter(Boolean).join(", and ");
+  const updated = `Update to ${numbers.length === 1 ? "PR" : "PRs"} ${listNames(numbers)}${fixed ? ` after ${fixed}` : after ? ` after: ${after}` : ""}`;
   if (order || urls.length) makeElement("p", { class: "kicker", text: order ? `Reply to your order: ${order}` : updated }, card);
   makeElement("div", { class: "said", "data-fold": `report ${reply.id}` }, card).appendChild(formatText(reply.text));
   const facts = urls.length && makeElement("div", { class: "pr-facts" }, card);

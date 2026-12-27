@@ -40,7 +40,7 @@ CONTENT_POLICY = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
-PR_FIELDS = "state,title,headRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
+PR_FIELDS = "state,title,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
 RUNNING_CHECKS = ("", "PENDING", "EXPECTED")
 SHIP_POLL_SECONDS = 5
@@ -87,6 +87,12 @@ CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
     "Otherwise ask the user why it was closed, and clean up to match:"
 )
+CHECKS_NOTICE = (
+    "Checks failed on {url} at commit {commit}: {checks}. Find the cause, fix it and push. If your branch is already past {commit}, "
+    "first see whether its checks still fail. If the failure isn't from the code, such as a flaky test or an outage, say so in your report "
+    "instead of running the checks again."
+)
+CONFLICT_NOTICE = "{url} conflicts with {base}. Fetch, merge the latest {base} from GitHub into your branch, resolve the conflicts, run the tests and push. Never rebase."
 
 
 def read_running_sessions():
@@ -180,7 +186,8 @@ def describe_pull_request(found):
     runs = sorted(found.get("statusCheckRollup") or [], key=lambda check: check.get("startedAt") or "")
     checks = {(check.get("workflowName"), check.get("name") or check.get("context")): check.get("conclusion") or check.get("state") or "" for check in runs}
     return {
-        "branch": found.get("headRefName"), "draft": found.get("isDraft"), "conflicts": found.get("mergeable") == "CONFLICTING", "ready": found.get("mergeStateStatus") == "CLEAN",
+        "branch": found.get("headRefName"), "head": found.get("headRefOid"), "base": found.get("baseRefName"), "draft": found.get("isDraft"),
+        "conflicts": found.get("mergeable") == "CONFLICTING", "mergeable": found.get("mergeable") == "MERGEABLE", "ready": found.get("mergeStateStatus") == "CLEAN",
         "failed": [name for (_, name), result in checks.items() if result in FAILED_CHECKS],
         "passed": sum(result == "SUCCESS" for result in checks.values()),
         "running": sum(result in RUNNING_CHECKS for result in checks.values()),
@@ -417,6 +424,18 @@ class AnswerDesk:
         return 200
 
 
+def write_fix_notice(fixes):
+    lines = [CHECKS_NOTICE.format(url=fix["url"], commit=fix["head"][:7], checks=", ".join(fix["failed"])) for fix in fixes if fix["failed"]]
+    return "\n\n".join(lines + [CONFLICT_NOTICE.format(url=fix["url"], base=fix["base"] or "its base branch") for fix in fixes if fix["conflict"]])
+
+
+def describe_fix_order(session_id, fixes):
+    return {
+        "id": "fix-" + "-".join(str(fix["id"]) for fix in fixes), "session_id": session_id, "step_id": None, "notice": True,
+        "ship": fixes[0]["ship"], "returned": False, "text": write_fix_notice(fixes),
+    }
+
+
 def write_notice(rows, mission):
     own, members = [row for row in rows if not row["member"]], [row for row in rows if row["member"]]
     sections = [
@@ -556,7 +575,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db = fleet_log.open_log()
         state = fleet_log.read_fleet(db)
         orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
-        orders += fleet_log.list_notices(db) + [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
+        orders += fleet_log.list_notices(db) + [describe_fix_order(session_id, fixes) for session_id, fixes in fleet_log.list_fix_notices(db).items()]
+        orders += [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
         state["briefings"] = briefings.list_briefings(db, time.time(), self.server.briefings.list_updating_briefings())
         db.close()
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
@@ -697,6 +717,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
         if notice := fleet_log.take_notice(db, session_id):
             return {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
+        if fixes := fleet_log.take_fix_notice(db, session_id):
+            return {"order": write_fix_notice(fixes), "notice": "fix"}
         if step := fleet_log.take_step_message(db, session_id):
             return {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
         if news := fleet_log.take_worker_news(db, session_id):
@@ -725,6 +747,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 told = fleet_log.mark_notices_told(db, session_id, [int(entry_id) for entry_id in order_id.split("-")[1:]])
             db.close()
             return 200 if told else 409
+        if isinstance(order_id, str) and re.fullmatch(r"fix(-\d{1,18})+", order_id):
+            db = fleet_log.open_log()
+            with db:
+                ids = [int(entry_id) for entry_id in order_id.split("-")[1:]]
+                fixes = [fix for fix in fleet_log.list_fix_notices(db, session_id).get(session_id, []) if fix["id"] in ids]
+                fleet_log.mark_fixes_told(db, fixes, counted=False)
+            db.close()
+            return 200 if fixes else 409
         if isinstance(order_id, str) and (step := re.fullmatch(r"step-(\d{1,18})-[\w-]+", order_id)):
             db = fleet_log.open_log()
             with db:

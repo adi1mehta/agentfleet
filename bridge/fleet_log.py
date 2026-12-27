@@ -9,6 +9,7 @@ import time
 import traceback
 
 BLOCKING_KINDS = ("question", "picker", "permission")
+FIX_LIMIT = 3
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
 # The patterns that clean up a line slow down with the square of its length.
 SUMMARY_SOURCE_LIMIT = 2000
@@ -22,6 +23,8 @@ ADDED_COLUMNS = (
     ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
     ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"), ("briefings", "item_order", "TEXT"), ("briefings", "sections", "TEXT"),
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
+    ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
+    ("ships", "fix_notice", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -264,11 +267,15 @@ def describe_turn(db, session_id):
     ship = read_ship(db, session_id)
     if not ship:
         return None
-    pushed = json.loads(ship["pushed_to"] or "[]")
+    pushed, fix = json.loads(ship["pushed_to"] or "[]"), json.loads(ship["fix_notice"] or "{}")
     rows = db.execute("SELECT url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL ORDER BY id", (session_id,))
-    updated = {"pull_requests": urls} if (urls := [row["url"] for row in rows if row["url"] in pushed]) else {}
+    # A turn a fix notice reached answers it, pushed or not: when the failure isn't the code's, its report says so.
+    urls = [row["url"] for row in rows if row["url"] in pushed or row["url"] in fix.get("pull_requests", [])]
+    updated = {"pull_requests": urls} if urls else {}
     if ship["bridge_order"]:
         return {"order": ship["bridge_order"], **updated}
+    if fix and updated:
+        return {**updated, "fix": {"failed": fix["failed"], "base": fix["base"]}}
     return {**updated, **({"after": ship["typed_order"]} if ship["typed_order"] else {})} if updated else None
 
 
@@ -431,6 +438,52 @@ def restore_messages(db, ids):
 
 def save_pull_request(db, entry_id, title, details):
     db.execute("UPDATE entries SET text = ?, options = ? WHERE id = ?", (title, json.dumps(details), entry_id))
+    # A commit whose checks all passed starts the count of fixes again; GitHub lists no checks at all right after a push.
+    if details["passed"] and not details["failed"] and not details["running"]:
+        db.execute("UPDATE entries SET fixes_sent = 0 WHERE id = ?", (entry_id,))
+    # Only a branch GitHub found mergeable is told of its next conflict; it answers UNKNOWN while it works that out.
+    if details["mergeable"]:
+        db.execute("UPDATE entries SET conflict_told = 0 WHERE id = ?", (entry_id,))
+
+
+def list_fix_notices(db, session_id=None):
+    """The failing checks and conflicts each running ship hasn't been told of, by ship: checks once a commit's have all finished,
+    once per commit and at most FIX_LIMIT times without a commit whose checks pass."""
+    rows = db.execute(
+        "SELECT entries.*, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
+        " WHERE kind = 'pr' AND resolved_at IS NULL AND ships.status != 'left' AND (? IS NULL OR entries.session_id = ?) ORDER BY entries.id",
+        (session_id, session_id),
+    ).fetchall()
+    notices = {}
+    for row in rows:
+        details = json.loads(row["options"] or "{}")
+        head = details.get("head")
+        failed = details.get("failed") if head and head != row["checks_told"] and not details.get("running") and row["fixes_sent"] < FIX_LIMIT else []
+        conflict = bool(details.get("conflicts") and not row["conflict_told"])
+        if failed or conflict:
+            fix = {"id": row["id"], "url": row["url"], "ship": row["ship"], "head": head, "failed": failed or [], "conflict": conflict, "base": details.get("base")}
+            notices.setdefault(row["session_id"], []).append(fix)
+    return notices
+
+
+def take_fix_notice(db, session_id):
+    """Mark what the ship is told, and keep it on the ship so the report that ends the turn says what it answers."""
+    fixes = list_fix_notices(db, session_id).get(session_id, [])
+    if fixes:
+        mark_fixes_told(db, fixes, counted=True)
+        save_ship(db, session_id, fix_notice=json.dumps({
+            "pull_requests": [fix["url"] for fix in fixes], "failed": [name for fix in fixes for name in fix["failed"]],
+            "base": next((fix["base"] for fix in fixes if fix["conflict"]), None),
+        }))
+    return fixes
+
+
+def mark_fixes_told(db, fixes, counted):
+    for fix in fixes:
+        if fix["failed"]:
+            db.execute("UPDATE entries SET checks_told = ?, fixes_sent = fixes_sent + ? WHERE id = ?", (fix["head"], int(counted), fix["id"]))
+        if fix["conflict"]:
+            db.execute("UPDATE entries SET conflict_told = 1 WHERE id = ?", (fix["id"],))
 
 
 def close_pull_request(db, pull_request, state):
@@ -815,7 +868,7 @@ def list_notice_sessions(db):
     """The ships with a notice or a check waiting in the fleet log, so a waiting hook opens the log only for them."""
     return {row["session_id"] for row in [*list_untold_pull_requests(db), *list_untold_steps(db)] if not row["returned"]} | {
         row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]
-    }
+    } | set(list_fix_notices(db))
 
 
 # Missions
