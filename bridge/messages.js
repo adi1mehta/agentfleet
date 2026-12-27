@@ -160,8 +160,24 @@ function drawBriefing(briefing, parent) {
   if (briefing.error) {
     makeElement("p", { class: "hint", text: `Not updated since ${formatClock(briefing.written_at)}: ${briefing.error.replace(/\.$/, "")}. It's tried again at the next update.` }, block);
   } else if (fresh) makeElement("p", { class: "hint", text: briefing.updating ? `Updating with ${newReports}.` : `It takes in ${newReports} at the next update.` }, block);
-  const text = briefing.text.replace(/^[#*\s]*(Your directions|Where it stands)[:*\s]*$/gim, "### $1");
-  makeElement("div", { class: "said" }, block).appendChild(formatText(text));
+  const said = makeElement("div", { class: "said" }, block);
+  makeElement("h3", { text: "Your directions" }, said);
+  for (const status of new Set(briefing.directions.map(({ status }) => status))) drawDirections(briefing, status, said);
+  if (briefing.done_before_today) makeElement("p", { class: "hint", text: `${briefing.done_before_today} done before today.` }, said);
+  makeElement("h3", { text: "Where it stands" }, said);
+  said.appendChild(formatText(briefing.stands));
+}
+
+const FOLDED_STATUSES = ["Done", "Answered"];
+const FOLDS_KEY = "briefingFolds";
+const readFolds = () => JSON.parse(localStorage.getItem(FOLDS_KEY) || "{}");
+
+function drawDirections(briefing, status, parent) {
+  const directions = briefing.directions.filter(direction => direction.status === status);
+  const group = makeElement("details", { open: (readFolds()[status] ?? !FOLDED_STATUSES.includes(status)) && "" }, parent);
+  makeElement("summary", { text: `${status} (${directions.length})` }, group);
+  group.appendChild(formatText(directions.map(({ text }) => `- ${text}`).join("\n")));
+  group.addEventListener("toggle", () => localStorage.setItem(FOLDS_KEY, JSON.stringify({ ...readFolds(), [status]: group.open })));
 }
 
 // The day's summary

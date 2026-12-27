@@ -70,7 +70,8 @@ if answer.get("error"):
     sys.exit(answer["error"])
 reply = {{"type": "result", "is_error": answer.get("is_error", False), "result": answer["result"], "session_id": "one-off"}}
 if "--json-schema" in args and not reply["is_error"]:
-    reply["structured_output"] = {{"briefing": answer["result"], "order": answer.get("order", [])}}
+    briefing = answer["result"] if isinstance(answer["result"], dict) else {{"directions": [], "done_before_today": 0, "stands": answer["result"]}}
+    reply["structured_output"] = {{**briefing, "order": answer.get("order", [])}}
     reply["result"] = json.dumps(reply["structured_output"])
 print(json.dumps(reply))
 """
@@ -1934,11 +1935,11 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     make_page(fleet, "Where the token goes")
     assert fleet.run_command("checklist", "https://github.com/acme/api/issues/9#rotate-the-token")[0] == 0
-    fleet.answer_model("Since you last looked\nThe staging token is set.")
+    fleet.answer_model({"directions": [{"status": "Done", "text": "set the staging token"}], "done_before_today": 0, "stands": "The staging token is set."})
     with fleet.start_bridge(paired=False) as bridge:
         paired = Bridge(bridge.base, bridge.pairing_code)
         assert paired.pair(bridge.pairing_code) == 200
-        paired.wait_for_briefing("Since you last looked\nThe staging token is set.")
+        paired.wait_for_briefing("Your directions\n- **Done**: set the staging token\n\nWhere it stands\nThe staging token is set.")
         [ship] = bridge.read_fleet()["ships"]
         assert (ship["name"], ship["repo"], ship["state"]) == ("checkout", "api", "hailing")
         assert all(word not in bridge.last_body.lower() for word in (b"deploy", b"token", b"payroll"))
@@ -4186,7 +4187,9 @@ def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
 
 # Briefings
 
+BRIEFING_ANSWER = {"directions": [{"status": "In review", "text": "refunds and their emails"}], "done_before_today": 0, "stands": "The refund pull request waits on your review."}
 BRIEFING = "Your directions\n- **In review**: refunds and their emails\n\nWhere it stands\nThe refund pull request waits on your review."
+UPDATED_ANSWER = {"directions": [{"status": "In progress", "text": "refunds for old orders"}], "done_before_today": 0, "stands": "Old orders come next."}
 UPDATED = "Your directions\n- **In progress**: refunds for old orders\n\nWhere it stands\nOld orders come next."
 
 
@@ -4210,7 +4213,7 @@ def start_briefed_ship(fleet, seconds=0):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.end_turn("Refunds are in.")
     fleet.end_turn("The refund emails go out.")
-    fleet.answer_model(BRIEFING, seconds=seconds)
+    fleet.answer_model(BRIEFING_ANSWER, seconds=seconds)
 
 
 def age_fleet_log(fleet, seconds):
@@ -4224,7 +4227,7 @@ def age_fleet_log(fleet, seconds):
 
 def test_a_ships_second_report_of_the_day_starts_its_briefing(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge() as bridge:
         fleet.end_turn("Refunds are in.")
         time.sleep(3)
@@ -4247,7 +4250,7 @@ def test_an_order_a_ship_takes_updates_its_briefing_at_most_every_five_minutes_f
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Refund old orders too"))
         time.sleep(3)
         assert len(fleet.read_model_calls()) == 1
-        fleet.answer_model(UPDATED)
+        fleet.answer_model(UPDATED_ANSWER)
         fleet.age_briefings(6 * 60)
         bridge.wait_for_briefing(UPDATED)
         fleet.age_briefings(6 * 60)
@@ -4262,7 +4265,7 @@ def test_opening_a_ship_with_reports_newer_than_its_briefing_updates_it_now(flee
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
         fleet.end_turn("Old orders can be refunded too.")
-        fleet.answer_model(UPDATED, seconds=2)
+        fleet.answer_model(UPDATED_ANSWER, seconds=2)
         assert Bridge(bridge.base, bridge.pairing_code).update_briefing() == 403
         assert bridge.update_briefing() == 202
         for _ in range(50):
@@ -4282,7 +4285,7 @@ def test_a_prompt_marks_reports_seen_and_keeps_its_briefing(fleet):
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Now do partial refunds"))
         state = bridge.read_fleet()
         fleet.end_turn("Partial refunds work.")
-        fleet.answer_model(UPDATED)
+        fleet.answer_model(UPDATED_ANSWER)
         fleet.age_briefings(6 * 60)
         bridge.wait_for_briefing(UPDATED)
     [briefing] = state["briefings"]
@@ -4294,6 +4297,7 @@ def test_a_new_days_briefing_starts_from_yesterdays_last_briefing(fleet):
     open_pull_request(fleet, 42)
     start_briefed_ship(fleet)
     today = "Your directions\n- **In progress**: partial refunds\n\nWhere it stands\nPartial refund emails go out next."
+    today_answer = {"directions": [{"status": "In progress", "text": "partial refunds"}], "done_before_today": 0, "stands": "Partial refund emails go out next."}
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
         fleet.end_turn("The late refund fix is in.")
@@ -4303,7 +4307,7 @@ def test_a_new_days_briefing_starts_from_yesterdays_last_briefing(fleet):
                 break
             time.sleep(0.1)
         age_fleet_log(fleet, 86400)
-        fleet.answer_model(today)
+        fleet.answer_model(today_answer)
         fleet.end_turn("Partial refunds work.")
         time.sleep(3)
         assert len(fleet.read_model_calls()) == 1
@@ -4321,7 +4325,7 @@ def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
     fleet.file_step()
     fleet.end_turn("Draft PR #42 is up.")
     fleet.end_turn("The refund emails go out.")
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
         set_pull_request_state(fleet, 42)
@@ -4332,7 +4336,7 @@ def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
                 break
             time.sleep(0.1)
         fleet.end_turn("Cleaned up after the merge.")
-        fleet.answer_model(UPDATED)
+        fleet.answer_model(UPDATED_ANSWER)
         fleet.age_briefings(6 * 60)
         bridge.wait_for_briefing(UPDATED)
     prompt = fleet.read_model_calls()[1]["prompt"]
@@ -4360,7 +4364,7 @@ def test_a_failed_update_keeps_the_last_briefing_says_why_and_tries_again_later(
         assert briefing["text"] == BRIEFING and (failure.get("error") or failure["result"]) in briefing["error"]
         time.sleep(3)
         assert len(fleet.read_model_calls()) == 2
-        fleet.answer_model(UPDATED)
+        fleet.answer_model(UPDATED_ANSWER)
         fleet.age_briefings(6 * 60)
         briefing = bridge.wait_for_briefing(UPDATED)
     assert briefing["error"] is None and "Old orders can be refunded too." in fleet.read_model_calls()[2]["prompt"]
@@ -4378,10 +4382,16 @@ def test_a_briefing_the_log_cant_save_waits_for_the_next_update(fleet):
         assert (len(fleet.read_model_calls()), read_briefing(bridge)) == (1, None)
 
 
-def test_a_briefing_previews_where_the_work_stands(fleet):
+def test_a_briefing_lists_directions_by_status_and_previews_where_it_stands(fleet):
     start_briefed_ship(fleet)
-    text = "**Your directions:**\n- **In review**: refunds\n2 done before today.\n\n**Where it stands:**\nThe refund pull request waits on your review. Then emails."
-    fleet.answer_model(text)
+    fleet.answer_model({
+        "directions": [{"status": "Done", "text": "the refund emails"}, {"status": "Waiting on you", "text": "revoke the test key"}, {"status": "In review", "text": "refunds"}],
+        "done_before_today": 2, "stands": "The refund pull request waits on your review. Then emails.",
+    })
+    text = (
+        "Your directions\n- **Waiting on you**: revoke the test key\n- **In review**: refunds\n- **Done**: the refund emails\n2 done before today.\n\n"
+        "Where it stands\nThe refund pull request waits on your review. Then emails."
+    )
     with fleet.start_bridge() as bridge:
         briefing = bridge.wait_for_briefing(text)
     assert briefing["preview"] == "The refund pull request waits on your review."
@@ -4403,7 +4413,7 @@ def test_today_writes_the_days_summary_beside_what_the_log_says(fleet):
     fleet.end_turn("Draft PR #42 is up.")
     fleet.end_turn("The refund emails go out.")
     fleet.end_turn("Search is fixed.", session="s2", cwd="/work/projects/web")
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
         set_pull_request_state(fleet, 42)
@@ -4482,7 +4492,7 @@ def test_reports_count_as_read_once_you_leave_a_mission_with_nothing_waiting_abo
         bridge.wait_for_briefing(BRIEFING)
         expect_text(page.locator("#rows .overview"), "The refund pull request waits on your review.")
         fleet.end_turn("Old orders can be refunded too.")
-        fleet.answer_model(UPDATED, seconds=5)
+        fleet.answer_model(UPDATED_ANSWER, seconds=5)
         expect_text(page.locator(".fleet-group", has_text="checkout").locator(".mark", has=page.locator(".icon.report")), "3")
         expect_text(card.locator(".current"), "Revoke the test API key")
         page.get_by_role("button", name="Today").click()
@@ -4497,7 +4507,7 @@ def test_reports_count_as_read_once_you_leave_a_mission_with_nothing_waiting_abo
         bridge.wait_for_briefing(UPDATED)
         expect_text(card, "Old orders come next.")
         assert "Updating" not in card.inner_text() and "3 since you looked" in card.inner_text()
-        assert (card.locator("[data-report]").count(), card.locator(".reports .said").count()) == (3, 0)
+        assert card.locator("[data-report]").count() == 0 and "not in the briefing" not in card.inner_text()
         page.get_by_role("button", name="Today").click()
         for _ in range(50):
             if not read_report_texts(bridge):
@@ -4508,10 +4518,11 @@ def test_reports_count_as_read_once_you_leave_a_mission_with_nothing_waiting_abo
         open_mission(page)
         expect_text(card, "Briefing of 3 reports today")
         assert "since you looked" not in card.inner_text()
-        card.get_by_role("button", name="Refunds are in.").click()
-        assert card.locator(".reports .said").all_inner_texts() == ["Refunds are in."]
         fleet.end_turn("Partial refunds work.")
         expect_text(card, "It takes in 1 new report at the next update.")
+        expect_text(card, "1 report not in the briefing")
+        card.locator(".reports").get_by_role("button", name="Partial refunds work.").click()
+        assert card.locator(".reports .said").all_inner_texts() == ["Partial refunds work."]
 
 
 def test_a_missions_page_shows_the_reports_its_briefing_leaves_out(fleet, open_page):
@@ -4526,7 +4537,8 @@ def test_a_missions_page_shows_the_reports_its_briefing_leaves_out(fleet, open_p
         open_mission(page, "checkout")
         card = page.locator("#card")
         card.locator("[data-report]", has_text="API Error: Rate limit reached").wait_for()
-        assert card.locator("[data-report]").count() == 3
+        assert card.locator("[data-report]").count() == 1
+        expect_text(card, "1 report not in the briefing")
         open_mission(page, "search")
         for _ in range(50):
             if read_report_texts(bridge) == ["Search is fixed."]:
@@ -5251,7 +5263,7 @@ def test_a_missions_ships_share_one_briefing_of_their_reports_since_each_joined(
     start_mission_reports(fleet)
     fleet.end_turn("The infra secret is set.", session="s3")
     fleet.end_turn("The secret works on staging.", session="s3")
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge() as bridge:
         [mission] = bridge.read_fleet()["missions"]
         calls = wait_for_model_calls(fleet, 2)
@@ -5278,6 +5290,31 @@ def find_message_ids(bridge):
     return {message.get("url") or message["text"]: message["id"] for message in bridge.read_fleet()["messages"] if message["kind"] in ("pr", "step")}
 
 
+GROUPED_BRIEFING_ANSWER = {
+    "directions": [
+        {"status": "Done", "text": "fix the footer ([PR 5](https://github.com/acme/web/pull/5))"},
+        {"status": "Answered", "text": "which files to create"},
+        {"status": "In progress", "text": "split the settings page out"},
+        {"status": "Waiting on you", "text": "set the accounts secret"},
+        {"status": "Agreed, not built", "text": "keep the old endpoint"},
+        {"status": "In review", "text": "build the account pages"},
+        {"status": "Waiting on you", "text": "merge the account pages"},
+    ],
+    "done_before_today": 2, "stands": "The account pages wait on your review.",
+}
+GROUPED_BRIEFING = (
+    "Your directions\n- **Waiting on you**: set the accounts secret\n- **Waiting on you**: merge the account pages\n- **In review**: build the account pages\n"
+    "- **In progress**: split the settings page out\n- **Agreed, not built**: keep the old endpoint\n"
+    "- **Done**: fix the footer ([PR 5](https://github.com/acme/web/pull/5))\n- **Answered**: which files to create\n2 done before today.\n\n"
+    "Where it stands\nThe account pages wait on your review."
+)
+
+
+def read_direction_groups(page):
+    groups = page.locator("#card .briefing details")
+    return [(group.locator("summary").inner_text(), group.evaluate("group => group.open")) for group in groups.all()]
+
+
 def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, open_page):
     fleet.write_transcript(write_prompt("Fix the footer first", timestamp=write_moment(-3600)))
     start_mission_pull_requests(fleet)
@@ -5297,13 +5334,29 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
         ids = find_message_ids(bridge)
         web, api, step = ids["https://github.com/acme/web/pull/7"], ids["https://github.com/acme/api/pull/42"], ids["Set the accounts secret on production"]
         wait_for_titles(page, "Bash: make deploy \\", "PR 42", "PR 7", "Set the accounts secret on production")
-        fleet.answer_model(BRIEFING, order=[web, step, 99999, api, web])
+        fleet.answer_model(GROUPED_BRIEFING_ANSWER, order=[web, step, 99999, api, web])
         fleet.end_turn("The account page plan is ready.", cwd="/work/projects/web")
         [mission] = bridge.read_fleet()["missions"]
-        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        bridge.wait_for_briefing(GROUPED_BRIEFING, mission=mission["id"])
         wait_for_titles(page, "Bash: make deploy \\", "PR 7", "Set the accounts secret on production", "PR 42")
         page.locator("#rows").get_by_role("button", name="Briefing").click()
-        expect_text(page.locator("#card .briefing"), "Where it stands")
+        briefing = page.locator("#card .briefing")
+        expect_text(briefing, "The account pages wait on your review.")
+        assert briefing.locator("h3").all_inner_texts() == ["Your directions", "Where it stands"]
+        assert read_direction_groups(page) == [
+            ("Waiting on you (2)", True), ("In review (1)", True), ("In progress (1)", True), ("Agreed, not built (1)", True), ("Done (1)", False), ("Answered (1)", False),
+        ]
+        assert briefing.locator("details").first.locator("li").all_inner_texts() == ["set the accounts secret", "merge the account pages"]
+        assert "2 done before today." in briefing.inner_text()
+        briefing.get_by_text("Done (1)").click()
+        briefing.get_by_text("Waiting on you (2)").click()
+        assert briefing.get_by_role("link", name="PR 5").get_attribute("href") == "https://github.com/acme/web/pull/5"
+        fleet.end_turn("The settings page is split.", cwd="/work/projects/web")
+        expect_text(briefing, "Briefing of 3 reports today")
+        page.reload()
+        page.locator("#rows").get_by_role("button", name="Briefing").click()
+        expect_text(briefing, "Where it stands")
+        assert [open for _, open in read_direction_groups(page)] == [False, True, True, True, True, False]
     [call] = fleet.read_model_calls()
     assert "--json-schema" in call["args"] and "--no-session-persistence" in call["args"] and "--resume" not in call["args"]
     prompt = call["prompt"]
@@ -5323,7 +5376,7 @@ def test_a_workers_task_from_its_lead_never_counts_as_your_direction(fleet):
             write_prompt("Move the sign-in button under the logo.", timestamp=write_moment()),
             write_prompt(write_order("Keep its old color"), origin={"kind": "task-notification"}, timestamp=write_moment()), session=worker,
         )
-        fleet.answer_model(BRIEFING)
+        fleet.answer_model(BRIEFING_ANSWER)
         fleet.end_turn("The plan is ready.", cwd=str(web))
         fleet.end_turn("The button moved.", session=worker, cwd=str(web))
         [mission] = bridge.read_fleet()["missions"]
@@ -5335,7 +5388,7 @@ def test_a_workers_task_from_its_lead_never_counts_as_your_direction(fleet):
 def test_today_takes_a_missions_briefing_once_and_each_ships_reports_from_before_it_joined(fleet):
     start_mission_reports(fleet)
     fleet.end_turn("The infra secret is set.", session="s3")
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge() as bridge:
         [mission] = bridge.read_fleet()["missions"]
         bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
@@ -5439,7 +5492,7 @@ def test_a_lead_that_vanished_without_ending_hears_nothing(fleet):
 def test_you_send_orders_to_a_missions_lead_from_its_page(fleet, open_page):
     start_mission_reports(fleet)
     lead = start_orders_hook_before_bridge(fleet, "s1")
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         [mission] = bridge.read_fleet()["missions"]
@@ -5540,7 +5593,7 @@ def test_a_missions_page_shows_its_briefing_ships_and_waits_and_ends_it(fleet, o
     start_mission_reports(fleet)
     fleet.end_turn("The infra secret is set.", session="s3")
     fleet.file_step(session="s2")
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         [mission] = bridge.read_fleet()["missions"]
@@ -5588,7 +5641,7 @@ def test_a_ship_in_the_strip_opens_its_missions_page_and_its_conversation(fleet,
 
 def test_a_missions_page_keeps_its_briefing_when_its_lead_joins_another_mission(fleet, open_page):
     start_mission_reports(fleet)
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         [mission] = bridge.read_fleet()["missions"]
@@ -5606,13 +5659,16 @@ def test_a_missions_page_keeps_its_briefing_when_its_lead_joins_another_mission(
 
 def test_a_missions_page_keeps_the_reports_of_a_ship_that_exited(fleet, open_page):
     start_mission_reports(fleet)
-    fleet.answer_model(BRIEFING)
+    fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         [mission] = bridge.read_fleet()["missions"]
         bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        fleet.answer_model(BRIEFING_ANSWER, seconds=10)
+        fleet.end_turn("The accounts endpoint has tests.", session="s2")
         fleet.send_hook(build_event("SessionEnd", session="s2"))
         expect_text(page.locator("#summary"), "2 ships on 2 missions.")
         open_mission(page, "Account pages")
-        expect_text(page.locator("#card"), "The account page plan is ready.")
-        assert "The accounts endpoint is in." in page.locator("#card").inner_text()
+        card = page.locator("#card")
+        expect_text(card, "1 report not in the briefing")
+        assert card.locator("[data-report] .report-title").all_inner_texts() == ["The accounts endpoint has tests."]

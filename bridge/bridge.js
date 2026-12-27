@@ -402,9 +402,9 @@ function drawMissionChips(entry, parent) {
 function drawMissionReports(entry, parent) {
   const briefing = findEntryBriefing(entry), unread = entry.messages.filter(({ kind }) => kind === "report");
   // A briefing covers today's reports since each ship joined, without API errors; the rest still show, since leaving reads them.
-  const reports = briefing ? [...briefing.reports, ...unread.filter(({ id }) => !briefing.reports.some(report => report.id === id))] : unread;
+  const reports = briefing ? [...listNewReports(briefing), ...unread.filter(({ id }) => !briefing.reports.some(report => report.id === id))] : unread;
   if (briefing) drawBriefing(briefing, parent);
-  else if (reports.length) makeElement("h3", { text: `${KINDS.report.describe(reports.length)} since you looked` }, parent);
+  if (reports.length) makeElement("h3", { text: `${KINDS.report.describe(reports.length)} ${briefing ? "not in the briefing" : "since you looked"}` }, parent);
   const list = makeElement("div", { class: "reports" }, parent);
   for (const report of reports) drawReport(report, list);
 }
