@@ -160,7 +160,7 @@ function drawBriefing(briefing, parent) {
   if (briefing.error) {
     makeElement("p", { class: "hint", text: `Not updated since ${formatClock(briefing.written_at)}: ${briefing.error.replace(/\.$/, "")}. It's tried again at the next update.` }, block);
   } else if (fresh) makeElement("p", { class: "hint", text: briefing.updating ? `Updating with ${newReports}.` : `It takes in ${newReports} at the next update.` }, block);
-  const text = briefing.text.replace(/^[#*\s]*(Since you last looked|Where it stands)[:*\s]*$/gim, "### $1");
+  const text = briefing.text.replace(/^[#*\s]*(Your directions|Where it stands)[:*\s]*$/gim, "### $1");
   makeElement("div", { class: "said" }, block).appendChild(formatText(text));
 }
 

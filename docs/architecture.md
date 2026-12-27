@@ -87,20 +87,30 @@ The hook tells a message typed mid-turn from a new prompt with the fleet log and
 
 A turn that would end on a question goes on instead: `fleet-log.py` prints a `block` decision that tells the ship to ask with `AskUserQuestion`, and keeps the reply in `ships.sent_back` until a picker opens or the turn ends. It does so once per question, and leaves the ship in its turn, so a queued order waits for its next tool call, usually the picker, and goes with your answer. A reply that leaves the user a step goes back the same way, for both reasons at once if it has both, unless the ship ran the command in that turn (`ships.used_steps`), waits on an open step, or the command isn't installed. That reply becomes a report as it goes back, so it stays whatever the ship does next, and the ship's closing line is added to it unless you have read it.
 
-## Briefings are model calls the bridge makes, one session per ship or mission and day
+## Briefings are one-off model calls the bridge makes for each ship or mission
 
-`bridge/briefings.py` runs in a thread of `serve.py`. Every two seconds it looks for running ships on no mission, and open missions with a running ship, with reports today that their briefing hasn't taken in. A mission's reports are its ships' since each joined (`mission_members.joined_at`), and its prompts name the ship of each report. A ship or mission is due at once when it has two reports and no briefing yet, or when the page asked for it; otherwise when its last try is 30 minutes old. One call runs at a time, and the log is closed meanwhile, since every hook waits on its write lock.
+`bridge/briefings.py` runs in a thread of `serve.py`. Every two seconds it looks for running ships on no mission, and open missions with a running ship, that have something their briefing hasn't taken in: a report today newer than its `covered_until`, or a ship that started a turn (`ships.status_since` while `working`) after its last try. A mission's reports are its ships' since each joined (`mission_members.joined_at`), and its prompts name the ship of each report and direction. A ship or mission is due at once when it has two reports and no briefing yet, or when the page asked for it; otherwise when its last try is 5 minutes old. One call runs at a time, and the log is closed meanwhile, since every hook waits on its write lock.
 
 | `briefings` column | Holds |
 |---|---|
 | `session_id`, `day` | The ship, or `mission:<id>` for a mission, and the local date |
-| `model_session` | The Claude Code session the updates resume, set only when a call succeeds |
 | `text` | The briefing, empty until the first call succeeds |
+| `item_order` | The open pull requests' and steps' entry ids, as a JSON list, in the order the briefing gives them |
 | `covered_until` | When the newest report it took in was written; adding to a report moves its time, so it is new again |
-| `written_at`, `tried_at` | The last answer, and the last try, which the 30 minutes count from; `tried_at` is saved before each call, so an answer the log can't save still waits 30 minutes |
+| `written_at`, `tried_at` | The last answer, and the last try, which the 5 minutes count from; `tried_at` is saved before each call, so an answer the log can't save still waits 5 minutes |
 | `error` | Why the last try failed, cleared by the next answer |
 
-Each call is `claude -p --tools "" --safe-mode --output-format json` with the rules as its system prompt, on the user's sign-in and default model. The first call of a day starts a session with `--session-id` and a new id, and includes the ship's last briefing from an earlier day, with the reports newer than its `covered_until` and the log's facts since its `written_at`, or else the day's. Later calls use `--resume` with only the reports newer than `covered_until`, plus the pull requests that merged or closed and the steps the ship waits on that were done or closed since `written_at`. Every prompt names the reports the user hasn't seen, so "Since you last looked" covers those. A resumed call that answers `NO CHANGE` keeps the text and moves `covered_until`. A failed call sets only `error`.
+Each call is `claude -p --tools "" --safe-mode --output-format json --no-session-persistence --json-schema <schema>` with the rules as its system prompt, on the user's sign-in and default model; the schema asks for the briefing's text and the item order, which come back as `structured_output`. A prompt holds:
+
+| Part | From |
+|---|---|
+| The last briefing, today's or an earlier day's | `briefings.text` |
+| The user's directions, newest last, each with its ship, time and source | `transcript.list_directions`: each ship's newest 100 prompts, bridge orders and picker answers since it joined, read back from the end of its transcript a page at a time; a worker's typed prompts are its lead's and are left out |
+| The reports newer than the last briefing's `covered_until`, or the day's | `entries` |
+| The open pull requests and steps, each with its entry id as its number | `entries` and `step_waiters` |
+| The pull requests that merged or closed and the steps that were done or closed since the last briefing's `written_at` | `entries` |
+
+A failed call sets only `error`. The page sorts a mission's pull requests and steps by `item_order`, after replies and hails, and puts ids it doesn't name after it; an id that isn't an open item matches nothing.
 
 The calls run in `~/.agentfleet/briefings/`. `claude agents --json` lists them like any session, so `refresh_ships` skips sessions in that folder, and academy's `skills/academy/extract.py` skips their transcripts, whose prompts are agents' reports rather than what the user typed. `POST /api/today` makes one call with `--no-session-persistence`, with each ship's and open mission's briefing and the reports newer than it, a ship's reports from after it joined an open mission going with the mission's, or none when the day had no report, merge, close or done step, and returns the merges, closes and steps from the log beside the model's sentences.
 
