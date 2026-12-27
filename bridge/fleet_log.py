@@ -775,15 +775,15 @@ def find_open_step(db, step_id):
     return next((step for step in list_open_steps(db) if step["id"] == step_id), None)
 
 
-def describe_order_subject(db, session_id, entry_id):
-    """The line an order typed on a card starts with: the step, or the ship's own pull request, report or question it answers."""
+def describe_order_subject(db, entry_id):
+    """The line an order typed on a card starts with: the step, or the ship's pull request, report or question, by its row's title."""
     if step := find_open_step(db, entry_id):
         return f'About step {entry_id}, "{step["text"]}":'
-    row = db.execute("SELECT kind, text, url FROM entries WHERE id = ? AND session_id = ?", (entry_id, session_id)).fetchone()
+    row = db.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
     if row and row["kind"] == "pr":
-        return f'About your pull request "{row["text"]}" ({row["url"]}):' if row["text"] else f"About your pull request {row['url']}:"
+        return f"About your pull request {row['url']}:"
     if row and row["kind"] in ("report", "question"):
-        return f'About your {row["kind"]} "{strip_markdown(read_first_line(row["text"]))[:200]}":'
+        return f'About your {row["kind"]} "{describe_message(row)["title"]}":'
     return None
 
 

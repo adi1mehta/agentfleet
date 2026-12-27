@@ -711,7 +711,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return 400
         db = fleet_log.open_log()
         running = fleet_log.check_ship_running(db, session_id)
-        about = entry_id and fleet_log.describe_order_subject(db, session_id, entry_id)
+        about = entry_id and fleet_log.describe_order_subject(db, entry_id)
         db.close()
         if not (running and self.server.orders.check_listening(session_id)):
             return 409
