@@ -5664,8 +5664,11 @@ def test_a_missions_page_keeps_the_reports_of_a_ship_that_exited(fleet, open_pag
         pair_api(bridge, page)
         [mission] = bridge.read_fleet()["missions"]
         bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        fleet.answer_model(BRIEFING_ANSWER, seconds=10)
+        fleet.end_turn("The accounts endpoint has tests.", session="s2")
         fleet.send_hook(build_event("SessionEnd", session="s2"))
         expect_text(page.locator("#summary"), "2 ships on 2 missions.")
         open_mission(page, "Account pages")
-        expect_text(page.locator("#card"), "The account page plan is ready.")
-        assert "The accounts endpoint is in." in page.locator("#card").inner_text()
+        card = page.locator("#card")
+        expect_text(card, "1 report not in the briefing")
+        assert card.locator("[data-report] .report-title").all_inner_texts() == ["The accounts endpoint has tests."]
