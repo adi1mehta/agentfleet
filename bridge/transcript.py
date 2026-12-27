@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import re
+from datetime import datetime
 
 FIRST_READ_BYTES = 4_000_000
 PAGE_MESSAGES = 40
@@ -176,7 +177,7 @@ def read_record(record):
     prompt = (order and order.group(2)) or read_prompt(record)
     event = None if prompt else EVENT_LABELS.get((record.get("origin") or {}).get("kind"))
     if event or prompt:
-        return [{"kind": "event", "text": event} if event else {"kind": "prompt", "text": prompt}]
+        return [{"kind": "event", "text": event} if event else {"kind": "prompt", "text": prompt, "bridge": bool(order)}]
     return read_answers(record)
 
 
@@ -220,3 +221,22 @@ def read_page(path, before=None, after=None):
         if not start or len(messages) >= PAGE_MESSAGES:
             return build_page(messages, messages[0]["offset"] if start else 0)
         span *= 2
+
+
+def read_moment(at):
+    try:
+        return datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def list_directions(path, since, limit):
+    """The newest prompts, bridge orders and picker answers after `since`, up to `limit`, read back from the end a page at a time."""
+    page = read_page(path)
+    found = []
+    while True:
+        found[:0] = [message for message in page["messages"] if message["kind"] in ("prompt", "answer") and (read_moment(message["at"]) or 0) > since]
+        oldest = read_moment(page["messages"][0]["at"]) if page["messages"] else None
+        if not page["start"] or not page["messages"] or len(found) >= limit or (oldest is not None and oldest <= since):
+            return found[-limit:]
+        page = read_page(path, before=page["start"])
