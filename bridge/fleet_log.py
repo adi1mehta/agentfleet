@@ -447,11 +447,14 @@ def save_pull_request(db, entry_id, title, details):
 
 
 def list_fix_notices(db, session_id=None):
-    """The failing checks and conflicts each running ship hasn't been told of, by ship: checks once a commit's have all finished,
-    once per commit and at most FIX_LIMIT times without a commit whose checks pass."""
+    """The failing checks and conflicts each ship that takes orders hasn't been told of, by ship: checks once a commit's have all finished,
+    once per commit and at most FIX_LIMIT times without a commit whose checks pass. None goes while an API error that ended the ship's
+    last turn is open, since it would wake the ship into the same error; the next turn's start clears it."""
     rows = db.execute(
         "SELECT entries.*, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
-        " WHERE kind = 'pr' AND resolved_at IS NULL AND ships.status != 'left' AND (? IS NULL OR entries.session_id = ?) ORDER BY entries.id",
+        " WHERE kind = 'pr' AND resolved_at IS NULL AND ships.status != 'left' AND ships.orders_hook IS NOT NULL AND (? IS NULL OR entries.session_id = ?)"
+        " AND NOT EXISTS (SELECT 1 FROM entries AS errors WHERE errors.session_id = entries.session_id AND errors.kind = 'report'"
+        " AND errors.resolved_at IS NULL AND json_extract(errors.options, '$.error') IS NOT NULL) ORDER BY entries.id",
         (session_id, session_id),
     ).fetchall()
     notices = {}

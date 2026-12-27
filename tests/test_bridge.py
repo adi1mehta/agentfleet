@@ -2520,6 +2520,7 @@ def test_failing_checks_send_the_ship_a_notice_per_commit_until_three_fixes_fail
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
     open_pull_request(fleet, 42)
+    start_orders_hook_before_bridge(fleet)
     describe_head(fleet, 1, write_check("lint", "FAILURE"), write_check("unit-tests", None))
     with fleet.start_bridge() as bridge:
         assert bridge.read_fleet()["orders"] == [] and fleet.finish_tool() is None
@@ -2572,11 +2573,17 @@ def test_failing_checks_send_the_ship_a_notice_per_commit_until_three_fixes_fail
 
 
 def test_a_conflict_is_sent_once_until_the_branch_merges_cleanly_again(fleet):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
-    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
-    open_pull_request(fleet, 42)
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/api", "busy"))
+    for session, number in (("s1", 42), ("s2", 43)):
+        fleet.send_hook(build_event("UserPromptSubmit", session=session, prompt="Add refunds"))
+        open_pull_request(fleet, number, session=session)
+    start_orders_hook_before_bridge(fleet)
     describe_head(fleet, 1, write_check("lint", "FAILURE"), mergeable="CONFLICTING")
-    with fleet.start_bridge():
+    # search takes no orders from the bridge, so its pull request's failing checks are its own to find.
+    fleet.describe_pull_request(43, "Index refunds", headRefOid="9" * 40, baseRefName="main", statusCheckRollup=[write_check("lint", "FAILURE")])
+    with fleet.start_bridge() as bridge:
+        assert [order["ship"] for order in list_orders(bridge.read_fleet())] == ["checkout"]
+        assert fleet.finish_tool(session="s2") is None
         told = fleet.finish_tool()
         assert "lint" in told and "conflicts with main" in told
         assert fleet.finish_tool() is None
@@ -2593,7 +2600,7 @@ def test_a_conflict_is_sent_once_until_the_branch_merges_cleanly_again(fleet):
         assert fleet.finish_tool() is None
     with fleet.start_bridge() as bridge:
         assert bridge.read_fleet()["orders"] == [] and fleet.finish_tool() is None
-    fleet.set_running_sessions()
+    fleet.set_running_sessions(("s2", "search", "/work/projects/api", "busy"))
     describe_head(fleet, 2, write_check("lint", "FAILURE"))
     with fleet.start_bridge() as bridge:
         assert bridge.read_fleet()["orders"] == []
@@ -2604,9 +2611,15 @@ def test_a_fix_the_ship_pushes_opens_as_an_update_naming_what_failed(fleet, open
     describe_head(fleet, 1, write_check("lint", "FAILURE"), mergeable="CONFLICTING")
     open_pull_request(fleet, 42)
     api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    fleet.send_hook(build_event("StopFailure", error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
     waiting = start_orders_hook_before_bridge(fleet)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
+        # A notice now would wake the ship into the same limit, so it waits until you resume the session.
+        time.sleep(1.5)
+        assert (waiting.poll(), bridge.read_fleet()["orders"]) == (None, [])
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Try again"))
+        fleet.end_turn("Waiting for the checks.")
         told = fleet.read_order(waiting)
         assert told.startswith(transcript.FIX_NOTICE_INTRODUCTION) and "lint" in told and "conflicts with main" in told
         expect_text(page.locator("#rows .row", has_text="PR 42").locator(".pr-fix"), "Sent to the ship")
