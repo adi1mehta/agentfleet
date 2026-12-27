@@ -2426,6 +2426,7 @@ def test_a_turn_that_pushes_to_its_pull_requests_names_them_and_what_started_it(
         push_commit(fleet, api, pushed=False)
         fleet.end_turn("The layout spike is pushed.")
         assert read_report_options(bridge, "The layout spike is pushed.") == [None]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Rename the reason field"))
         fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>The tests finished.</task-notification>"))
         push_commit(fleet, web, command=f"cd {web} && git push -q 2>&1 | grep -i reject", cwd=api, event="PostToolUseFailure")
         push_commit(fleet, api)
@@ -2435,7 +2436,7 @@ def test_a_turn_that_pushes_to_its_pull_requests_names_them_and_what_started_it(
         ]
     set_pull_request_state(fleet, 7)
     with fleet.start_bridge() as bridge:
-        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The layout spike is pushed."]
+        assert list_reports(bridge.read_fleet()) == []
 
 
 def test_an_update_card_says_what_it_answers_and_goes_when_you_open_the_pull_request(fleet, open_page):
