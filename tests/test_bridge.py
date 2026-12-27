@@ -98,6 +98,7 @@ def fleet(tmp_path):
     pr_file = tmp_path / "pr.json"
     pr_file.write_text('{"state": "OPEN"}')
     (tmp_path / "model-answer.json").write_text('{"error": "No model answers in this test."}')
+    (tmp_path / "temp").mkdir()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -105,6 +106,7 @@ def fleet(tmp_path):
         **os.environ,
         "AGENTFLEET_HOME": str(tmp_path / "home"),
         "CLAUDE_HOME": str(tmp_path / "claude"),
+        "TMPDIR": str(tmp_path / "temp"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_AGENTS_FILE": str(agents_file),
         "FAKE_CLAUDE_SECONDS": "0",
@@ -4800,6 +4802,7 @@ def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page)
         assert call["cwd"] == str(web) and prompt.startswith("Fix the sign-in page layout. The button overlaps the logo.") and f"api ({api})" in prompt
         [picture] = re.findall(r"Screenshots: (.+)", prompt)
         assert Path(picture).read_bytes() == base64.b64decode(ONE_PIXEL_PNG)
+        assert Path(picture).parent == fleet.tmp_path / "temp" / "agentfleet-attachments"
 
         page.get_by_role("button", name="New mission").click()
         form.get_by_label("What it's for").fill("Fix the logo")
@@ -5232,7 +5235,7 @@ def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, 
         give_picture(box, "paste", "huge.png")
         expect_text(orders.get_by_role("status"), "The bridge didn't save a screenshot")
         box.press("Enter")
-        assert fleet.read_order(waiting).count("/attachments/") == 2
+        assert fleet.read_order(waiting).count("/agentfleet-attachments/") == 2
 
 
 def start_mission_reports(fleet):

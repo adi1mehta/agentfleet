@@ -13,6 +13,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -240,7 +241,7 @@ def open_pairing_link(link):
 
 
 def find_attachments_folder():
-    return os.path.join(fleet_log.find_fleet_home(), "attachments")
+    return os.path.join(tempfile.gettempdir(), "agentfleet-attachments")
 
 
 def save_attachment(content_type, data):

@@ -109,7 +109,7 @@ New mission at the top opens a form: what the mission is for, its repos, its nam
 |---|---|---|
 | You type what it's for | The form | The name fills in from its first sentence, until you type a name yourself |
 | You pick repos | The form | The repos list every repo a session ran in, newest first. The form shows the folder the lead starts in, the first one you pick, and its first prompt names the others' folders |
-| You paste or drop screenshots | The form | Each is saved in `~/.agentfleet/attachments/`, readable only by you, and shows as a thumbnail with × to remove it. Start mission waits while one is saving. When the bridge refuses one, such as a picture over 11 MB, the form says so and leaves it out |
+| You paste or drop screenshots | The form | Each is saved in `agentfleet-attachments` in the system's temp folder (`$TMPDIR` on macOS), readable only by you, until the computer restarts, and shows as a thumbnail with × to remove it. Start mission waits while one is saving. When the bridge refuses one, such as a picture over 11 MB, the form says so and leaves it out |
 | You press Start mission | The bridge | The mission shows as "Starting" in the strip, and opens. The bridge runs `claude --bg` in the first repo with what you typed, the repos and the screenshots' paths as its first prompt, and the lead joins the mission as its lead within seconds |
 | A mission by that name is open, or something is missing | The form | It says so and starts nothing |
 | Claude Code was never opened in the first repo, or `claude --bg` fails | The reader | The mission says "Its lead didn't start" with why, such as `cd ~/projects/web && claude .` to open the folder once; Dismiss drops it |
