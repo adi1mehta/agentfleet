@@ -19,7 +19,7 @@ ADDED_COLUMNS = (
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
     ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
-    ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"), ("briefings", "item_order", "TEXT"),
+    ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"), ("briefings", "item_order", "TEXT"), ("briefings", "sections", "TEXT"),
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"),
 )
 SCHEMA = """
@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS briefings (
     session_id TEXT NOT NULL,
     day TEXT NOT NULL,
     text TEXT,
+    sections TEXT,
     item_order TEXT,
     covered_until REAL,
     written_at REAL,

@@ -94,13 +94,14 @@ A turn that would end on a question goes on instead: `fleet-log.py` prints a `bl
 | `briefings` column | Holds |
 |---|---|
 | `session_id`, `day` | The ship, or `mission:<id>` for a mission, and the local date |
-| `text` | The briefing, empty until the first call succeeds |
+| `sections` | The model's answer as JSON: `directions`, each with its `status` and `text`, sorted by status in the order `STATUSES` gives; `done_before_today`; and `stands`. Empty until the first call succeeds; a briefing without it is due at once and isn't shown |
+| `text` | The same briefing as Markdown, which the next update and the day's summary read |
 | `item_order` | The open pull requests' and steps' entry ids, as a JSON list, in the order the briefing gives them |
 | `covered_until` | When the newest report it took in was written; adding to a report moves its time, so it is new again |
 | `written_at`, `tried_at` | The last answer, and the last try, which the 5 minutes count from; `tried_at` is saved before each call, so an answer the log can't save still waits 5 minutes |
 | `error` | Why the last try failed, cleared by the next answer |
 
-Each call is `claude -p --tools "" --safe-mode --output-format json --no-session-persistence --json-schema <schema>` with the rules as its system prompt, on the user's sign-in and default model; the schema asks for the briefing's text and the item order, which come back as `structured_output`. A prompt holds:
+Each call is `claude -p --tools "" --safe-mode --output-format json --no-session-persistence --json-schema <schema>` with the rules as its system prompt, on the user's sign-in and default model; the schema asks for the directions, each with a status from `STATUSES`, how many were done before today, where the work stands and the item order, which come back as `structured_output`. A prompt holds:
 
 | Part | From |
 |---|---|

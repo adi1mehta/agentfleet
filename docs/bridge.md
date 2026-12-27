@@ -66,13 +66,13 @@ Once a ship has two reports in a day, the bridge writes it a briefing, one for a
 
 | Part | Says | Comes from |
 |---|---|---|
-| Your directions | One line per thing you asked for, with its status: `Done`, `In review`, `In progress`, `Agreed, not built`, `Waiting on you` or `Answered`, and a link to its pull request. Every one that isn't done, from any day, and those done today; older done ones are a count | The model, from your prompts and the ships' reports |
+| Your directions | One line per thing you asked for, with a link to its pull request, grouped by status in this order: Waiting on you, In review, In progress, Agreed not built, Done, Answered. Each group shows its count and folds; Done and Answered start folded, and a group you open or fold stays that way on every briefing, also after a reload. Every direction that isn't done, from any day, and those done today; older done ones are a count | The model, from your prompts and the ships' reports |
 | Where it stands | What is done, what comes next in order, and what waits on you | The model |
 | Waits on you | The ship's hails, steps and pull requests, each opening where you answer it | The fleet log |
 
 Your directions are what you told the ships: prompts you typed in a ship's terminal, orders you sent from the bridge, and your answers to their pickers, with each question. The bridge reads them from each ship's transcript, the newest 100 of each, since the ship joined the mission. A worker's typed prompts come from its lead, so only your bridge orders and answers to it count.
 
-Under it is every report of the day, folded, one click each. They count as read once you leave a mission whose briefing page you saw; they stay under the briefing, which the Briefing row shows again. Sending the ship a prompt reads them too, and the briefing stays.
+Under it, "2 reports not in the briefing" lists, folded, the reports it hasn't taken in: those newer than its last update, and those from a ship it doesn't cover, such as an API error. The reports it took in are in the briefing and in each ship's conversation. Reports count as read once you leave a mission whose briefing page you saw. Sending the ship a prompt reads them too, and the briefing stays.
 
 | When | What happens |
 |---|---|
