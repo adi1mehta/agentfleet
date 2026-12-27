@@ -13,7 +13,6 @@ import shlex
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -240,8 +239,11 @@ def open_pairing_link(link):
     threading.Thread(target=target, daemon=True).start()
 
 
-def find_attachments_folder():
-    return os.path.join(tempfile.gettempdir(), "agentfleet-attachments")
+def make_attachments_folder():
+    folder = fleet_log.find_attachments_folder()
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    os.chmod(folder, 0o700)
+    return folder
 
 
 def save_attachment(content_type, data):
@@ -252,10 +254,7 @@ def save_attachment(content_type, data):
         return None
     if content_type not in PICTURE_TYPES or not 0 < len(picture) <= PICTURE_BYTES:
         return None
-    folder = find_attachments_folder()
-    os.makedirs(folder, mode=0o700, exist_ok=True)
-    os.chmod(folder, 0o700)
-    path = os.path.join(folder, secrets.token_hex(12) + PICTURE_TYPES[content_type])
+    path = os.path.join(make_attachments_folder(), secrets.token_hex(12) + PICTURE_TYPES[content_type])
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
         file.write(picture)
     return path
@@ -281,9 +280,7 @@ def launch_session(command, folder, variables):
 
 def start_lead(mission_id, name, folder, prompt):
     """Start the lead in the background; its SessionStart hook reads the mission from the variable and claims it."""
-    attachments = find_attachments_folder()
-    os.makedirs(attachments, mode=0o700, exist_ok=True)
-    command = ["claude", "--bg", "--name", f"{name} lead", "--add-dir", attachments, "--", prompt]
+    command = ["claude", "--bg", "--name", f"{name} lead", "--add-dir", make_attachments_folder(), "--", prompt]
     error = launch_session(command, folder, {"AGENTFLEET_MISSION": str(mission_id)})
     if error:
         db = fleet_log.open_log()
@@ -295,7 +292,7 @@ def start_lead(mission_id, name, folder, prompt):
 def start_worker(worker):
     # The worker's SessionStart hook reads the request id from the variable and joins the mission.
     prompt = WORKER_PROMPT.format(task=worker["task"], mission=worker["mission"], lead=worker["lead"])
-    error = launch_session(["claude", "--bg", "--name", worker["name"], "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
+    error = launch_session(["claude", "--bg", "--name", worker["name"], "--add-dir", make_attachments_folder(), "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
     if error:
         db = fleet_log.open_log()
         with db:
@@ -740,7 +737,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         name, what, repos, attachments = (body.get(key) for key in ("name", "what", "repos", "attachments"))
         db = fleet_log.open_log()
         known = {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
-        folder = os.path.realpath(find_attachments_folder())
+        folder = os.path.realpath(fleet_log.find_attachments_folder())
         valid = (
             isinstance(name, str) and 0 < len(name.strip()) <= 200 and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
             and isinstance(repos, list) and repos and all(isinstance(repo, str) and repo in known for repo in repos)
