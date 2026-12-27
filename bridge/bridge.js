@@ -26,21 +26,23 @@ const findShipKey = session => (findShip(session)?.mission ? `m${findShip(sessio
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
 const checkShipMessage = (message, session) => message.kind === "step" ? message.waiters.some(waiter => waiter.session_id === session) : message.session_id === session;
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
-// A reply to your order comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
+// A reply to your order or an update to a pull request comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
 const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
+const checkUpdate = message => message.kind === "report" && Boolean(message.options?.pull_requests?.length);
+const checkCardReport = message => checkReply(message) || checkUpdate(message);
 const checkPinned = (entry, { mission, session_id }) => (mission ? entry.mission?.id === mission : entry.ships.includes(session_id));
 // Ships on one mission can pin the same release checklist, and it shows once.
 const listChecklists = entry => fleet.checklists.filter((checklist, at, all) => checkPinned(entry, checklist) && all.findIndex(other => other.url === checklist.url && checkPinned(entry, other)) === at);
 // Replies and hails come first; the briefing orders pull requests and steps, and those it doesn't name follow by kind.
 const rankItem = (message, order) => {
-  if (checkReply(message)) return -2;
+  if (checkCardReport(message)) return -2;
   if (findKind(message) === "hail") return -1;
   const at = order.indexOf(message.id);
   return at >= 0 ? at : order.length + Object.keys(KINDS).indexOf(findKind(message));
 };
 const listWaits = entry => {
   const order = findEntryBriefing(entry)?.order || [];
-  return (entry?.messages || []).filter(message => message.kind !== "report" || checkReply(message)).sort((a, b) => rankItem(a, order) - rankItem(b, order));
+  return (entry?.messages || []).filter(message => message.kind !== "report" || checkCardReport(message)).sort((a, b) => rankItem(a, order) - rankItem(b, order));
 };
 const MACHINE_PLACE = "/";
 const describePlace = repo => repo === MACHINE_PLACE ? "on this machine" : `at ${repo}`;
@@ -159,7 +161,7 @@ function openShip(key, session) {
 function openMessage(message) {
   lastClear = null;
   Object.assign(view, { mission: findShownMission()?.key || null, open: message, picked: true, overview: false, talking: null, day: null });
-  if (checkReply(message)) openedReports.set(message.id, message);
+  if (checkCardReport(message)) openedReports.set(message.id, message);
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
 }
@@ -168,7 +170,7 @@ function openMessage(message) {
 function chooseCard() {
   const first = listWaits(findShownMission())[0];
   // A reply to your order takes the place of a card the page opened for you, since it is what you wait for.
-  const reply = checkReply(first || {}) && view.open?.id !== first.id && !view.picked;
+  const reply = checkCardReport(first || {}) && view.open?.id !== first.id && !view.picked;
   if (view.day || (view.open && !reply) || view.overview || checkTyping()) return;
   Object.assign(view, { open: first || null, picked: false });
   if (reply) openedReports.set(first.id, first);
@@ -344,7 +346,7 @@ async function stopWorker(ship) {
 }
 
 function drawRow(message, container) {
-  const row = makeElement("div", { class: "row", "data-open": view.open?.id === message.id && "", "data-reply": checkReply(message) && "" }, container);
+  const row = makeElement("div", { class: "row", "data-open": view.open?.id === message.id && "", "data-reply": checkCardReport(message) && "" }, container);
   makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
   const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
   const text = makeElement("span", { class: "row-text" }, title);
@@ -352,7 +354,7 @@ function drawRow(message, container) {
   if (message.preview) text.append(` ${message.preview}`);
   makeAge(message.created_at, title);
   const source = makeElement("div", { class: "row-source" }, row);
-  makeElement("span", { text: `${message.kind === "step" ? `Step ${message.id} · ` : checkReply(message) ? "Reply · " : ""}${describeSource(message)}` }, source);
+  makeElement("span", { text: `${message.kind === "step" ? `Step ${message.id} · ` : checkReply(message) ? "Reply · " : checkUpdate(message) ? "Update · " : ""}${describeSource(message)}` }, source);
   if (message.kind !== "pr") return;
   drawPullRequestState(message, source);
   drawGitHubLink(message, source, { class: "row-link", text: "GitHub ↗", "aria-label": `${message.title} on GitHub` });
@@ -477,10 +479,10 @@ function drawBridge() {
   chooseCard();
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
-  const hails = countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1];
+  const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(checkUpdate).length;
   const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY).length;
   const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} on ${missions} ${missions === 1 ? "mission" : "missions"}.`;
-  document.title = hails ? `(${hails}) Bridge` : "Bridge";
+  document.title = calls ? `(${calls}) Bridge` : "Bridge";
   findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
   for (const id of ["today", "new-mission"]) findElement(id).hidden = !fleet.paired;
   findElement("today").setAttribute("aria-pressed", String(Boolean(view.day)));

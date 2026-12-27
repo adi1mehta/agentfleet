@@ -21,7 +21,7 @@ ADDED_COLUMNS = (
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
     ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
     ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"), ("briefings", "item_order", "TEXT"), ("briefings", "sections", "TEXT"),
-    ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"),
+    ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS ships (
     orders_returned_at REAL,
     last_order TEXT,
     bridge_order TEXT,
+    typed_order TEXT,
+    pushed_to TEXT,
     working_on TEXT,
     background TEXT,
     updated_at REAL NOT NULL
@@ -245,6 +247,52 @@ def find_pull_request_mention(url, text):
     return re.search(rf"{re.escape(url)}(?!\d)|(?<![\w/-]){re.escape(repo)}#{number}\b", text)
 
 
+def note_pushed_branches(db, session_id, branches):
+    """Note the ship's open pull requests on the branches it pushed, for the report that ends its turn."""
+    ship = read_ship(db, session_id)
+    pushed = json.loads(ship["pushed_to"] or "[]") if ship else []
+    for row in db.execute("SELECT url, options FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL", (session_id,)).fetchall():
+        repo = "/".join(row["url"].split("/")[-4:-2]).lower()
+        if (repo, json.loads(row["options"] or "{}").get("branch")) in branches and row["url"] not in pushed:
+            pushed.append(row["url"])
+    if pushed:
+        save_ship(db, session_id, pushed_to=json.dumps(pushed))
+
+
+def describe_turn(db, session_id):
+    """What the report that ends a turn answers: your order on the bridge, or the pull requests it pushed to and the prompt you typed."""
+    ship = read_ship(db, session_id)
+    if not ship:
+        return None
+    pushed = json.loads(ship["pushed_to"] or "[]")
+    rows = db.execute("SELECT url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL ORDER BY id", (session_id,))
+    updated = {"pull_requests": urls} if (urls := [row["url"] for row in rows if row["url"] in pushed]) else {}
+    if ship["bridge_order"]:
+        return {"order": ship["bridge_order"], **updated}
+    return {**updated, **({"after": ship["typed_order"]} if ship["typed_order"] else {})} if updated else None
+
+
+def add_report(db, session_id, text, options):
+    """Add a turn's report; an update to a pull request takes the card of the ship's older update to it."""
+    for url in (options or {}).get("pull_requests", []):
+        drop_update(db, session_id, url)
+    add_entry(db, session_id, "report", text, options=options)
+
+
+def drop_update(db, session_id, url):
+    """Take the pull request off the ship's open reports; one left updating none stays as a plain report."""
+    rows = db.execute("SELECT id, options FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL AND options IS NOT NULL", (session_id,))
+    for row in rows.fetchall():
+        options = json.loads(row["options"])
+        if url not in options.get("pull_requests", []):
+            continue
+        options["pull_requests"].remove(url)
+        if not options["pull_requests"]:
+            del options["pull_requests"]
+            options.pop("after", None)
+        db.execute("UPDATE entries SET options = ? WHERE id = ?", (json.dumps(options) if options else None, row["id"]))
+
+
 def find_bare_mention(url, text):
     return re.search(rf"(?<![\w#/-])#{url.split('/')[-1]}\b", text)
 
@@ -389,10 +437,11 @@ def close_pull_request(db, pull_request, state):
     """Clear a pull request that merged or closed, with the reports that name it. Its ship is told, and so is its mission's lead,
     unless no hook of theirs waits for orders."""
     session_id = pull_request["session_id"]
-    reports = db.execute("SELECT id, text FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (session_id,)).fetchall()
+    reports = db.execute("SELECT id, text, options FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (session_id,)).fetchall()
     mentions = [
         report["id"] for report in reports
         if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])
+        or pull_request["url"] in json.loads(report["options"] or "{}").get("pull_requests", [])
     ]
     clear_messages(db, mentions)
     ship, now = read_ship(db, session_id), time.time()
