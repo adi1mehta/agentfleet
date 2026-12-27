@@ -28,14 +28,14 @@ The column on the left belongs to the mission you opened, else the one whose car
 
 | Row | Shows | Order |
 |---|---|---|
-| Briefing | The first sentence of the mission's briefing, else how many reports came since you looked, else its lead's last order; clicking it shows the briefing in the reader | Always first |
+| Briefing | The first sentence of where the mission's briefing says it stands, else how many reports came since you looked, else its lead's last order; clicking it shows the briefing in the reader | Always first |
 | Reply | A ship's report that answers an order you sent from the bridge | First among the items |
 | Hail | A picker, permission prompt, question or worker request | Then hails |
-| Docking request | A pull request, with how it stands and a "GitHub ↗" link that opens it in a new tab | Then pull requests |
-| Step | Something only you can do, with its number, as "Step 12 · checkout at api" | Then steps |
+| Docking request | A pull request, with how it stands and a "GitHub ↗" link that opens it in a new tab | Then pull requests and steps, in the briefing's order |
+| Step | Something only you can do, with its number, as "Step 12 · checkout at api" | |
 | Release checklist | The link a ship pinned with `agentfleet checklist '<link>'`, with "Open ↗", which opens it in a new tab, and Dismiss. It doesn't count as waiting on you and never opens in the reader | Last, once per link however many of the mission's ships pinned it |
 
-Within each kind, what waits longest comes first, except replies, newest first. Clicking a row opens it in the reader; the open one is highlighted. Reports other than replies don't get rows: the briefing shows them.
+The briefing's model call also returns the order to take the mission's open pull requests and steps in, a step after the pull request it waits on. Items it doesn't name, such as a pull request opened since it was written, follow it: pull requests, then steps. Without a briefing, pull requests come before steps. Within each kind, what waits longest comes first, except replies, newest first. Clicking a row opens it in the reader; the open one is highlighted. Reports other than replies don't get rows: the briefing shows them.
 
 ## Opening a mission puts its first item in the reader
 
@@ -60,29 +60,30 @@ The order box under the reader sends to the card's ship, or with no card to the 
 - **Undo** shows under the list after you dismiss a message, until you open another message. It puts the message back and opens it again, also after the reader moved on to the next mission, unless you went to another message or mission meanwhile.
 - **"Open the conversation"** puts the ship's conversation in the reader, with its hails at the end, beside the list.
 
-## A briefing folds a ship's reports of the day into one
+## A briefing tracks what you asked for and where the work stands
 
-Once a ship has two reports in a day, the bridge writes it a briefing, and the Briefing row at the top of its mission's list shows the briefing's first sentence. The briefing page shows:
+Once a ship has two reports in a day, the bridge writes it a briefing, one for a whole mission, and the Briefing row at the top of its list shows the first sentence of where it stands. The briefing page shows:
 
 | Part | Says | Comes from |
 |---|---|---|
-| Since you last looked | What the reports you haven't seen, and the fleet log, changed | The model |
-| Where it stands | What is done, what is in progress and what it waits on | The model |
+| Your directions | One line per thing you asked for, with its status: `Done`, `In review`, `In progress`, `Agreed, not built`, `Waiting on you` or `Answered`, and a link to its pull request. Every one that isn't done, from any day, and those done today; older done ones are a count | The model, from your prompts and the ships' reports |
+| Where it stands | What is done, what comes next in order, and what waits on you | The model |
 | Waits on you | The ship's hails, steps and pull requests, each opening where you answer it | The fleet log |
+
+Your directions are what you told the ships: prompts you typed in a ship's terminal, orders you sent from the bridge, and your answers to their pickers, with each question. The bridge reads them from each ship's transcript, the newest 100 of each, since the ship joined the mission. A worker's typed prompts come from its lead, so only your bridge orders and answers to it count.
 
 Under it is every report of the day, folded, one click each. They count as read once you leave a mission whose briefing page you saw; they stay under the briefing, which the Briefing row shows again. Sending the ship a prompt reads them too, and the briefing stays.
 
 | When | What happens |
 |---|---|
 | A ship's second report of the day arrives | The bridge starts its briefing; one report alone shows as itself |
-| More reports arrive | The briefing is rewritten at most every 30 minutes, and only when new reports came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
+| A ship ends a turn, or takes a prompt or an order | The briefing is rewritten at most every 5 minutes, and only when something came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
 | You open its mission while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
-| The new reports change nothing you need, such as notes that the ship waits for its tests | The briefing stays as it was |
 | A pull request of the ship merges or closes, or a step it waits on is done or closed | The next update gets it from the fleet log |
-| A new day starts | Today's briefing starts from yesterday's last one and takes in the reports, merges and steps that came after it, so open work carries over; until a ship has two reports today, its reports show as themselves |
-| The model call fails, offline or at your plan's limit | The last briefing stays with "Not updated since 10:30" and why; it's tried again 30 minutes later, or when you open it |
+| A new day starts | Today's briefing starts from yesterday's last one, so directions that aren't done carry over; until a ship has two reports today, its reports show as themselves |
+| The model call fails, offline or at your plan's limit | The last briefing stays with "Not updated since 10:30" and why; it's tried again 5 minutes later, or when you open it |
 
-The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each ship, or each mission, has one model session a day, resumed with only its new reports. A mission still starting gets none until its lead joins; its page lists its ships' unread reports. A briefing knows only what the reports and the log say, and may repeat words a report quotes, such as a pull request description; it goes only to the paired page.
+The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each update is one call with the last briefing and what came after it, so a busy day doesn't grow one long session. A mission still starting gets none until its lead joins; its page lists its ships' unread reports. A briefing knows only what your directions, the reports and the log say, and may repeat words they quote, such as a pull request description; it goes only to the paired page.
 
 ## A mission shows the sessions on one piece of work as one
 
