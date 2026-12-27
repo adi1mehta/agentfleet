@@ -26,8 +26,9 @@ PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
 CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
 GIT_PUSH = re.compile(r"(?:^|[;&|(])[ \t]*git(?:[ \t]+-C[ \t]+(?P<folder>[^\s;&|()<>]+)|[ \t]+-c[ \t]+\S+)*[ \t]+push\b", re.M)
 GITHUB_REPO = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+PUSH_REFLOG = re.compile(r"@\{(\d+)\}\|update by push\s*$")
 COMMAND_ENDS = "();<>|&\n"
-NEW_PR_SECONDS = 600
+RECENT_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
 TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
 TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pattern", "query")
@@ -112,7 +113,7 @@ def look_up_pull_request(command, cwd):
         return None
     url = str(pull_request.get("url"))
     # A line that only mentions `gh pr create`, as in a heredoc, finds an older pull request of the branch.
-    return url if pull_request.get("state") == "OPEN" and age < NEW_PR_SECONDS and PR_URL.fullmatch(url) else None
+    return url if pull_request.get("state") == "OPEN" and age < RECENT_SECONDS and PR_URL.fullmatch(url) else None
 
 
 def find_command_folder(command, start, cwd):
@@ -156,15 +157,19 @@ def record_page(db, session, event):
 
 
 def read_pushed_branch(folder):
-    """The GitHub repo and branch HEAD went to, when its upstream holds it: a refused push leaves HEAD ahead."""
+    """The GitHub repo and branch HEAD just went to. A refused push leaves HEAD ahead of its upstream, and one that sent
+    nothing, like a `git push` line in a heredoc, leaves the upstream's newest reflog entry an older push."""
     try:
         run = lambda *args: subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=5, check=True).stdout
         head, upstream, name = run("rev-parse", "HEAD", "@{upstream}", "--abbrev-ref", "@{upstream}").split()
+        pushed = PUSH_REFLOG.search(run("reflog", "show", "-1", "--date=unix", "--format=%gd|%gs", "@{upstream}"))
         remote, _, branch = name.partition("/")
         repo = GITHUB_REPO.search(run("remote", "get-url", remote).strip())
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return (repo.group(1).lower(), branch) if repo and head == upstream else None
+    if not (repo and pushed and head == upstream and time.time() - int(pushed.group(1)) < RECENT_SECONDS):
+        return None
+    return repo.group(1).lower(), branch
 
 
 def record_pushes(db, session, event):

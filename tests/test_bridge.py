@@ -2376,7 +2376,7 @@ def make_checkout(fleet, folder, repo, branch):
         run_git(checkout, "config", *setting)
     run_git(checkout, "remote", "add", "origin", f"git@github.com:{repo}.git")
     run_git(checkout, "commit", "-q", "--allow-empty", "-m", "Start")
-    run_git(checkout, "push", "-q", "-u", "origin", branch)
+    subprocess.run(["git", "-C", str(checkout), "push", "-q", "-u", "origin", branch], env={**os.environ, "GIT_COMMITTER_DATE": "2026-12-01T09:00:00Z"}, check=True)
     return checkout
 
 
@@ -2384,9 +2384,10 @@ def run_git(checkout, *args):
     return subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True, check=True)
 
 
-def push_commit(fleet, checkout, command="git push -q", cwd=None, pushed=True, event="PostToolUse", session="s1"):
+def push_commit(fleet, checkout, command="git push -q", cwd=None, pushed=True, event="PostToolUse", session="s1", commit=True):
     """A ship commits and runs `git push -q`, which prints nothing of where it went; `pushed=False` is a push GitHub refused."""
-    run_git(checkout, "commit", "-q", "--allow-empty", "-m", "Change")
+    if commit:
+        run_git(checkout, "commit", "-q", "--allow-empty", "-m", "Change")
     if pushed:
         run_git(checkout, "push", "-q")
     result = {"tool_response": {"stdout": "", "stderr": "", "interrupted": False}} if event == "PostToolUse" else {"error": "Exit code 1"}
@@ -2424,6 +2425,7 @@ def test_a_turn_that_pushes_to_its_pull_requests_names_them_and_what_started_it(
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Try the new layout on a branch"))
         push_commit(fleet, spike)
         push_commit(fleet, api, pushed=False)
+        push_commit(fleet, web, commit=False)
         fleet.end_turn("The layout spike is pushed.")
         assert read_report_options(bridge, "The layout spike is pushed.") == [None]
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Rename the reason field"))
