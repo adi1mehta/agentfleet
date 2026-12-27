@@ -24,6 +24,8 @@ import waiting  # noqa: E402
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
 CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
+GIT_PUSH = re.compile(r"(?:^|[;&|(])[ \t]*git(?:[ \t]+-C[ \t]+(?P<folder>[^\s;&|()<>]+)|[ \t]+-c[ \t]+\S+)*[ \t]+push\b", re.M)
+GITHUB_REPO = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 COMMAND_ENDS = "();<>|&\n"
 NEW_PR_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
@@ -113,9 +115,9 @@ def look_up_pull_request(command, cwd):
     return url if pull_request.get("state") == "OPEN" and age < NEW_PR_SECONDS and PR_URL.fullmatch(url) else None
 
 
-def find_create_folder(command, cwd):
-    folders = CD.findall(command, 0, PR_CREATE.search(command).start())
-    return os.path.expanduser(folders[-1]) if folders else cwd
+def find_command_folder(command, start, cwd):
+    folders = CD.findall(command, 0, start)
+    return os.path.join(cwd or "", os.path.expanduser(folders[-1])) if folders else cwd
 
 
 def record_pull_request(db, session, event):
@@ -126,7 +128,7 @@ def record_pull_request(db, session, event):
     if not match:
         # Ask GitHub with no transaction open: every other session's hook waits on the write lock meanwhile.
         db.commit()
-    url = match.group(0) if match else look_up_pull_request(command, find_create_folder(command, event.get("cwd")))
+    url = match.group(0) if match else look_up_pull_request(command, find_command_folder(command, PR_CREATE.search(command).start(), event.get("cwd")))
     if not url:
         return
     if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
@@ -151,6 +153,29 @@ def record_page(db, session, event):
         if isinstance(page, dict) and page.keys() >= {"url", "version"}:
             fleet_log.save_page(db, session, str(page["url"]), page.get("title") and str(page["title"])[:200])
             return
+
+
+def read_pushed_branch(folder):
+    """The GitHub repo and branch HEAD went to, when its upstream holds it: a refused push leaves HEAD ahead."""
+    try:
+        run = lambda *args: subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=5, check=True).stdout
+        head, upstream, name = run("rev-parse", "HEAD", "@{upstream}", "--abbrev-ref", "@{upstream}").split()
+        remote, _, branch = name.partition("/")
+        repo = GITHUB_REPO.search(run("remote", "get-url", remote).strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return (repo.group(1).lower(), branch) if repo and head == upstream else None
+
+
+def record_pushes(db, session, event):
+    """Note the pull requests a `git push` updated, asking git where it went, since `-q` and pipes hide what it printed."""
+    command, cwd = str(event.get("tool_input", {}).get("command", "")), event.get("cwd") or ""
+    pushes = list(GIT_PUSH.finditer(command))
+    if not pushes:
+        return
+    db.commit()
+    branches = {read_pushed_branch(os.path.join(find_command_folder(command, push.start(), cwd), push["folder"] or "")) for push in pushes}
+    fleet_log.note_pushed_branches(db, session, branches - {None})
 
 
 def start_turn(db, session, cwd):
@@ -207,8 +232,10 @@ def record_event(db, event):
                 fleet_log.save_ship(db, session, cwd, queue_offset=os.path.getsize(event["transcript_path"]))
         else:
             start_turn(db, session, cwd)
+        typed_order = fleet_log.read_first_line(event.get("prompt", ""))[:200] if typed else None
+        fleet_log.save_ship(db, session, typed_order=typed_order)
         if typed:
-            fleet_log.save_ship(db, session, last_order=fleet_log.read_first_line(event.get("prompt", ""))[:200], bridge_order=None)
+            fleet_log.save_ship(db, session, last_order=typed_order, bridge_order=None)
             fleet_log.resolve_entries(db, session, ("question", "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
@@ -239,6 +266,8 @@ def record_event(db, event):
                 fleet_log.resolve_entries(db, session, ("question",))
         fleet_log.resolve_request(db, fleet_log.make_request_key(session, tool_name, tool_input))
         fleet_log.resolve_unkeyed_entries(db, session, ("permission",))
+        if event.get("tool_name") == "Bash":
+            record_pushes(db, session, event)
         if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
         elif name == "PostToolUse":
@@ -260,14 +289,16 @@ def record_event(db, event):
         reasons = [QUESTION_REASON] if question else []
         if check_step_left(message) and not fleet_log.check_steps_used(db, session) and shutil.which("agentfleet"):
             reasons.append(STEP_REASON)
-        reply_options = {"order": ship["bridge_order"]} if (ship := fleet_log.read_ship(db, session)) and ship["bridge_order"] else None
+        report_options = fleet_log.describe_turn(db, session)
         if name == "Stop" and reasons and waiting.check_terminal_session() and sent_back is None:
             # Report a reply with a step now, so it stays whatever the ship does next; a question's reply gives way to its picker.
             if STEP_REASON in reasons:
-                fleet_log.add_entry(db, session, "report", message, options=reply_options)
+                fleet_log.add_report(db, session, message, report_options)
             fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back="" if STEP_REASON in reasons else message)
             return "\n\n".join(reasons)
-        fleet_log.save_ship(db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None, queue_offset=None, bridge_order=None)
+        fleet_log.save_ship(
+            db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None, queue_offset=None, bridge_order=None, typed_order=None, pushed_to=None,
+        )
         if name == "StopFailure":
             fleet_log.return_orders(db, session)
         # The error is a report of its own, since the ship's next turn clears it and not the reply that went back.
@@ -280,7 +311,7 @@ def record_event(db, event):
             fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
         elif (sent_back or message.strip()) and not (sent_back == "" and fleet_log.extend_last_report(db, session, message)):
-            fleet_log.add_entry(db, session, "report", f"{sent_back or ''}\n\n{message}".strip(), options=reply_options)
+            fleet_log.add_report(db, session, f"{sent_back or ''}\n\n{message}".strip(), report_options)
     elif name == "SessionEnd":
         fleet_log.save_ship(db, session, orders_hook=None)
         fleet_log.mark_ship_left(db, session)

@@ -2367,6 +2367,138 @@ def test_a_reply_to_your_order_opens_as_its_missions_first_card(fleet, open_page
         assert [report["options"] for report in list_reports(bridge.read_fleet())] == [None]
 
 
+def make_checkout(fleet, folder, repo, branch):
+    """A checkout on `branch` whose origin is `repo` on GitHub, and whose pushes go to a folder standing in for it."""
+    checkout, remote = fleet.tmp_path / "checkouts" / folder, fleet.tmp_path / "github" / f"{folder}.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", branch, str(checkout)], check=True)
+    for setting in (("user.name", "Ship"), ("user.email", "ship@example.com"), (f"url.{remote}.pushInsteadOf", f"git@github.com:{repo}.git")):
+        run_git(checkout, "config", *setting)
+    run_git(checkout, "remote", "add", "origin", f"git@github.com:{repo}.git")
+    run_git(checkout, "commit", "-q", "--allow-empty", "-m", "Start")
+    run_git(checkout, "push", "-q", "-u", "origin", branch)
+    return checkout
+
+
+def run_git(checkout, *args):
+    return subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True, check=True)
+
+
+def push_commit(fleet, checkout, command="git push -q", cwd=None, pushed=True, event="PostToolUse", session="s1"):
+    """A ship commits and runs `git push -q`, which prints nothing of where it went; `pushed=False` is a push GitHub refused."""
+    run_git(checkout, "commit", "-q", "--allow-empty", "-m", "Change")
+    if pushed:
+        run_git(checkout, "push", "-q")
+    result = {"tool_response": {"stdout": "", "stderr": "", "interrupted": False}} if event == "PostToolUse" else {"error": "Exit code 1"}
+    fleet.send_hook(build_event(event, session=session, cwd=str(cwd or checkout), tool_name="Bash", tool_input={"command": command}, **result))
+
+
+def wait_for_pull_request_titles(bridge, *titles):
+    for _ in range(50):
+        if [pull_request["text"] for pull_request in list_pull_requests(bridge.read_fleet())] == list(titles):
+            return
+        time.sleep(0.1)
+    assert [pull_request["text"] for pull_request in list_pull_requests(bridge.read_fleet())] == list(titles)
+
+
+def read_report_options(bridge, text):
+    return [report["options"] for report in list_reports(bridge.read_fleet()) if report["text"] == text]
+
+
+def test_a_turn_that_pushes_to_its_pull_requests_names_them_and_what_started_it(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(7, "Refund part of an order", headRefName="feat/refunds")
+    fleet.describe_pull_request(8, "Email the refund", headRefName="feat/refund-email")
+    open_pull_request(fleet, 7)
+    open_pull_request(fleet, 8, cwd="/work/projects/web")
+    api, web = make_checkout(fleet, "api", "acme/api", "feat/refunds"), make_checkout(fleet, "web", "Acme/Web", "feat/refund-email")
+    spike = make_checkout(fleet, "web-spike", "acme/web", "feat/refunds")
+    with fleet.start_bridge() as bridge:
+        wait_for_pull_request_titles(bridge, "Refund part of an order", "Email the refund")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Make refunds take a reason\nand log it"))
+        push_commit(fleet, api)
+        fleet.end_turn("Refunds take a reason now.")
+        assert read_report_options(bridge, "Refunds take a reason now.") == [
+            {"pull_requests": ["https://github.com/acme/api/pull/7"], "after": "Make refunds take a reason"},
+        ]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Try the new layout on a branch"))
+        push_commit(fleet, spike)
+        push_commit(fleet, api, pushed=False)
+        fleet.end_turn("The layout spike is pushed.")
+        assert read_report_options(bridge, "The layout spike is pushed.") == [None]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>The tests finished.</task-notification>"))
+        push_commit(fleet, web, command=f"cd {web} && git push -q 2>&1 | grep -i reject", cwd=api, event="PostToolUseFailure")
+        push_commit(fleet, api)
+        fleet.end_turn("Both pull requests are updated.")
+        assert read_report_options(bridge, "Both pull requests are updated.") == [
+            {"pull_requests": ["https://github.com/acme/api/pull/7", "https://github.com/acme/web/pull/8"]},
+        ]
+    set_pull_request_state(fleet, 7)
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The layout spike is pushed."]
+
+
+def test_an_update_card_says_what_it_answers_and_goes_when_you_open_the_pull_request(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds", isDraft=True)
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card, rows = page.locator("#card"), page.locator("#rows")
+        wait_for_titles(page, "PR 42: Refund part of an order")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Make refunds take a reason"))
+        push_commit(fleet, api)
+        fleet.end_turn("Refunds take a reason now. The form asks for it.")
+        wait_for_titles(page, "Refunds take a reason now.", "PR 42: Refund part of an order")
+        assert rows.locator(".row", has_text="Refunds take a reason").locator(".row-source").inner_text().startswith("Update · ")
+        assert page.title() == "(1) Bridge"
+        expect_text(card.locator(".current .kicker"), "Update to PR 42 after: Make refunds take a reason")
+        expect_text(card.locator(".current .pr-state"), "Draft")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>The email tests finished.</task-notification>"))
+        push_commit(fleet, api)
+        fleet.end_turn("The customer gets an email too.")
+        wait_for_titles(page, "The customer gets an email too.", "PR 42: Refund part of an order")
+        assert page.title() == "(1) Bridge"
+        rows.locator(".row-title", has_text="The customer gets an email").click()
+        expect_text(card.locator(".current"), "The customer gets an email too.")
+        assert card.locator(".current .kicker").inner_text() == "Update to PR 42"
+        github = card.locator(".current").get_by_role("link", name="Open on GitHub")
+        assert (github.get_attribute("href"), github.get_attribute("target")) == ("https://github.com/acme/api/pull/42", "_blank")
+        with page.context.expect_page():
+            github.click()
+        wait_for_titles(page, "PR 42: Refund part of an order")
+        assert page.title() == "Bridge"
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["Refunds take a reason now. The form asks for it."]
+
+
+def test_a_reply_that_pushed_to_its_pull_request_opens_it_on_github_and_stays(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card, orders = page.locator("#card"), page.locator("#orders")
+        wait_for_titles(page, "PR 42: Refund part of an order")
+        orders.get_by_role("textbox", name="Orders for checkout").fill("Round refunds to the cent")
+        orders.get_by_role("button", name="Send").click()
+        assert "Round refunds to the cent" in fleet.read_order(waiting)
+        push_commit(fleet, api)
+        fleet.end_turn("Refunds round to the cent.")
+        expect_text(card.locator(".current .kicker"), "Reply to your order: Round refunds to the cent")
+        assert page.locator("#rows .row", has_text="Refunds round").locator(".row-source").inner_text().startswith("Reply · ")
+        expect_text(card.locator(".current .pr-state"), "Ready to merge")
+        github = card.locator(".current").get_by_role("link", name="Open on GitHub")
+        assert github.get_attribute("href") == "https://github.com/acme/api/pull/42"
+        with page.context.expect_page():
+            github.click()
+        page.wait_for_timeout(2500)
+        wait_for_titles(page, "Refunds round to the cent.", "PR 42: Refund part of an order")
+        card.get_by_role("button", name="Got it").click()
+        wait_for_titles(page, "PR 42: Refund part of an order")
+
 def test_the_page_fits_a_laptop_window_and_folds_long_text(fleet, open_page):
     fleet.set_running_sessions(*[(f"s{n}", f"ship-{n}", "/work/projects/api", "idle") for n in range(1, 13)])
     fleet.describe_pull_request(42, "Refund part of an order", body="The description on GitHub.")

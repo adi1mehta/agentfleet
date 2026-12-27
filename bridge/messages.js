@@ -58,11 +58,22 @@ function drawPullRequest(card, actions, pullRequest) {
   drawGitHubLink(pullRequest, actions, { class: "primary" });
 }
 
-/** A ship's reply to an order you typed on the bridge, which stays on top until you read it. */
+/** A ship's reply to an order you typed on the bridge, or its update to a pull request, which stays on top until you read it. */
 function drawReply(card, actions, reply, waiting) {
-  makeElement("p", { class: "kicker", text: `Reply to your order: ${reply.options.order}` }, card);
+  const { order, after, pull_requests: urls = [] } = reply.options || {};
+  const numbers = urls.map(url => url.split("/").pop());
+  const updated = `Update to ${numbers.length === 1 ? "PR" : "PRs"} ${listNames(numbers)}${after ? ` after: ${after}` : ""}`;
+  if (order || urls.length) makeElement("p", { class: "kicker", text: order ? `Reply to your order: ${order}` : updated }, card);
   makeElement("div", { class: "said", "data-fold": `report ${reply.id}` }, card).appendChild(formatText(reply.text));
-  if (waiting) makeButton("Got it", () => clearMessages([reply], "Read."), { class: "primary", "data-field": `got ${reply.id}` }, actions);
+  const facts = urls.length && makeElement("div", { class: "pr-facts" }, card);
+  for (const [at, url] of urls.entries()) {
+    const pullRequest = fleet.messages.find(message => message.kind === "pr" && message.url === url);
+    if (pullRequest) drawPullRequestState(pullRequest, facts, label => urls.length > 1 ? `PR ${numbers[at]}: ${label}` : label);
+    const link = drawGitHubLink({ url }, actions, { class: "primary", text: urls.length > 1 ? `Open PR ${numbers[at]} on GitHub` : "Open on GitHub" });
+    // An update asks you to look at the pull request again, so opening it is reading it; a reply waits for Got it.
+    if (link && waiting && !order) link.addEventListener("click", () => clearMessages([reply], "Read."));
+  }
+  if (waiting) makeButton("Got it", () => clearMessages([reply], "Read."), { class: urls.length ? "" : "primary", "data-field": `got ${reply.id}` }, actions);
 }
 
 // Steps
