@@ -5532,6 +5532,7 @@ def test_a_screenshot_you_sent_shows_in_the_ships_conversation(fleet, open_page)
             write_tool_result("Your questions have been answered", toolUseResult={**PICKER, "answers": answers}),
             write_added_context(f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\nScreenshots: {picture}, {gone}"),
             write_prompt(f"Why does it say this?\n\nScreenshots: {outside}"),
+            write_prompt(f"And this?\n\nScreenshots: {folder}/a\x00b.png"),
         )
         page.locator("#card").get_by_role("button", name="Open the conversation").click()
         conversation = page.locator("#conversation")
@@ -5544,6 +5545,7 @@ def test_a_screenshot_you_sent_shows_in_the_ships_conversation(fleet, open_page)
         assert conversation.locator(".answer", has_text="one.txt").get_by_role("button", name="Screenshot").count() == 1
         expect_text(conversation, "Screenshot no longer saved")
         expect_text(conversation, f"Why does it say this?\n\nScreenshots: {outside}")
+        expect_text(conversation, "And this?")
         small = order.get_by_role("button").bounding_box()["width"]
         order.get_by_role("button").click()
         assert order.get_by_role("button").get_attribute("aria-pressed") == "true" and order.get_by_role("button").bounding_box()["width"] > small

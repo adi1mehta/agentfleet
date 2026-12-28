@@ -40,8 +40,8 @@ const savedPictures = new Map();
 /** A screenshot you sent, read with the bridge's key as a data URL, since an image can't send the key and the page allows only those. */
 function loadSavedPicture(name) {
   if (!savedPictures.has(name)) {
-    const loading = callBridge(`/api/attachments/${name}`).then(async response => (response.ok ? readPicture(await response.blob()) : null));
-    savedPictures.set(name, loading.catch(() => savedPictures.delete(name) && null));
+    const loading = callBridge(`/api/attachments/${name}`).then(async response => (response.ok ? readPicture(await response.blob()) : null)).catch(() => null);
+    savedPictures.set(name, loading.then(url => url ?? (savedPictures.delete(name), null)));
   }
   return savedPictures.get(name);
 }
