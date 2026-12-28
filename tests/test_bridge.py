@@ -2667,7 +2667,6 @@ def test_a_turn_that_pushes_to_its_pull_requests_names_them_and_what_started_it(
 
 
 def describe_review(fleet, review, **fields):
-    """The ship rewrites the Review line of PR 42's description to `review`."""
     fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds", body=f"Staff can refund part of an order.\n\nReview: {review}", **fields)
 
 
@@ -2935,6 +2934,8 @@ def test_an_update_that_leaves_the_review_line_waits_as_a_report_until_the_line_
         expect_text(card.locator(".reports"), "Pushed the rounding fix.")
         assert list_titles(page) == ["PR 42: Refund part of an order"]
         assert page.title() == "Bridge"
+    with fleet.start_bridge() as bridge:
+        assert [report["update"] for report in list_reports(bridge.read_fleet())] == [False]
     describe_review(fleet, "full at 2222222")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
