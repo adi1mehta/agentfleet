@@ -6167,10 +6167,9 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         open_mission(page, "Account pages")
-        rows = page.locator("#rows")
-        checklist = rows.locator(".checklist")
+        checklist = page.locator("#checklists .checklist")
         expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
-        assert checklist.count() == 1 and "Release checklist" in rows.locator(".row").last.inner_text()
+        assert checklist.count() == 1
         assert checklist.get_by_role("link", name="Open the release checklist").get_attribute("href") == CHECKLIST_LINK
         assert list_titles(page) == ["Revoke the test API key"]
         page.locator("#rows .overview-title").click()
@@ -6195,6 +6194,24 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
         assert fleet.run_command("checklist", "close", CHECKLIST_LINK) == (0, "Closed the release checklist on the bridge.\n")
         checklist.wait_for(state="detached")
     assert fleet.run_command("checklist", "close", CHECKLIST_LINK)[1] == "No release checklist with that link is pinned.\n"
+
+
+def test_a_release_checklist_stays_in_view_below_a_mission_list_that_scrolls(fleet, open_page):
+    start_mission_reports(fleet)
+    for number in range(16):
+        fleet.file_step(title=f"Rotate the staging key {number}", session="s2")
+    assert fleet.run_command("checklist", CHECKLIST_LINK)[0] == 0
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.set_viewport_size({"width": 1490, "height": 765})
+        pair_api(bridge, page)
+        open_mission(page, "Account pages")
+        rows, checklist = page.locator("#rows"), page.locator("#checklists .checklist")
+        expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
+        assert rows.evaluate("rows => rows.scrollHeight > rows.clientHeight")
+        for top in (0, 10000):
+            rows.evaluate("(rows, top) => rows.scrollTo(0, top)", top)
+            box = checklist.bounding_box()
+            assert box["y"] >= rows.bounding_box()["y"] + rows.bounding_box()["height"] - 1 and box["y"] + box["height"] <= 765
 
 
 def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wait_on(fleet, open_page):
