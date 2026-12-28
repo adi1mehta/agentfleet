@@ -31,7 +31,34 @@ function drawLine(line) {
   } else {
     element.textContent = line.text;
   }
+  if (line.pictures) drawSavedPictures(line.pictures, element);
   return element;
+}
+
+const savedPictures = new Map();
+
+/** A screenshot you sent, read with the bridge's key as a data URL, since an image can't send the key and the page allows only those. */
+function loadSavedPicture(name) {
+  if (!savedPictures.has(name)) {
+    const loading = callBridge(`/api/attachments/${name}`).then(async response => (response.ok ? readPicture(await response.blob()) : null));
+    savedPictures.set(name, loading.catch(() => savedPictures.delete(name) && null));
+  }
+  return savedPictures.get(name);
+}
+
+function drawSavedPictures(pictures, parent) {
+  const list = makeElement("div", { class: "pictures" }, parent);
+  const makeGoneNote = () => makeElement("span", { class: "picture-gone", text: "Screenshot no longer saved" });
+  for (const { name, saved } of pictures) {
+    if (!saved) {
+      list.appendChild(makeGoneNote());
+      continue;
+    }
+    const button = makeButton("", () => button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true")), {
+      class: "shown-picture", "aria-label": "Screenshot", "aria-pressed": "false",
+    }, list);
+    loadSavedPicture(name).then(url => (url ? makeElement("img", { src: url, alt: "" }, button) : button.replaceWith(makeGoneNote())));
+  }
 }
 
 const checkAtEnd = scroll => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 60;

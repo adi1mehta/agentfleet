@@ -5544,6 +5544,53 @@ def test_a_screenshot_pasted_in_a_pickers_own_answer_goes_with_that_answer(fleet
         assert Path(picture).read_bytes() == base64.b64decode(ONE_PIXEL_PNG)
 
 
+def test_a_screenshot_you_sent_shows_in_the_ships_conversation(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.end_turn("The page is laid out.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        waiting = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        box = page.get_by_role("textbox", name="Orders for checkout")
+        box.fill("It still overlaps")
+        give_picture(box, "paste")
+        page.locator("#orders").get_by_role("img", name="layout.png").wait_for()
+        box.press("Enter")
+        [picture] = re.findall(r"It still overlaps\n\nScreenshots: (.+)\n", fleet.read_order(waiting))
+        folder, outside = Path(picture).parent, fleet.tmp_path / ("1" * 24 + ".png")
+        gone, linked = folder / ("0" * 24 + ".png"), folder / ("2" * 24 + ".png")
+        outside.write_bytes(base64.b64decode(ONE_PIXEL_PNG))
+        linked.symlink_to(outside)
+        answers = {"Which files should I create?": "a.txt", "What should the extra file be called?": f"one.txt\n\nScreenshots: {picture}"}
+        fleet.write_transcript(
+            write_prompt(write_order(f"It still overlaps\n\nScreenshots: {picture}"), origin={"kind": "task-notification"}),
+            *write_reply(write_tool_call("AskUserQuestion", **PICKER), stop_reason="tool_use"),
+            write_tool_result("Your questions have been answered", toolUseResult={**PICKER, "answers": answers}),
+            write_added_context(f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\nScreenshots: {picture}, {gone}"),
+            write_prompt(f"Why does it say this?\n\nScreenshots: {outside}"),
+            write_prompt(f"And this?\n\nScreenshots: {folder}/a\x00b.png"),
+        )
+        page.locator("#card").get_by_role("button", name="Open the conversation").click()
+        conversation = page.locator("#conversation")
+        order = conversation.locator(".prompt", has_text="It still overlaps")
+        expect_text(order, "It still overlaps")
+        assert "Screenshots" not in order.inner_text()
+        shown = conversation.get_by_role("button", name="Screenshot")
+        page.wait_for_function("() => [...document.querySelectorAll('#conversation .shown-picture img')].filter(picture => picture.naturalWidth > 0).length === 3")
+        assert shown.count() == 3
+        assert conversation.locator(".answer", has_text="one.txt").get_by_role("button", name="Screenshot").count() == 1
+        expect_text(conversation, "Screenshot no longer saved")
+        expect_text(conversation, f"Why does it say this?\n\nScreenshots: {outside}")
+        expect_text(conversation, "And this?")
+        small = order.get_by_role("button").bounding_box()["width"]
+        order.get_by_role("button").click()
+        assert order.get_by_role("button").get_attribute("aria-pressed") == "true" and order.get_by_role("button").bounding_box()["width"] > small
+
+        assert bridge.send_request(f"/api/attachments/{Path(picture).name}") == 200 and bridge.last_body == base64.b64decode(ONE_PIXEL_PNG)
+        assert bridge.send_request(f"/api/attachments/{Path(picture).name}", headers={"X-Bridge-Key": ""}) == 403
+        assert [bridge.send_request(f"/api/attachments/{name}") for name in (linked.name, gone.name, "..%2F" + outside.name)] == [404, 404, 404]
+
+
 def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, open_page):
     fleet.open_repo("web", "old1")
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))

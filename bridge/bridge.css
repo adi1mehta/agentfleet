@@ -231,6 +231,12 @@ main[data-talking] #reader { overflow: hidden; }
 #scroll > * { max-width: 860px; }
 .prompt, .answer { margin: 18px 0; padding: 10px 14px; background: var(--open); white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer b { display: block; margin-bottom: 2px; font-weight: 400; color: var(--muted); }
+.prompt .pictures, .answer .pictures { margin-top: 8px; }
+.prompt .pictures:first-child { margin-top: 0; }
+.shown-picture { padding: 0; border: 0; background: none; }
+.shown-picture img, .picture-gone { display: block; width: 104px; height: 64px; object-fit: cover; border: 2px solid var(--edge); }
+.shown-picture[aria-pressed="true"], .shown-picture[aria-pressed="true"] img { width: 100%; height: auto; object-fit: contain; }
+.picture-gone { display: flex; align-items: center; padding: 4px 6px; color: var(--muted); font-size: 13px; white-space: normal; }
 .note, .steps, .event { margin: 8px 0; color: var(--muted); font-size: 15px; }
 .reply { margin: 18px 0; padding: 12px 16px; background: #16213f; }
 #waiting .message { margin-top: 18px; padding: 14px 16px; border: 3px solid var(--kind); }
