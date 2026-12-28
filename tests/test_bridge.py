@@ -777,6 +777,42 @@ def test_a_pull_request_shows_what_its_ship_said_and_the_latest_word_of_each_oth
     ]
 
 
+def test_a_pull_request_quotes_the_first_message_its_ship_wrote_about_it(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    notes = (
+        ("m1", "s2", "api#42 blocks the search index, so I'll wait."),
+        ("m2", "s1", "The refund form works. Now the email."),
+        ("m3", "s1", "Draft PR 42 is up: staff can refund part of an order.\n\nNext, the refund email."),
+    )
+    for message, session, note in notes:
+        path = fleet.write_transcript(*write_reply(write_text(note), write_tool_call(), message=message, stop_reason="tool_use"), session=session)
+        fleet.finish_tool(session=session, transcript_path=str(path))
+    fleet.end_turn("The refund email is built.\n\n- #42 still waits for review.\n- The email goes in its own pull request.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the email"))
+    open_pull_request(fleet, 43)
+    fleet.end_turn("The suite is still running.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Is it done?"))
+    fleet.end_turn(
+        "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed.\n\n"
+        "**Receipts:**\n\n| Who | What they get |\n|---|---|\n| Staff | A copy of each receipt |\n\n#42 is still waiting for review."
+    )
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add receipts to the email"))
+    path = fleet.write_transcript(*write_reply(write_text("Receipts go on top of #43."), write_tool_call(), message="m4", stop_reason="tool_use"))
+    fleet.finish_tool(transcript_path=str(path))
+    with fleet.start_bridge() as bridge:
+        words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
+    receipts = "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed."
+    assert words == {"PR 42": [("checkout", "Draft PR 42 is up: staff can refund part of an order.")], "PR 43": [("checkout", receipts)]}
+
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET own_words = NULL, own_words_at = NULL")
+    with fleet.start_bridge() as bridge:
+        words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
+    assert words == {"PR 42": [("checkout", "- #42 still waits for review.")], "PR 43": [("checkout", receipts)]}
+
+
 def test_a_ship_keeps_the_pages_it_made_with_the_newest_first(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
     make_page(fleet, "Refund map", name="map", tool="Artifact")
@@ -2632,18 +2668,18 @@ def test_the_page_fits_a_laptop_window_and_folds_long_text(fleet, open_page):
     fleet.set_running_sessions(*[(f"s{n}", f"ship-{n}", "/work/projects/api", "idle") for n in range(1, 13)])
     fleet.describe_pull_request(42, "Refund part of an order", body="The description on GitHub.")
     open_pull_request(fleet, 42)
-    fleet.end_turn("\n\n".join(f"Line {n} of what the pull request does." for n in range(60)))
+    fleet.end_turn("\n\n".join(f"Line {n} of what #42 does." for n in range(60)))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         page.set_viewport_size({"width": 1490, "height": 765})
         card = page.locator("#card")
         expect_text(card.locator(".current h2"), "PR 42: Refund part of an order")
-        expect_text(card.locator(".current"), "Line 0 of what the pull request does.")
+        expect_text(card.locator(".current"), "Line 0 of what #42 does.")
         assert "The description on GitHub." not in card.inner_text()
         assert page.evaluate("document.scrollingElement.scrollHeight <= innerHeight")
         for element in (card.get_by_role("link", name="Open on GitHub"), page.locator(".fleet-group").first, page.locator("#orders")):
             box = element.bounding_box()
             assert box and 0 <= box["y"] and box["y"] + box["height"] <= 765
-        text, last = card.locator(".word .said"), card.get_by_text("Line 59 of what the pull request does.")
+        text, last = card.locator(".word .said"), card.get_by_text("Line 59 of what #42 does.")
         assert last.bounding_box()["y"] > text.bounding_box()["y"] + text.bounding_box()["height"]
         card.get_by_role("button", name="Show more").click()
         card.get_by_role("button", name="Show more").wait_for(state="detached")
@@ -4401,7 +4437,7 @@ def read_two_pull_requests(fleet):
     fleet.describe_pull_request(43, "Email the refund")
     open_pull_request(fleet, 42)
     open_pull_request(fleet, 43)
-    fleet.end_turn("Both are up.\n\n" + "\n\n".join(f"Line {n} of what they change." for n in range(40)))
+    fleet.end_turn("Both are up. #42 refunds part of an order and #43 emails the refund.\n\n" + "\n\n".join(f"Line {n} of what #42 and #43 change." for n in range(40)))
     fleet.end_turn("Dev is ready. api#42 can go first.", session="s2", cwd="/work/projects/infra")
 
 
