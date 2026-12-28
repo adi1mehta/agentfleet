@@ -114,7 +114,7 @@ def read_latest_text(path):
 def read_picker_text(path):
     """The text of the message at the transcript's end, which holds the picker being opened; empty when it has none.
 
-    Before the picker's own record is written, a tool result or prompt there means its message wrote nothing yet."""
+    Before the picker's own record is written, a tool result, prompt or attachment there means its message wrote nothing yet."""
     try:
         end = os.path.getsize(path)
         records = [record for _, record in read_records(path, max(0, end - TAIL_BYTES), end)]
