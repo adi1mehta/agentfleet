@@ -92,7 +92,7 @@ ENDED_MISSION_NOTICE = (
     "the user closes this session when they're ready."
 )
 RESUME_LOCK = threading.Lock()
-RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
+STOPPING = set()
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
     "Otherwise ask the user why it was closed, and clean up to match:"
@@ -341,6 +341,9 @@ def stop_session(session_id):
         ship = db.execute("SELECT cwd FROM ships WHERE session_id = ?", (session_id,)).fetchone()
         with db:
             fleet_log.save_ship(db, session_id, changes_left=count_changed_files(ship and ship["cwd"]))
+            # Left at once, so its orders hook takes nothing between the stop and the next read of the sessions.
+            fleet_log.mark_ship_left(db, session_id)
+            fleet_log.clear_stop_marks(db, session_id)
         db.close()
     return stopped
 
@@ -375,29 +378,32 @@ def resume_session(session_id):
             return "It runs, or the bridge can't tell whether it does."
         if not (folder and os.path.isdir(folder)):
             return "The folder it ran in is gone, so Claude Code can't find its conversation."
-        # Before the start, so the session's first turn counts toward its mission.
-        db = fleet_log.open_log()
-        with db:
-            fleet_log.reopen_mission(db, session_id)
-        db.close()
-        return launch_session(["claude", "--bg", "--resume", session_id, "--add-dir", make_attachments_folder(), "--", RESUME_PROMPT], folder, {})
+        error = launch_session(["claude", "--bg", "--resume", session_id, "--add-dir", make_attachments_folder(), "--", transcript.RESUME_PROMPT], folder, {})
+        if not error:
+            db = fleet_log.open_log()
+            with db:
+                fleet_log.reopen_mission(db, session_id)
+            db.close()
+        return error
 
 
 def stop_ending_sessions(db):
+    # Under the lock that hands orders over, so a session picked here takes nothing until its stop returns.
     with db:
-        ending = fleet_log.take_ending_sessions(db)
+        db.execute("BEGIN IMMEDIATE")
+        ending = [session_id for session_id in fleet_log.list_ending_sessions(db) if session_id not in STOPPING]
+        STOPPING.update(ending)
     # A stop takes seconds, so each runs in a thread and the refresh goes on.
     for session_id in ending:
         threading.Thread(target=stop_ending_session, args=(session_id,), daemon=True).start()
 
 
 def stop_ending_session(session_id):
-    # A stop that fails is tried again at the next refresh.
-    if not stop_session(session_id):
-        db = fleet_log.open_log()
-        with db:
-            fleet_log.mark_session_ending(db, session_id)
-        db.close()
+    # A stop that fails keeps the session's marks, so the next refresh tries again.
+    try:
+        stop_session(session_id)
+    finally:
+        STOPPING.discard(session_id)
 
 
 def decide_workers(db):
@@ -786,7 +792,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                     # Wait for the log before taking the order, so you can take it back until it goes.
                     db.execute("BEGIN IMMEDIATE")
                     check_reachable = fleet_log.check_ship_running if between_tools else fleet_log.check_between_turns
-                    if check_reachable(db, session_id):
+                    if check_reachable(db, session_id) and session_id not in STOPPING:
                         reply = self.take_next_message(db, session_id)
                         if not reply:
                             desk.forget_notice(session_id)

@@ -156,6 +156,7 @@ function leaveMission(nextKey) {
 /** Opens a mission on what waits longest. Its reports count as read once you leave, if nothing waited above them. */
 function pickMission(key) {
   leaveMission(key);
+  if (key === ENDED_KEY) return void openEndedMission(fleet.ended_missions[0]);
   Object.assign(view, { mission: key, open: null, picked: false, overview: false, talking: null, day: null, ended: null });
   const entry = listMissions().find(each => each.key === key), briefing = findEntryBriefing(entry);
   if (!listWaits(entry).length) markReportsOpened(entry);
@@ -516,14 +517,12 @@ function drawMissionPage(card, entry) {
 const listEndedReports = mission => fleet.messages.filter(message => message.kind === "report" && mission.ended.some(ship => ship.session_id === message.session_id));
 
 function drawEndedMissionPage(entry, page) {
-  const mission = entry.ended.find(({ id }) => id === view.ended) || entry.ended[0], reports = listEndedReports(mission);
+  const mission = entry.ended.find(({ id }) => id === view.ended) || entry.ended[0];
   makeElement("p", { class: "kicker", text: "Mission, ended" }, page);
   makeElement("h2", { text: mission.name }, page);
   makeElement("p", { class: "hint", text: `${describeEndedMission(mission)} Resume on a ship starts it again with its conversation, and opens the mission again.` }, page);
   drawEndedShips({ lead: mission.lead, mission }, page);
-  if (reports.length) makeElement("h3", { text: `${KINDS.report.describe(reports.length)} since you looked` }, page);
-  const list = makeElement("div", { class: "reports" }, page);
-  for (const report of reports) drawReport(report, list);
+  drawMissionReports({ messages: listEndedReports(mission) }, page);
 }
 
 function drawReader(top) {
@@ -551,7 +550,7 @@ function drawReader(top) {
   pauseClicks("card", buttons);
   const briefing = findEntryBriefing(entry);
   const content = view.day ? [view.day, countKinds(fleet.messages)] : [
-    fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports], [...shownTexts],
+    fleet.paired, entry, view.ended, entry?.ships.map(findShip), briefing, [...shownReports], [...shownTexts],
     open, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
   ];
   redrawElement("card", content, element => {

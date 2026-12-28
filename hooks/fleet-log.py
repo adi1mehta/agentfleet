@@ -233,7 +233,9 @@ def record_event(db, event):
             fleet_log.clear_stop_marks(db, session)
             fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
-        ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(event.get("prompt", ""))
+        # The bridge's prompt to a session it resumed reads none of the ship's reports, as a waking message doesn't.
+        prompt = event.get("prompt", "")
+        ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(prompt) and prompt != transcript.RESUME_PROMPT
         # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
         if typed and ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path")):
             if ship["queue_offset"] is None:

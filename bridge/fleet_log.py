@@ -991,9 +991,11 @@ def join_mission(db, session_id, mission_id):
 def end_mission(db, mission_id, ender=None):
     if not db.execute("UPDATE missions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", (time.time(), mission_id)).rowcount:
         return False
+    # Every member, since one missed read can mark a running session left; not a lead in a terminal that ended it, or one leading another mission.
     db.execute(
-        "UPDATE mission_members SET ending_at = ? WHERE mission_id = ? AND session_id IN"
-        " (SELECT session_id FROM ships WHERE status != 'left' AND (session_id != ? OR session_kind = 'background'))", (time.time(), mission_id, ender or ""),
+        "UPDATE mission_members SET ending_at = ? WHERE mission_id = ?"
+        " AND NOT EXISTS (SELECT 1 FROM missions WHERE lead = mission_members.session_id AND ended_at IS NULL)"
+        " AND (session_id != ? OR session_id IN (SELECT session_id FROM ships WHERE session_kind = 'background'))", (time.time(), mission_id, ender or ""),
     )
     return True
 
@@ -1017,8 +1019,9 @@ def list_ended_mission_members(db, session_id=None):
 
 def take_ended_mission(db, session_id):
     rows = list_ended_mission_members(db, session_id)
+    # The notice says the session is on no mission now, so a mission that opens again leaves it out.
     if rows:
-        db.execute("UPDATE mission_members SET ending_at = NULL WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM mission_members WHERE session_id = ?", (session_id,))
     return rows[0] if rows else None
 
 
@@ -1248,7 +1251,7 @@ def mark_session_ending(db, session_id):
     )
 
 
-def take_ending_sessions(db):
+def list_ending_sessions(db):
     """The background sessions to stop now, between turns: ended with their mission or by its lead, or workers past the turn after their last merge while nothing of theirs waits on you."""
     # A pull request that merged but whose notice the worker hasn't taken yet waits too, for the turn its notice starts.
     # So does an API error that ended its last turn, and news it hasn't taken: a step you settled or a message from its lead.
@@ -1266,6 +1269,4 @@ def take_ending_sessions(db):
         " WHERE status != 'left' AND session_kind = 'background' AND NOT COALESCE(in_turn, status = 'working')"
         f" AND (members.ending_at IS NOT NULL OR (merge_told_at IS NOT NULL AND NOT ({waiting})))", BLOCKING_KINDS,
     ).fetchall()
-    for row in rows:
-        clear_stop_marks(db, row["session_id"])
     return [row["session_id"] for row in rows]

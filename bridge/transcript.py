@@ -46,6 +46,7 @@ ENDED_MISSION_INTRODUCTION = (
     "Notice from the bridge. Nobody typed this: the bridge sent it after the mission this session was on ended. "
     "It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
 )
+RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
 NOTICE_INTRODUCTIONS = {
     "pull_request": NOTICE_INTRODUCTION, "fix": FIX_NOTICE_INTRODUCTION, "step": STEP_NOTICE_INTRODUCTION, "workers": WORKER_NEWS_INTRODUCTION,
     "tell": TELL_INTRODUCTION, "mission": ENDED_MISSION_INTRODUCTION,
