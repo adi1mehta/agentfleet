@@ -3121,6 +3121,8 @@ def test_a_report_you_read_opens_as_the_update_card_once_its_review_line_changes
         assert page.title() == "(1) Bridge"
         page.locator("#today").click()
         expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
+    with fleet.start_bridge() as bridge:
+        assert list_reports(bridge.read_fleet()) == []
 
 
 @pytest.mark.parametrize("polled", [True, False])

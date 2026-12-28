@@ -10,7 +10,7 @@ const STEPS_KEY = "steps";
 const ENDED_KEY = "ended";
 const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null, ended: null };
 const openedReports = new Map();
-// The reports you opened while they were cards; one that became a card since you read it as a report stays until you open it as one.
+// The reports you opened while they were cards; the bridge can open the others you read again as update cards.
 const openedCards = new Set();
 const shownReports = new Set();
 let fleet = { paired: false, ships: [], messages: [], unlisted_pull_requests: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
@@ -157,7 +157,7 @@ function forgetReports(ids) {
 /** Marks the reports of the missions you opened as read once you go to another mission. */
 function leaveMission(nextKey) {
   const left = [...openedReports.values()].filter(report => findShipKey(report.session_id) !== nextKey);
-  const read = left.filter(report => checkWaiting(report) && (!checkCardReport(report) || openedCards.has(report.id))).map(report => report.id);
+  const read = left.filter(checkWaiting).map(report => report.id);
   const plain = read.filter(id => !openedCards.has(id));
   forgetReports(left.map(report => report.id));
   if (!read.length) return;
