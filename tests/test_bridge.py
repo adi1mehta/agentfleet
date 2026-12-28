@@ -3031,11 +3031,17 @@ def test_a_fix_the_bridge_hands_over_waits_as_a_report_until_the_review_line_cha
         expect_text(page.locator("#card .reports"), "Removed the unused import lint flagged.")
         assert list_titles(page) == ["PR 42: Refund part of an order"]
         assert page.title() == "Bridge"
-    describe_review(fleet, "full at 2222222", **failing)
-    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        pair_api(bridge, page)
-        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint")
+        save_review_seen(fleet, "full at 2222222")
+        wait_for_titles(page, "Removed the unused import lint flagged.", "PR 42: Refund part of an order")
         assert page.title() == "(1) Bridge"
+        page.locator("#rows .row-title", has_text="Removed the unused import").click()
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint")
+
+
+def save_review_seen(fleet, review):
+    # What the bridge saves once GitHub's answer has the new line, without waiting a minute for its next check.
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET review = ?, reviewed_at = ? WHERE kind = 'pr'", (review, time.time()))
 
 
 def list_links(page):
@@ -3060,6 +3066,8 @@ def test_a_pull_request_shows_only_above_its_ships_messages_until_its_review_lin
         assert list_links(page) == ["PR 42\n1 check failed\n↗", "PR 43\nReady to merge\n↗"]
         assert page.locator("#ship-links").get_by_role("link", name="PR 42").get_attribute("href") == "https://github.com/acme/api/pull/42"
         assert list_titles(page) == []
+        save_review_seen(fleet, "full at abc1234")
+        wait_for_titles(page, "PR 42: Refund part of an order")
     describe_review(fleet, "full at abc1234", statusCheckRollup=[write_check("lint", "FAILURE")])
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
@@ -3106,6 +3114,8 @@ def test_an_update_that_leaves_the_review_line_waits_as_a_report_until_the_line_
         expect_text(card.locator(".reports"), "Pushed the rounding fix.")
         assert list_titles(page) == ["PR 42: Refund part of an order"]
         assert page.title() == "Bridge"
+        page.locator("#today").click()
+        page.wait_for_function("document.querySelector('#today').getAttribute('aria-pressed') === 'true'")
     with fleet.start_bridge() as bridge:
         assert [report["update"] for report in list_reports(bridge.read_fleet())] == [False]
     describe_review(fleet, "full at 2222222")
@@ -5109,6 +5119,24 @@ def test_a_ships_second_report_of_the_day_starts_its_briefing(fleet):
     assert os.path.realpath(call["cwd"]) == os.path.realpath(Path(fleet.env["AGENTFLEET_HOME"]) / "briefings")
     assert "Refunds are in." in call["prompt"] and "The refund emails go out." in call["prompt"]
     assert [(report["text"], report["read"]) for report in briefing["reports"]] == [("The refund emails go out.", False), ("Refunds are in.", False)]
+
+
+def test_a_briefing_tells_the_model_which_pull_requests_still_wait_on_their_review(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.answer_model(BRIEFING_ANSWER)
+    fleet.describe_pull_request(41, "Refund part of an order", body="Review: pending")
+    fleet.describe_pull_request(42, "Email the refund")
+    for number in (41, 42):
+        open_pull_request(fleet, number)
+    with fleet.start_bridge() as bridge:
+        fleet.end_turn("Refunds are in.")
+        fleet.end_turn("The refund emails go out.")
+        bridge.wait_for_briefing(BRIEFING)
+    [call] = fleet.read_model_calls()
+    assert re.findall(r'kind="([^"]+)" ships="checkout">([^<]+)</item>', call["prompt"]) == [
+        ("pull request whose review still runs", "Refund part of an order https://github.com/acme/api/pull/41"),
+        ("pull request", "Email the refund https://github.com/acme/api/pull/42"),
+    ]
 
 
 def test_an_order_a_ship_takes_updates_its_briefing_at_most_every_five_minutes_from_the_last(fleet):

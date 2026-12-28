@@ -112,7 +112,7 @@ Each call is `claude -p --tools "" --safe-mode --output-format json --no-session
 | The last briefing, today's or an earlier day's | `briefings.text` |
 | The user's directions, newest last, each with its ship, time and source | `transcript.list_directions`: each ship's newest 100 prompts, bridge orders and picker answers since it joined, read back from the end of its transcript a page at a time; a worker's typed prompts are its lead's and are left out |
 | The reports newer than the last briefing's `covered_until`, or the day's | `entries` |
-| The open pull requests and steps, each with its entry id as its number | `entries` and `step_waiters` |
+| The open pull requests and steps, each with its entry id as its number, and whether a pull request's review still runs (no `entries.reviewed_at`) | `entries` and `step_waiters` |
 | The pull requests that merged or closed and the steps that were done or closed since the last briefing's `written_at` | `entries` |
 
 A failed call sets only `error`. The page sorts a mission's pull requests and steps by `item_order`, after replies and hails, and puts ids it doesn't name after it; an id that isn't an open item matches nothing.
