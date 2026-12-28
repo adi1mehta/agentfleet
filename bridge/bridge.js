@@ -355,10 +355,12 @@ async function stopShip(ship) {
   refreshBridge();
 }
 
-async function resumeShip(ship, note) {
+async function resumeShip(ship, note, button) {
+  button.disabled = true;
   note.textContent = "Resuming…";
   const response = await callBridge(`/api/ships/${ship.session_id}/resume`, {}).catch(() => null);
   note.textContent = response?.ok ? "Resumed. It joins the ships above within seconds." : response ? await response.text() : "The bridge didn't answer. Try again.";
+  button.disabled = Boolean(response?.ok);
   refreshBridge();
 }
 
@@ -429,7 +431,7 @@ function drawEndedShips(entry, parent) {
     makeElement("small", { text: `${ship.worker ? "Claude worker" : ship.session_id === entry.lead ? "Lead" : "Ship"} at ${ship.repo}` }, text);
     if (ship.changes_left) makeElement("small", { class: "changes-left", text: `Left ${ship.changes_left} changed ${ship.changes_left === 1 ? "file" : "files"}` }, text);
     const note = makeElement("small", { role: "status" }, text);
-    makeButton("Resume", () => resumeShip(ship, note), { "aria-label": `Resume ${ship.name}` }, chip);
+    const button = makeButton("Resume", () => resumeShip(ship, note, button), { "aria-label": `Resume ${ship.name}` }, chip);
   }
 }
 

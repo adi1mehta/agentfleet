@@ -230,6 +230,7 @@ def record_event(db, event):
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
             fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None)
+            db.execute("UPDATE workers SET merge_told_at = NULL WHERE session_id = ?", (session,))
             fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
         ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(event.get("prompt", ""))

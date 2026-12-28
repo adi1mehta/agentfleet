@@ -5399,6 +5399,14 @@ def test_the_lead_hears_the_bridge_stops_a_worker_whose_pull_request_merged(flee
     assert "The bridge stops web-worker-1 after the turn that does its merge steps, which frees its place." in notice and "agentfleet worker end" not in notice
 
 
+def add_worktree(repo, name):
+    folder = repo / ".claude" / "worktrees" / name
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Fleet", "-c", "user.email=fleet@example.com", "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(folder)], check=True)
+    return folder
+
+
 def wake_for_merge(fleet, number, worker):
     set_pull_request_state(fleet, number)
     return start_orders_hook_before_bridge(fleet, worker)
@@ -5406,13 +5414,12 @@ def wake_for_merge(fleet, number, worker):
 
 def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brings_it_back(fleet, open_page):
     web = start_led_mission(fleet)
-    subprocess.run(["git", "init", "-q", str(web)], check=True)
-    (web / "notes.txt").write_text("Half the footer moved.")
+    footer = add_worktree(web, "footer")
+    (footer / "notes.txt").write_text("Half the footer moved.")
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
         worker = start_worker(fleet, bridge)
-    footer = web.parent / "web-footer"
-    footer.mkdir()
+    fleet.agents_file.write_text(json.dumps([{**agent, "cwd": str(footer)} if agent["sessionId"] == worker else agent for agent in json.loads(fleet.agents_file.read_text())]))
     # Claude Code moved the conversation to the worktree's project when the worker entered it.
     fleet.write_transcript(
         {"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}},
@@ -5423,8 +5430,8 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
     hook = wake_for_merge(fleet, 42, worker)
     with fleet.start_bridge():
         assert "Merged. Do your steps for a merge" in (notice := fleet.read_order(hook)) and "https://github.com/acme/web/pull/42" in notice
-        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
-        fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(footer), prompt="<task-notification>Merged</task-notification>"))
+        fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(footer))
         time.sleep(6)
         assert fleet.read_stopped_sessions(0) == []
     hook = wake_for_merge(fleet, 43, worker)
@@ -5432,8 +5439,8 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
         assert "Merged. Do your steps for a merge" in (notice := fleet.read_order(hook)) and "https://github.com/acme/web/pull/43" in notice
         time.sleep(6)
         assert fleet.read_stopped_sessions(0) == []
-        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
-        fleet.end_turn("Cleaned up after 43.", session=worker, cwd=str(web))
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(footer), prompt="<task-notification>Merged</task-notification>"))
+        fleet.end_turn("Cleaned up after 43.", session=worker, cwd=str(footer))
         assert fleet.read_stopped_sessions() == [worker]
         pair_api(bridge, page)
         page.locator("#rows .overview-title").click()
@@ -5449,9 +5456,64 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
         expect_text(page.locator(f'[data-field="chip {worker}"]'), "web-worker-1")
         assert bridge.send_request(f"/api/ships/{worker}/resume", "POST", body={}) == 409
         fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(fleet.agents_file.read_text()) if agent["sessionId"] != worker]))
-        fleet.send_hook(build_event("SessionEnd", session=worker, cwd=str(web)))
+        fleet.send_hook(build_event("SessionEnd", session=worker, cwd=str(footer)))
         expect_text(ended, "web-worker-1")
         assert "changed file" not in ended.inner_text()
+
+
+def fail_merge_turn(fleet, bridge, worker, web):
+    fleet.send_hook(build_event("StopFailure", session=worker, cwd=str(web), error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+
+
+def tell_worker(fleet, bridge, worker, web):
+    assert fleet.run_command("tell", "web-worker-1", "Keep the old margin.")[0] == 0
+    fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+
+
+def finish_workers_step(fleet, bridge, worker, web):
+    fleet.file_step(session=worker)
+    fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+    [step] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "step"]
+    assert bridge.finish_step(step) == 200
+
+
+@pytest.mark.parametrize("hold", [fail_merge_turn, tell_worker, finish_workers_step], ids=["api error", "tell", "step done"])
+def test_a_worker_isnt_stopped_while_its_merge_turn_failed_or_news_waits_for_it(fleet, hold):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    hook = wake_for_merge(fleet, 42, worker)
+    with fleet.start_bridge() as bridge:
+        assert "https://github.com/acme/web/pull/42" in fleet.read_order(hook)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
+        hold(fleet, bridge, worker, web)
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(0) == []
+
+
+def test_a_worker_missed_once_by_the_session_list_still_stops_after_its_merge(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    hook = wake_for_merge(fleet, 42, worker)
+    with fleet.start_bridge() as bridge:
+        assert "https://github.com/acme/web/pull/42" in fleet.read_order(hook)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
+        agents = fleet.agents_file.read_text()
+        fleet.break_session_list()
+        fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(agents) if agent["sessionId"] != worker]))
+        for _ in range(80):
+            if all(ship["session_id"] != worker for ship in bridge.read_fleet()["ships"]):
+                break
+            time.sleep(0.1)
+        fleet.agents_file.write_text(agents)
+        bridge.wait_for_ship("web-worker-1")
+        fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+        assert fleet.read_stopped_sessions() == [worker]
 
 
 def test_a_worker_claude_code_lists_in_a_terminal_isnt_stopped_after_its_merge(fleet):
@@ -5488,13 +5550,18 @@ def test_resume_starts_a_session_in_the_folder_its_conversation_is_filed_under(f
             if not bridge.read_fleet()["ships"]:
                 break
             time.sleep(0.1)
-        assert bridge.send_request("/api/ships/s1/resume", "POST", body={}) == 200
+        with ThreadPoolExecutor(2) as pool:
+            statuses = sorted(pool.map(lambda _: bridge.send_request("/api/ships/s1/resume", "POST", body={}), range(2)))
+        assert statuses == [200, 409]
+        time.sleep(1)
         [call] = fleet.read_background_calls()
         assert call["cwd"] == str(web) and "--resume" in call["args"]
 
 
 def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open_page):
     web = start_led_mission(fleet)
+    subprocess.run(["git", "init", "-q", str(web)], check=True)
+    (web / "draft.txt").write_text("Another session's change in the shared checkout.")
     fleet.describe_pull_request(42, "Move the sign-in button")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
@@ -5507,7 +5574,8 @@ def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open
                 break
             time.sleep(0.1)
         page.locator("#rows .overview-title").click()
-        page.locator(f'[data-field="ended {worker}"]').wait_for()
+        expect_text(page.locator(f'[data-field="ended {worker}"]'), "web-worker-1")
+        assert "changed file" not in page.locator(f'[data-field="ended {worker}"]').inner_text()
         page.locator("#rows .row-title", has_text="PR 42").click()
         expect_text(page.locator("#card .current-source"), "web-worker-1 (Claude) at web")
         expect_text(page.locator("#card h2"), "Move the sign-in button")

@@ -596,7 +596,8 @@ def mark_notices_told(db, session_id, ids):
 def mark_ship_left(db, session_id):
     save_ship(db, session_id, status="left")
     return_orders(db, session_id)
-    db.execute("UPDATE workers SET ending_at = NULL, merge_told_at = NULL WHERE session_id = ?", (session_id,))
+    # One missed read of the session list also lands here, so a worker past its merge keeps its mark until it starts again.
+    db.execute("UPDATE workers SET ending_at = NULL WHERE session_id = ?", (session_id,))
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 
@@ -1194,10 +1195,14 @@ def end_worker(db, session_id):
 def take_ending_workers(db):
     """The background workers to stop now, between turns: ended by the lead or you, or past the turn after their last merge while nothing of theirs waits on you."""
     # A pull request that merged but whose notice the worker hasn't taken yet waits too, for the turn its notice starts.
+    # So does an API error that ended its last turn, and news it hasn't taken: a step you settled or a message from its lead.
     waiting = (
         "EXISTS (SELECT 1 FROM entries WHERE entries.session_id = workers.session_id AND (resolved_at IS NULL"
-        f" AND kind IN ('pr', {', '.join('?' for _ in BLOCKING_KINDS)}) OR kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL))"
-        " OR EXISTS (SELECT 1 FROM step_waiters JOIN entries ON entries.id = step_id WHERE step_waiters.session_id = workers.session_id AND resolved_at IS NULL)"
+        f" AND (kind IN ('pr', {', '.join('?' for _ in BLOCKING_KINDS)}) OR kind = 'report' AND json_extract(options, '$.error') IS NOT NULL)"
+        " OR kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL))"
+        " OR EXISTS (SELECT 1 FROM step_waiters JOIN entries ON entries.id = step_id WHERE step_waiters.session_id = workers.session_id"
+        " AND (resolved_at IS NULL OR step_waiters.told_at IS NULL AND outcome != 'dismissed'))"
+        " OR EXISTS (SELECT 1 FROM tells WHERE tells.session_id = workers.session_id AND tells.told_at IS NULL)"
     )
     rows = db.execute(
         "SELECT session_id FROM workers JOIN ships USING (session_id) WHERE status != 'left' AND session_kind = 'background' AND NOT COALESCE(in_turn, 0)"

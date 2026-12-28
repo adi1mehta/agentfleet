@@ -87,6 +87,7 @@ MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say
 MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
 MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
 WORKER_END_NOTICE = "The bridge stops {names} after the turn that does its merge steps, which frees its place."
+RESUME_LOCK = threading.Lock()
 RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
@@ -341,9 +342,15 @@ def stop_session(session_id):
 
 
 def count_changed_files(folder):
+    """Count the uncommitted files in a worktree; the main checkout is shared with other sessions, so its changes aren't the ship's."""
     if not folder:
         return None
     try:
+        git_dirs = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+        if git_dirs.returncode != 0 or len(set(git_dirs.stdout.split())) < 2:
+            return None
         result = subprocess.run(["git", "status", "--porcelain"], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -352,17 +359,19 @@ def count_changed_files(folder):
 
 def resume_session(session_id):
     """Start a session that ended again in the background, from the folder Claude Code keeps its conversation under; return why it can't, or None."""
-    db = fleet_log.open_log()
-    ship = db.execute("SELECT status FROM ships WHERE session_id = ?", (session_id,)).fetchone()
-    db.close()
-    path = transcript.find_transcript(session_id)
-    folder, sessions = path and transcript.read_project_folder(path), read_running_sessions()
-    # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
-    if not ship or ship["status"] != "left" or sessions is None or any(session.get("sessionId") == session_id for session in sessions):
-        return "It runs, or the bridge can't tell whether it does."
-    if not (folder and os.path.isdir(folder)):
-        return "The folder it ran in is gone, so Claude Code can't find its conversation."
-    return launch_session(["claude", "--bg", "--resume", session_id, "--add-dir", make_attachments_folder(), "--", RESUME_PROMPT], folder, {})
+    # One at a time, so a second press finds the session the first one started.
+    with RESUME_LOCK:
+        db = fleet_log.open_log()
+        ship = db.execute("SELECT status FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+        db.close()
+        path = transcript.find_transcript(session_id)
+        folder, sessions = path and transcript.read_project_folder(path), read_running_sessions()
+        # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
+        if not ship or ship["status"] != "left" or sessions is None or any(session.get("sessionId") == session_id for session in sessions):
+            return "It runs, or the bridge can't tell whether it does."
+        if not (folder and os.path.isdir(folder)):
+            return "The folder it ran in is gone, so Claude Code can't find its conversation."
+        return launch_session(["claude", "--bg", "--resume", session_id, "--add-dir", make_attachments_folder(), "--", RESUME_PROMPT], folder, {})
 
 
 def stop_ending_workers(db):
