@@ -3031,11 +3031,12 @@ def test_a_fix_the_bridge_hands_over_waits_as_a_report_until_the_review_line_cha
         expect_text(page.locator("#card .reports"), "Removed the unused import lint flagged.")
         assert list_titles(page) == ["PR 42: Refund part of an order"]
         assert page.title() == "Bridge"
+        page.locator("#today").click()
         save_review_seen(fleet, "full at 2222222")
-        wait_for_titles(page, "Removed the unused import lint flagged.", "PR 42: Refund part of an order")
-        assert page.title() == "(1) Bridge"
-        page.locator("#rows .row-title", has_text="Removed the unused import").click()
+        open_mission(page)
         expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint")
+        assert page.title() == "(1) Bridge"
+        wait_for_titles(page, "Removed the unused import lint flagged.", "PR 42: Refund part of an order")
 
 
 def save_review_seen(fleet, review):
@@ -3114,8 +3115,6 @@ def test_an_update_that_leaves_the_review_line_waits_as_a_report_until_the_line_
         expect_text(card.locator(".reports"), "Pushed the rounding fix.")
         assert list_titles(page) == ["PR 42: Refund part of an order"]
         assert page.title() == "Bridge"
-        page.locator("#today").click()
-        page.wait_for_function("document.querySelector('#today').getAttribute('aria-pressed') === 'true'")
     with fleet.start_bridge() as bridge:
         assert [report["update"] for report in list_reports(bridge.read_fleet())] == [False]
     describe_review(fleet, "full at 2222222")
