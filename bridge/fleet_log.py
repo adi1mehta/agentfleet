@@ -25,6 +25,7 @@ ADDED_COLUMNS = (
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
+    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -47,6 +48,8 @@ CREATE TABLE IF NOT EXISTS ships (
     pushed_to TEXT,
     working_on TEXT,
     background TEXT,
+    session_kind TEXT,
+    changes_left INTEGER,
     updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
@@ -105,7 +108,8 @@ CREATE TABLE IF NOT EXISTS mission_notices (
 CREATE TABLE IF NOT EXISTS workers (
     session_id TEXT PRIMARY KEY,
     request_id INTEGER NOT NULL UNIQUE,
-    ending_at REAL
+    ending_at REAL,
+    merge_told_at REAL
 );
 CREATE TABLE IF NOT EXISTS tells (
     id INTEGER PRIMARY KEY,
@@ -571,6 +575,9 @@ def take_notice(db, session_id):
     rows = [row for row in list_untold_pull_requests(db, session_id) if not row["returned"]]
     if rows:
         mark_notices_told(db, session_id, [row["id"] for row in rows])
+    if any(not row["member"] and row["outcome"] == "merged" for row in rows):
+        # Taking a notice starts the turn that does the merge steps, and the bridge stops the worker once that turn ends.
+        db.execute("UPDATE workers SET merge_told_at = ? WHERE session_id = ?", (time.time(), session_id))
     return rows
 
 
@@ -589,7 +596,7 @@ def mark_notices_told(db, session_id, ids):
 def mark_ship_left(db, session_id):
     save_ship(db, session_id, status="left")
     return_orders(db, session_id)
-    db.execute("UPDATE workers SET ending_at = NULL WHERE session_id = ?", (session_id,))
+    db.execute("UPDATE workers SET ending_at = NULL, merge_told_at = NULL WHERE session_id = ?", (session_id,))
     resolve_entries(db, session_id, (*BLOCKING_KINDS, "report"))
 
 
@@ -654,8 +661,10 @@ def describe_message(row):
     return {**entry, "title": title[:200], "preview": preview[:240]}
 
 
-def list_messages(db, ships):
-    """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first."""
+def list_messages(db, ships, ended=()):
+    """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first.
+
+    A ship that ended on a mission still shown keeps its pull requests there until they merge or close."""
     rows = db.execute(
         "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
         " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
@@ -664,13 +673,13 @@ def list_messages(db, ships):
     hails, pull_requests, reports = [], [], []
     for row in rows:
         ship = ships.get(row["session_id"])
-        if not ship:
+        if not ship and not (row["kind"] == "pr" and row["session_id"] in ended):
             continue
         if row["kind"] == "report":
             reports.insert(0, describe_message(row))
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
-        elif row["turn_ended"] or not check_in_turn(ship):
+        elif row["turn_ended"] or not ship or not check_in_turn(ship):
             pull_requests.append({**describe_message(row), "words": list_words(db, row)})
     return hails + list_open_steps(db) + pull_requests + reports
 
@@ -688,13 +697,14 @@ def describe_ship(ship, messages, pages, mission_id, workers):
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["last_order"] or ""),
         "in_turn": check_in_turn(ship), "pages": pages,
         "working_on": strip_markdown(ship["working_on"] or ""), "background": [task.get("description") or task.get("type") for task in json.loads(ship["background"] or "[]")], "mission": mission_id, "worker": ship["session_id"] in workers,
+        "session_kind": ship["session_kind"],
     }
 
 
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
-    messages = list_messages(db, rows)
     missions = list_shown_missions(db) + list_starting_missions(db)
+    messages = list_messages(db, rows, {ship["session_id"] for mission in missions for ship in mission.get("ended", [])})
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
     workers = {row["session_id"] for row in db.execute("SELECT session_id FROM workers")}
     ships = [
@@ -981,19 +991,26 @@ def list_missions(db):
     missions = {}
     for row in db.execute(
         f"SELECT missions.id, missions.name, lead, COALESCE(leads.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name, members.session_id,"
-        " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running"
+        " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running, ships.repo, ships.changes_left,"
+        " members.session_id IN (SELECT session_id FROM workers) AS worker"
         " FROM missions JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
         " LEFT JOIN ships AS leads ON leads.session_id = lead WHERE ended_at IS NULL ORDER BY missions.id, joined_at"
     ):
         mission = missions.setdefault(row["id"], {key: row[key] for key in ("id", "name", "lead", "lead_name")} | {"members": []})
-        mission["members"].append({"session_id": row["session_id"], "ship": row["ship"], "running": bool(row["running"])})
+        mission["members"].append({
+            "session_id": row["session_id"], "ship": row["ship"], "running": bool(row["running"]), "repo": row["repo"] or "unknown",
+            "changes_left": row["changes_left"], "worker": bool(row["worker"]),
+        })
     return list(missions.values())
 
 
 def list_shown_missions(db):
-    """The open missions with a running session; one whose sessions all left shows again when one resumes."""
+    """The open missions with a running session, and the sessions of each that ended; one whose sessions all left shows again when one resumes."""
     return [
-        {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None}
+        {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None, "ended": [
+            {"session_id": member["session_id"], "name": member["ship"], "repo": member["repo"], "worker": member["worker"], "changes_left": member["changes_left"]}
+            for member in mission["members"] if not member["running"]
+        ]}
         for mission in list_missions(db) if mission["lead"] and (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]
 
@@ -1175,8 +1192,16 @@ def end_worker(db, session_id):
 
 
 def take_ending_workers(db):
+    """The workers to stop now, between turns: ended by the lead or you, or past the turn after their last merge while nothing of theirs waits on you."""
+    # A pull request that merged but whose notice the worker hasn't taken yet waits too, for the turn its notice starts.
+    waiting = (
+        "EXISTS (SELECT 1 FROM entries WHERE entries.session_id = workers.session_id AND (resolved_at IS NULL"
+        f" AND kind IN ('pr', {', '.join('?' for _ in BLOCKING_KINDS)}) OR kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL))"
+        " OR EXISTS (SELECT 1 FROM step_waiters JOIN entries ON entries.id = step_id WHERE step_waiters.session_id = workers.session_id AND resolved_at IS NULL)"
+    )
     rows = db.execute(
-        "SELECT session_id FROM workers JOIN ships USING (session_id) WHERE ending_at IS NOT NULL AND status != 'left' AND NOT COALESCE(in_turn, 0)",
+        "SELECT session_id FROM workers JOIN ships USING (session_id) WHERE status != 'left' AND NOT COALESCE(in_turn, 0)"
+        f" AND (ending_at IS NOT NULL OR (merge_told_at IS NOT NULL AND NOT ({waiting})))", BLOCKING_KINDS,
     ).fetchall()
-    db.executemany("UPDATE workers SET ending_at = NULL WHERE session_id = ?", [(row["session_id"],) for row in rows])
+    db.executemany("UPDATE workers SET ending_at = NULL, merge_told_at = NULL WHERE session_id = ?", [(row["session_id"],) for row in rows])
     return [row["session_id"] for row in rows]

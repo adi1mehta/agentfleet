@@ -67,6 +67,15 @@ def find_transcript(session_id):
     return max(found, key=os.path.getmtime, default=None)
 
 
+def read_start_folder(path):
+    """The folder the session first ran in, where Claude Code keeps its conversation."""
+    try:
+        records = read_records(path, 0, min(os.path.getsize(path), TAIL_BYTES))
+        return next((record["cwd"] for _, record in records if isinstance(record.get("cwd"), str)), None)
+    except OSError:
+        return None
+
+
 def check_turn_running(path):
     """Whether the transcript's last turn goes on: Esc ends one with a line of its own, which prompts can follow."""
     try:

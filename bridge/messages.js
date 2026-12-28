@@ -51,7 +51,7 @@ function describeOutcome(message) {
 
 function drawPullRequest(card, actions, pullRequest) {
   makeElement("h2", { text: pullRequest.title }, card);
-  if (checkWaiting(pullRequest) && findShip(pullRequest.session_id).state === "underway") {
+  if (checkWaiting(pullRequest) && findShip(pullRequest.session_id)?.state === "underway") {
     makeElement("p", { class: "hint", text: "Its ship is still working on something else." }, card);
   }
   drawPullRequestDetails(pullRequest, card);

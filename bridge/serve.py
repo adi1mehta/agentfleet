@@ -51,7 +51,7 @@ MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
-STOP_PATH = re.compile(r"^/api/ships/([\w-]+)/stop$")
+STOP_PATH = re.compile(r"^/api/ships/([\w-]+)/(stop|resume)$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
@@ -86,7 +86,8 @@ Check for yourself that it's settled. If it isn't, file it again with what you f
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
 MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
 MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
-WORKER_END_NOTICE = "Once a worker's merge steps are done, end it, which frees its place: {commands}"
+WORKER_END_NOTICE = "The bridge stops {names} after the turn that does its merge steps, which frees its place."
+RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
     "Otherwise ask the user why it was closed, and clean up to match:"
@@ -120,7 +121,7 @@ def refresh_ships(db):
             continue
         seen.add(session["sessionId"])
         fleet_log.save_ship(
-            db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude",
+            db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude", session_kind=session.get("kind"),
             # A session waiting on a prompt is still in its turn.
             status="working" if session.get("status") in ("busy", "waiting") else "idle",
         )
@@ -325,10 +326,43 @@ def start_worker(worker):
 
 
 def stop_session(session_id):
+    """Stop a background session and note how many files it left changed; return whether it stopped."""
     try:
-        return subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+        stopped = subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+    if stopped:
+        db = fleet_log.open_log()
+        ship = db.execute("SELECT cwd FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+        with db:
+            fleet_log.save_ship(db, session_id, changes_left=count_changed_files(ship and ship["cwd"]))
+        db.close()
+    return stopped
+
+
+def count_changed_files(folder):
+    if not folder:
+        return None
+    try:
+        result = subprocess.run(["git", "status", "--porcelain"], cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return len(result.stdout.splitlines()) if result.returncode == 0 else None
+
+
+def resume_session(session_id):
+    """Start a session that ended again in the background, from the folder it first ran in; return why it can't, or None."""
+    db = fleet_log.open_log()
+    ship = db.execute("SELECT status FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+    db.close()
+    path = transcript.find_transcript(session_id)
+    folder, sessions = path and transcript.read_start_folder(path), read_running_sessions()
+    # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
+    if not ship or ship["status"] != "left" or sessions is None or any(session.get("sessionId") == session_id for session in sessions):
+        return "It runs, or the bridge can't tell whether it does."
+    if not (folder and os.path.isdir(folder)):
+        return "The folder it ran in is gone, so Claude Code can't find its conversation."
+    return launch_session(["claude", "--bg", "--resume", session_id, "--add-dir", make_attachments_folder(), "--", RESUME_PROMPT], folder, {})
 
 
 def stop_ending_workers(db):
@@ -463,7 +497,7 @@ def write_notice(rows, mission):
     if members:
         sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in members)]))
     if workers := dict.fromkeys(row["member"] for row in members if row["worker"] and row["outcome"] == "merged"):
-        sections.append(WORKER_END_NOTICE.format(commands=", ".join(f"`agentfleet worker end '{name}'`" for name in workers)))
+        sections.append(WORKER_END_NOTICE.format(names=", ".join(workers)))
     if mission:
         sections.append(MISSION_END_NOTICE.format(name=mission["name"]))
     return "\n\n".join(sections)
@@ -685,9 +719,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"path": path}) if path else self.send_body(400, "text/plain", b"not a picture")
         elif MISSION_PATH.match(self.path):
             self.change_mission(*MISSION_PATH.match(self.path).groups())
+        elif STOP_PATH.match(self.path) and STOP_PATH.match(self.path).group(2) == "stop":
+            status = self.stop_ship(STOP_PATH.match(self.path).group(1))
+            self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running background session")
         elif STOP_PATH.match(self.path):
-            status = self.stop_worker(STOP_PATH.match(self.path).group(1))
-            self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running worker")
+            error = resume_session(STOP_PATH.match(self.path).group(1))
+            self.send_body(409 if error else 200, "text/plain", (error or "resumed").encode())
         elif BRIEFING_PATH.match(self.path):
             self.server.briefings.ask_update(BRIEFING_PATH.match(self.path).group(1))
             self.send_body(202, "text/plain", b"asked")
@@ -843,11 +880,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
             threading.Thread(target=start_worker, args=(answered,), daemon=True).start()
         return 200 if answered else 409
 
-    def stop_worker(self, session_id):
+    def stop_ship(self, session_id):
+        # A session in a terminal is never stopped: you close it there.
         db = fleet_log.open_log()
-        worker = fleet_log.check_worker(db, session_id) and fleet_log.check_ship_running(db, session_id)
+        ship = fleet_log.read_ship(db, session_id)
         db.close()
-        return 200 if worker and stop_session(session_id) else 409
+        return 200 if ship and ship["session_kind"] == "background" and stop_session(session_id) else 409
 
     def finish_step(self, step_id):
         """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""

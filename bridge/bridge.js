@@ -21,6 +21,8 @@ const findKind = message => ({ pr: "dock", report: "report", step: "step" })[mes
 const findShip = session => fleet.ships.find(ship => ship.session_id === session);
 const findRepo = message => message.repo || findShip(message.session_id)?.repo;
 const findMission = id => fleet.missions.find(mission => mission.id === id);
+// A ship that ended stays under its mission, with the pull requests it left open.
+const findEndedShip = session => fleet.missions.flatMap(mission => mission.ended || []).find(ship => ship.session_id === session);
 // A ship on no mission is a mission of one; its reports, like a mission's, count as read once you leave it.
 const findShipKey = session => (findShip(session)?.mission ? `m${findShip(session).mission}` : `s${session}`);
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
@@ -60,7 +62,10 @@ function listMissions() {
   const missions = [
     ...fleet.missions.map(mission => ({ key: `m${mission.id}`, name: mission.name, lead: mission.lead, ships: mission.ships, mission })),
     ...fleet.ships.filter(ship => !ship.mission).map(ship => ({ key: `s${ship.session_id}`, name: ship.name, lead: ship.session_id, ships: [ship.session_id] })),
-  ].map(entry => ({ ...entry, messages: fleet.messages.filter(message => entry.ships.some(session => checkShipMessage(message, session))) }));
+  ].map(entry => {
+    const sessions = [...entry.ships, ...(entry.mission?.ended || []).map(ship => ship.session_id)];
+    return { ...entry, messages: fleet.messages.filter(message => sessions.some(session => checkShipMessage(message, session))) };
+  });
   // The page's messages come hails first, then steps, pull requests and reports, so a mission's first one places it.
   const place = entry => entry.mission?.starting ? -1 : entry.messages.length ? fleet.messages.indexOf(entry.messages[0]) : fleet.messages.length;
   missions.sort((a, b) => place(a) - place(b));
@@ -335,13 +340,27 @@ function drawReaderHeading(heading) {
   drawShip(ship, label);
   label.append(ship.name);
   makeElement("span", { text: `${describePlace(ship.repo)}, ${STATES[ship.state].toLowerCase()}` }, heading);
-  if (ship.worker) makeButton("Stop", () => stopWorker(ship), { class: "aside", "aria-label": `Stop ${ship.name}`, "data-field": "stop-worker" }, heading);
-  makeButton("Close the conversation", closeConversation, { class: "aside", "data-field": "close-talk" }, heading);
+  // Only a background session can be stopped from here or opened in a terminal; one in a terminal is closed there.
+  if (ship.session_kind === "background") {
+    const command = `claude attach ${ship.session_id.slice(0, 8)}`, attach = makeElement("span", { class: "attach", "data-field": "attach" }, heading);
+    makeElement("code", { text: command, title: "Opens this session in a terminal" }, attach);
+    makeButton("Copy", () => navigator.clipboard.writeText(command), { "aria-label": "Copy the command" }, attach);
+    makeButton("Stop", () => stopShip(ship), { "aria-label": `Stop ${ship.name}`, "data-field": "stop-ship" }, heading);
+  }
+  makeButton("Close the conversation", closeConversation, { class: ship.session_kind === "background" ? "" : "aside", "data-field": "close-talk" }, heading);
 }
 
-/** Stops a worker now; its conversation and worktree stay. */
-async function stopWorker(ship) {
+/** Stops a background session now; its conversation and worktree stay, and Resume under its mission brings it back. */
+async function stopShip(ship) {
   await callBridge(`/api/ships/${ship.session_id}/stop`, {}).catch(() => null);
+  refreshBridge();
+}
+
+/** Starts a ship that ended again in the background, on its mission; it says where its part stands and waits for orders. */
+async function resumeShip(ship, note) {
+  note.textContent = "Resuming…";
+  const response = await callBridge(`/api/ships/${ship.session_id}/resume`, {}).catch(() => null);
+  note.textContent = response?.ok ? "Resumed. It joins the ships above within seconds." : response ? await response.text() : "The bridge didn't answer. Try again.";
   refreshBridge();
 }
 
@@ -362,12 +381,12 @@ function drawRow(message, container) {
 }
 
 // A worker's agent shows beside its name, since its hails and pull requests come to you under the mission.
-const nameShip = (name, session) => (findShip(session)?.worker ? `${name} (Claude)` : name);
+const nameShip = (name, session) => ((findShip(session) || findEndedShip(session))?.worker ? `${name} (Claude)` : name);
 
 function describeSource(message) {
   const ships = message.kind === "step"
     ? message.waiters.map(waiter => nameShip(waiter.ship, waiter.session_id))
-    : [nameShip(message.ship || findShip(message.session_id)?.name || "a ship that left", message.session_id)];
+    : [nameShip(message.ship || (findShip(message.session_id) || findEndedShip(message.session_id))?.name || "a ship that left", message.session_id)];
   // A worker request's repo is where the worker would run, not where the lead is.
   const place = message.kind === "worker" ? findShip(message.session_id)?.repo : findRepo(message);
   return `${listNames(ships)} ${describePlace(place)}`;
@@ -402,6 +421,20 @@ function drawMissionChips(entry, parent) {
   }
 }
 
+function drawEndedShips(entry, parent) {
+  makeElement("h3", { text: "Ended" }, parent);
+  const chips = makeElement("div", { class: "ship-chips" }, parent);
+  for (const ship of entry.mission.ended) {
+    const chip = makeElement("div", { class: "ship-chip ended", "data-field": `ended ${ship.session_id}` }, chips);
+    const text = makeElement("span", {}, chip);
+    makeElement("b", { text: ship.name }, text);
+    makeElement("small", { text: `${ship.worker ? "Claude worker" : ship.session_id === entry.lead ? "Lead" : "Ship"} at ${ship.repo}` }, text);
+    if (ship.changes_left) makeElement("small", { class: "changes-left", text: `Left ${ship.changes_left} changed ${ship.changes_left === 1 ? "file" : "files"}` }, text);
+    const note = makeElement("small", { role: "status" }, text);
+    makeButton("Resume", () => resumeShip(ship, note), { "aria-label": `Resume ${ship.name}` }, chip);
+  }
+}
+
 function drawMissionReports(entry, parent) {
   const briefing = findEntryBriefing(entry), unread = entry.messages.filter(({ kind }) => kind === "report");
   // A briefing covers today's reports since each ship joined, without API errors; the rest still show, since leaving reads them.
@@ -430,6 +463,7 @@ function drawMissionPage(card, entry) {
   const counts = describeCounts(countKinds(listWaits(entry)));
   makeElement("h3", { text: counts ? `Waits on you: ${counts}, listed on the left` : "Nothing waits on you" }, page);
   if (entry.ships.length) drawMissionChips(entry, page);
+  if (entry.mission?.ended?.length) drawEndedShips(entry, page);
   drawMissionReports(entry, page);
   const actions = makeElement("div", { class: "actions" }, page);
   if (entry.mission) makeButton(entry.mission.error ? "Dismiss" : "End mission", () => endMission(entry.mission), { "data-field": "end-mission" }, actions);

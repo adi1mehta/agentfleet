@@ -46,6 +46,8 @@ if args[:1] == ["stop"]:
         sys.exit("no such session")
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps([agent for agent in agents if agent["sessionId"] != args[1]]))
+    with open(os.environ["FAKE_AGENTS_FILE"] + ".stopped", "a") as stopped:
+        stopped.writelines(json.dumps(agent) + "\\n" for agent in agents if agent["sessionId"] == args[1])
     sys.exit()
 if "--bg" in args:
     with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
@@ -54,11 +56,14 @@ if "--bg" in args:
         sys.exit(open(os.environ["FAKE_BACKGROUND_ERROR"]).read())
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"] + ".quiet"):
         sys.exit()
-    session = "bg" + uuid.uuid4().hex[:6]
+    resumed = args[args.index("--resume") + 1] if "--resume" in args else None
+    session = resumed or "bg" + uuid.uuid4().hex[:6]
+    stopped = open(os.environ["FAKE_AGENTS_FILE"] + ".stopped").read().splitlines() if resumed else []
+    name = args[args.index("--name") + 1] if "--name" in args else next(json.loads(line)["name"] for line in stopped if json.loads(line)["sessionId"] == resumed)
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
-    agents.append({{"sessionId": session, "name": args[args.index("--name") + 1], "cwd": os.getcwd(), "status": "idle", "kind": "bg", "pid": 1, "startedAt": 0}})
+    agents.append({{"sessionId": session, "name": name, "cwd": os.getcwd(), "status": "idle", "kind": "background", "pid": 1, "startedAt": 0}})
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps(agents))
-    event = {{"hook_event_name": "SessionStart", "session_id": session, "cwd": os.getcwd(), "transcript_path": "/dev/null", "source": "startup"}}
+    event = {{"hook_event_name": "SessionStart", "session_id": session, "cwd": os.getcwd(), "transcript_path": "/dev/null", "source": "resume" if resumed else "startup"}}
     subprocess.run([sys.executable, {str(HOOK)!r}], input=json.dumps(event), text=True, check=True)
     print(session)
     sys.exit()
@@ -136,9 +141,10 @@ class Fleet:
         self.waiting_hooks = []
 
     def set_running_sessions(self, *sessions):
+        """Each session as (id, name, folder, status), with "background" after them for one `claude --bg` started."""
         self.agents_file.write_text(json.dumps([
-            {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": "interactive", "pid": 1, "startedAt": 0}
-            for sid, name, cwd, status in sessions
+            {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": kind[0] if kind else "interactive", "pid": 1, "startedAt": 0}
+            for sid, name, cwd, status, *kind in sessions
         ]))
 
     def describe_pull_request(self, number, title, **fields):
@@ -5379,7 +5385,7 @@ def test_a_worker_shows_as_claude_and_stops_from_its_page_or_once_its_turn_ends(
         assert status == 1 and "sign-in lead isn't a worker" in printed
 
 
-def test_the_lead_hears_to_end_a_worker_whose_pull_request_merged(fleet):
+def test_the_lead_hears_the_bridge_stops_a_worker_whose_pull_request_merged(fleet):
     web = start_led_mission(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
@@ -5390,7 +5396,91 @@ def test_the_lead_hears_to_end_a_worker_whose_pull_request_merged(fleet):
     with fleet.start_bridge():
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged: https://github.com/acme/web/pull/42" in notice
-    assert "Once a worker's merge steps are done, end it, which frees its place: `agentfleet worker end 'web-worker-1'`" in notice
+    assert "The bridge stops web-worker-1 after the turn that does its merge steps, which frees its place." in notice and "agentfleet worker end" not in notice
+
+
+def wake_for_merge(fleet, number, worker):
+    """Merge one of the worker's pull requests before the bridge starts, so its first look tells the worker's orders hook."""
+    set_pull_request_state(fleet, number)
+    return start_orders_hook_before_bridge(fleet, worker)
+
+
+def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brings_it_back(fleet, open_page):
+    web = start_led_mission(fleet)
+    subprocess.run(["git", "init", "-q", str(web)], check=True)
+    (web / "notes.txt").write_text("Half the footer moved.")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}}, session=worker)
+    for number in (42, 43):
+        open_pull_request(fleet, number, session=worker, cwd=str(web))
+    hook = wake_for_merge(fleet, 42, worker)
+    with fleet.start_bridge():
+        assert "Merged. Do your steps for a merge" in (notice := fleet.read_order(hook)) and "https://github.com/acme/web/pull/42" in notice
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
+        fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(0) == []
+    hook = wake_for_merge(fleet, 43, worker)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        assert "Merged. Do your steps for a merge" in (notice := fleet.read_order(hook)) and "https://github.com/acme/web/pull/43" in notice
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(0) == []
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
+        fleet.end_turn("Cleaned up after 43.", session=worker, cwd=str(web))
+        assert fleet.read_stopped_sessions() == [worker]
+        pair_api(bridge, page)
+        page.locator("#rows .overview-title").click()
+        ended = page.locator(f'[data-field="ended {worker}"]')
+        expect_text(ended, "web-worker-1")
+        expect_text(ended, "Left 1 changed file")
+        assert bridge.send_request("/api/ships/s1/resume", "POST", body={}) == 409
+        ended.get_by_role("button", name="Resume web-worker-1").click()
+        [call] = [call for call in fleet.read_background_calls(2) if "--resume" in call["args"]]
+        assert call["cwd"] == str(web) and call["args"][call["args"].index("--resume") + 1] == worker
+        assert "where your part stands" in read_first_prompt(call)
+        ended.wait_for(state="detached")
+        expect_text(page.locator(f'[data-field="chip {worker}"]'), "web-worker-1")
+        assert bridge.send_request(f"/api/ships/{worker}/resume", "POST", body={}) == 409
+
+
+def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        open_pull_request(fleet, 42, session=worker, cwd=str(web))
+        assert bridge.send_request(f"/api/ships/{worker}/stop", "POST", body={}) == 200
+        for _ in range(80):
+            fleet_now = bridge.read_fleet()
+            if all(ship["session_id"] != worker for ship in fleet_now["ships"]):
+                break
+            time.sleep(0.1)
+        [mission] = fleet_now["missions"]
+        assert [ship["name"] for ship in mission["ended"]] == ["web-worker-1"] and worker not in mission["ships"]
+        assert [message["url"] for message in fleet_now["messages"] if message["session_id"] == worker] == ["https://github.com/acme/web/pull/42"]
+
+
+def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_a_terminal(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle", "background"), ("s2", "search", "/work/projects/web", "idle"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        bridge.wait_for_ship("search")
+        assert bridge.send_request("/api/ships/s2/stop", "POST", body={}) == 409
+        page.locator('[data-field="strip ss2"]').click()
+        page.locator('[data-field="talk"]').click()
+        heading = page.locator("#card")
+        expect_text(heading, "search")
+        assert page.get_by_role("button", name="Stop search").count() == 0 and page.locator('[data-field="attach"]').count() == 0
+        page.locator('[data-field="strip ss1"]').click()
+        page.locator('[data-field="talk"]').click()
+        expect_text(page.locator('[data-field="attach"]'), "claude attach s1")
+        page.get_by_role("button", name="Copy the command").click()
+        assert page.evaluate("navigator.clipboard.readText()") == "claude attach s1"
+        page.get_by_role("button", name="Stop checkout").click()
+        assert fleet.read_stopped_sessions() == ["s1"]
 
 
 def test_a_worker_request_whose_mission_ended_leaves_on_start_or_decline(fleet):
