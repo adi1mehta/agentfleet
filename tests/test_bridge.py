@@ -2367,6 +2367,10 @@ def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(flee
         send("PreToolUse", tool_name="AskUserQuestion", tool_input=changelog)
         expect_text(card, "Write the changelog too?")
         assert (said.inner_text(), "Stripe" in card.inner_text()) == ("The pull request is up.", False)
+        card.get_by_role("button", name="Open the conversation").click()
+        expect_text(page.locator("#conversation .reply").last, "The pull request is up.")
+        expect_text(page.locator("#waiting"), "Write the changelog too?")
+        assert "The pull request is up." not in page.locator("#waiting").inner_text()
 
 
 def click_at_once(page, button):
