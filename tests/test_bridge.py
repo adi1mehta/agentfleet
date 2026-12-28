@@ -617,7 +617,8 @@ REFUSED_PUSH = [*write_reply(write_call("t1", command="git push -u origin refund
 @pytest.mark.parametrize("turns", [
     [[*REFUSED_PUSH, *write_reply(write_call("t2", command="git status"), message="m2", stop_reason="tool_use"), write_result("t2", "On branch refunds")]],
     [REFUSED_PUSH, []],
-], ids=["another call follows it", "an earlier turn ended on it"])
+    [[*write_reply(write_call("t1", "Grep", pattern="auto mode classifier"), stop_reason="tool_use"), write_result("t1", f"hooks/notes.md:3: {write_denial()}")]],
+], ids=["another call follows it", "an earlier turn ended on it", "its last call's output quotes one"])
 def test_a_refused_call_that_is_not_its_turns_last_is_no_hail(fleet, turns):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     for number, records in enumerate(turns):

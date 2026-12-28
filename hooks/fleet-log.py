@@ -45,7 +45,7 @@ STEP_ACTION = re.compile(
     r"\b(?:revoke|rotate|delete|create|add|set|sign in|log in|approve it|type `/|open [A-Z]\w+ →|fill in|paste|save|move `|rerun)\b", re.I
 )
 TYPED_COMMAND = re.compile(r"\brun `! |^\s*! \w+ ", re.I | re.M)
-AUTO_MODE_DENIAL = "denied by the Claude Code auto mode classifier"
+AUTO_MODE_DENIAL = "Permission for this action was denied by the Claude Code auto mode classifier."
 DENIAL_REASON = re.compile(r"Reason: (.*?)(?:\.\s|\.?$)", re.M)
 QUESTION_REASON = (
     "Your reply ends in a question written as text, and the bridge can only take answers to a picker. "
@@ -87,7 +87,8 @@ def describe_tool_call(tool_name, tool_input):
 
 def find_refusal(path):
     call, result = transcript.read_last_call(path) or ({}, "")
-    if AUTO_MODE_DENIAL not in result:
+    # Output that quotes the denial, such as a search of this file, quotes it after something else.
+    if not result.startswith(AUTO_MODE_DENIAL):
         return None
     reason = DENIAL_REASON.search(result)
     return {
