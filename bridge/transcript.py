@@ -67,6 +67,17 @@ def find_transcript(session_id):
     return max(found, key=os.path.getmtime, default=None)
 
 
+def read_project_folder(path):
+    # Claude Code files a conversation under its folder's path with every character but letters and digits as a dash, and can move it when the session enters a worktree.
+    project = os.path.basename(os.path.dirname(path))
+    try:
+        size = os.path.getsize(path)
+        records = [*read_records(path, 0, min(size, TAIL_BYTES)), *read_records(path, max(0, size - TAIL_BYTES), size)]
+    except OSError:
+        return None
+    return next((record["cwd"] for _, record in records if isinstance(record.get("cwd"), str) and re.sub(r"[^A-Za-z0-9]", "-", record["cwd"]) == project), None)
+
+
 def check_turn_running(path):
     """Whether the transcript's last turn goes on: Esc ends one with a line of its own, which prompts can follow."""
     try:
