@@ -3027,6 +3027,7 @@ def test_a_fix_the_bridge_hands_over_waits_as_a_report_until_the_review_line_cha
         assert fleet.read_order(waiting).startswith(transcript.FIX_NOTICE_INTRODUCTION)
         push_commit(fleet, api)
         fleet.end_turn("Removed the unused import lint flagged. The reviewer runs again.")
+        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock, 2 reports.")
         page.locator("#rows").get_by_role("button", name="Briefing").click()
         expect_text(page.locator("#card .reports"), "Removed the unused import lint flagged.")
         assert list_titles(page) == ["PR 42: Refund part of an order"]
