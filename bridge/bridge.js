@@ -357,6 +357,7 @@ function drawRow(message, container) {
   makeElement("span", { text: `${message.kind === "step" ? `Step ${message.id} · ` : checkReply(message) ? "Reply · " : checkUpdate(message) ? "Update · " : ""}${describeSource(message)}` }, source);
   if (message.kind !== "pr") return;
   drawPullRequestState(message, source);
+  drawFixState(message, source);
   drawGitHubLink(message, source, { class: "row-link", text: "GitHub ↗", "aria-label": `${message.title} on GitHub` });
 }
 
@@ -479,7 +480,7 @@ function drawBridge() {
   chooseCard();
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
-  const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(checkUpdate).length;
+  const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || checkFixesUsed(message)).length;
   const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY).length;
   const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} on ${missions} ${missions === 1 ? "mission" : "missions"}.`;
   document.title = calls ? `(${calls}) Bridge` : "Bridge";

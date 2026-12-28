@@ -302,7 +302,7 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back="" if STEP_REASON in reasons else message)
             return "\n\n".join(reasons)
         fleet_log.save_ship(
-            db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None, queue_offset=None, bridge_order=None, typed_order=None, pushed_to=None,
+            db, session, cwd, status="idle", in_turn=False, sent_back=None, used_steps=None, queue_offset=None, bridge_order=None, typed_order=None, pushed_to=None, fix_notice=None,
         )
         if name == "StopFailure":
             fleet_log.return_orders(db, session)
