@@ -913,7 +913,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db = fleet_log.open_log()
         ship = fleet_log.read_ship(db, session_id)
         db.close()
-        return 200 if ship and ship["session_kind"] == "background" and stop_quietly(session_id) else 409
+        # One the bridge is stopping already leaves once that stop returns.
+        return 200 if ship and ship["session_kind"] == "background" and (session_id in STOPPING or stop_quietly(session_id)) else 409
 
     def finish_step(self, step_id):
         """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""

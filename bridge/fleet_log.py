@@ -1012,6 +1012,12 @@ def reopen_mission(db, session_id):
     elif mission:
         db.execute("UPDATE missions SET ended_at = NULL WHERE id = ?", (mission["id"],))
         db.execute("UPDATE mission_members SET ending_at = NULL WHERE mission_id = ?", (mission["id"],))
+        # Its lead left it when told it ended, or sits on another mission that ended; one that moved to an open mission stays there.
+        db.execute(
+            "INSERT INTO mission_members (session_id, mission_id, joined_at) SELECT lead, id, ? FROM missions WHERE id = ? AND lead != ''"
+            " ON CONFLICT (session_id) DO UPDATE SET mission_id = excluded.mission_id, joined_at = excluded.joined_at, ending_at = NULL"
+            " WHERE mission_id IN (SELECT id FROM missions WHERE ended_at IS NOT NULL)", (time.time(), mission["id"]),
+        )
 
 
 def list_ended_mission_members(db, session_id=None):
@@ -1024,10 +1030,9 @@ def list_ended_mission_members(db, session_id=None):
 
 def take_ended_mission(db, session_id):
     rows = list_ended_mission_members(db, session_id)
-    # The notice says the session is on no mission now, so a mission that opens again leaves it out, unless it leads that mission.
+    # The notice says the session is on no mission now; a mission that opens again takes back only its lead.
     if rows:
-        db.execute("DELETE FROM mission_members WHERE session_id = ? AND session_id NOT IN (SELECT lead FROM missions WHERE id = mission_members.mission_id)", (session_id,))
-        db.execute("UPDATE mission_members SET ending_at = NULL WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM mission_members WHERE session_id = ?", (session_id,))
     return rows[0] if rows else None
 
 

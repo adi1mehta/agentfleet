@@ -5821,11 +5821,13 @@ def test_a_background_session_hears_nothing_of_its_mission_ending_and_takes_no_o
         assert fleet.finish_tool(session="s1", cwd=str(web)) is None
         fleet.end_turn("Sign-in pages are done.", session="s1", cwd=str(web))
         assert fleet.read_stopped_sessions() == ["s1"]
+        assert bridge.send_request("/api/ships/s1/stop", "POST", body={}) == 200
         assert bridge.order("Push the last fix first.") == 200
         time.sleep(1.5)
         assert hook.poll() is None
         wait_for_ship_left(bridge, "s1")
         assert [order["text"] for order in list_orders(bridge.read_fleet(), returned=True)] == ["Push the last fix first."]
+        assert fleet.read_stopped_sessions() == ["s1"]
         hook.kill()
 
 
@@ -5856,7 +5858,29 @@ def test_a_lead_in_a_terminal_leads_its_mission_again_when_you_resume_one_of_its
         wait_for_ship_left(bridge, "s2")
         assert bridge.send_request("/api/ships/s2/resume", "POST", body={}) == 200
         bridge.wait_for_ship("sign-in api")
-        assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "s2"])]
+        assert read_missions(bridge) == [("Sign-in pages", "s1", ["s2", "s1"])]
+
+
+def test_a_lead_of_two_missions_told_both_ended_leads_the_one_you_resume_a_ship_of(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(
+        ("s1", "sign-in lead", str(web), "idle"), ("s2", "sign-in api", str(web), "idle", "background"), ("s3", "billing api", str(web), "idle", "background"),
+    )
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Add billing."}}, session="s3", project=web)
+    assert fleet.run_command("mission", "join", "Sign-in pages", session="s2")[0] == 0
+    assert fleet.run_command("mission", "Billing")[0] == 0
+    assert fleet.run_command("mission", "join", "Billing", session="s3")[0] == 0
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("billing api")
+        for name in ("Billing", "Sign-in pages"):
+            assert bridge.end_mission(next(mission for mission in bridge.read_fleet()["missions"] if mission["name"] == name)) == 200
+        assert "The mission Sign-in pages ended" in fleet.read_order(lead)
+        assert sorted(fleet.read_stopped_sessions(2)) == ["s2", "s3"]
+        wait_for_ship_left(bridge, "s3")
+        assert bridge.send_request("/api/ships/s3/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("billing api")
+        assert read_missions(bridge) == [("Billing", "s1", ["s3", "s1"])]
 
 
 def test_an_order_you_send_while_you_stop_a_ship_comes_back_not_taken(fleet):
