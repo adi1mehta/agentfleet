@@ -2866,6 +2866,31 @@ def test_a_fix_the_ship_pushes_opens_as_an_update_naming_what_failed(fleet, open
         expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint, and it conflicted with main")
 
 
+def test_a_fix_the_bridge_hands_over_waits_as_a_report_until_the_review_line_changes(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    failing = {"headRefOid": "1" * 40, "baseRefName": "main", "statusCheckRollup": [write_check("lint", "FAILURE")]}
+    describe_review(fleet, "full at 1111111", **failing)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    fleet.end_turn("PR 42 is up.")
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        assert fleet.read_order(waiting).startswith(transcript.FIX_NOTICE_INTRODUCTION)
+        push_commit(fleet, api)
+        fleet.end_turn("Removed the unused import lint flagged. The reviewer runs again.")
+        page.locator("#rows").get_by_role("button", name="Briefing").click()
+        expect_text(page.locator("#card .reports"), "Removed the unused import lint flagged.")
+        assert list_titles(page) == ["PR 42: Refund part of an order"]
+        assert page.title() == "Bridge"
+    describe_review(fleet, "full at 2222222", **failing)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint")
+        assert page.title() == "(1) Bridge"
+
+
 def list_links(page):
     return page.locator("#ship-links").get_by_role("link").all_inner_texts()
 
