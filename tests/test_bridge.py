@@ -2373,6 +2373,32 @@ def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(flee
         assert "The pull request is up." not in page.locator("#waiting").inner_text()
 
 
+def test_a_picker_asking_the_question_of_a_reply_sent_back_shows_that_reply(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    reply = "**Stripe** is cheaper for cards, and Adyen covers more local methods.\n\nWhich provider should I use?"
+    path = fleet.write_transcript(write_prompt("Add payments"), *write_reply(write_text(reply)))
+    send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
+    send("UserPromptSubmit", prompt="Add payments")
+    assert "AskUserQuestion" in fleet.end_turn(reply, transcript_path=str(path))
+    fleet.write_transcript({"type": "attachment", "isSidechain": False, "attachment": {"type": "hook_blocking_error", "hookName": "Stop", "hookEvent": "Stop"}},
+                           *write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
+    later = {"questions": [{"question": "Open the pull request now?", "header": "Next", "multiSelect": False, "options": [
+        {"label": "Yes", "description": "Go ahead"}, {"label": "Later", "description": "After the docs"},
+    ]}]}
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        card = page.locator("#card")
+        said, question = card.locator(".said"), card.locator(".question").first
+        expect_text(said, "Which provider should I use?")
+        assert said.locator("strong").inner_text() == "Stripe"
+        assert said.bounding_box()["y"] + said.bounding_box()["height"] <= question.bounding_box()["y"]
+        send("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={})
+        fleet.write_transcript(write_tool_result("Stripe"), *write_reply(write_tool_call("AskUserQuestion", **later), message="m3", stop_reason="tool_use"))
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=later)
+        expect_text(card, "Open the pull request now?")
+        assert (said.count(), "Stripe" in card.inner_text()) == (0, False)
+
+
 def click_at_once(page, button):
     # The card can draw again between finding the button and measuring it, which leaves no box for that moment.
     for _ in range(50):
