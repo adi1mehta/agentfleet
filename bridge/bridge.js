@@ -320,7 +320,6 @@ function drawItems(entry, items, container) {
   if (entry.key !== STEPS_KEY) drawOverviewRow(entry, container);
   for (const message of items) drawRow(message, container);
   if (!items.length) makeElement("p", { class: "empty", text: "Nothing waits on you here." }, container);
-  for (const checklist of listChecklists(entry)) drawChecklistRow(checklist, container);
 }
 
 function drawChecklistRow(checklist, container) {
@@ -368,10 +367,13 @@ function drawInbox() {
   });
   const entry = findShownMission(), items = listWaits(entry);
   const shown = [
-    fleet.paired, entry?.key, entry?.name, entry && [describeMissionLine(entry), describeOverviewLine(entry)], items, entry && listChecklists(entry), view.open?.id, Boolean(view.day),
+    fleet.paired, entry?.key, entry?.name, entry && [describeMissionLine(entry), describeOverviewLine(entry)], items, view.open?.id, Boolean(view.day),
     entry?.ended, view.ended,
   ];
   redrawElement("rows", shown, container => drawItems(entry, items, container));
+  // Below the list, so a long list never scrolls it out of view.
+  const checklists = fleet.paired && entry ? listChecklists(entry) : [];
+  redrawElement("checklists", checklists, container => checklists.forEach(checklist => drawChecklistRow(checklist, container)));
 }
 
 // The reader

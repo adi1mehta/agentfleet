@@ -708,6 +708,28 @@ def test_a_pull_request_opened_from_another_repos_folder_asks_to_dock(fleet):
     ]
 
 
+def test_every_pull_request_one_command_opens_asks_to_dock(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    for repo, number in (("web", 9), ("search", 3)):
+        Path(f"{fleet.pr_file}.{repo}").write_text(json.dumps({"url": f"https://github.com/acme/{repo}/pull/{number}", "state": "OPEN", "createdAt": now}))
+    release = "gh pr create --draft --repo acme/{0} --base main --head develop --title 'Release' --body-file {0}.md 2>&1 | tail -1"
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": f"{release.format('web')}\n{release.format('search')}"},
+        tool_response={"stdout": "  - See `gh event listen --help` for other event types.\n" * 2, "stderr": ""},
+    ))
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash",
+        tool_input={"command": "gh pr create --draft --repo acme/docs --fill; gh pr create --draft --repo acme/app --fill; gh pr list --repo acme/app --json url"},
+        tool_response={"stdout": "https://github.com/acme/docs/pull/5\nhttps://github.com/acme/app/pull/6\n[{\"url\": \"https://github.com/acme/app/pull/2\"}]\n", "stderr": ""},
+    ))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert sorted(pull_request["url"] for pull_request in list_pull_requests(state)) == [
+        "https://github.com/acme/app/pull/6", "https://github.com/acme/docs/pull/5", "https://github.com/acme/search/pull/3", "https://github.com/acme/web/pull/9",
+    ]
+
+
 def test_other_ships_report_while_a_hook_waits_on_github(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
     (fleet.bin_dir / "gh").write_text("#!/bin/sh\nsleep 8\n")
@@ -2322,6 +2344,101 @@ def test_the_missions_next_hail_opens_once_its_ship_takes_your_answer(fleet, ope
         card.get_by_role("button", name="Allow").click()
         assert fleet.read_decision(deploy_hook) == {"behavior": "allow"}
         card.get_by_role("heading", name="Release").wait_for()
+
+
+def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
+    points = "\n\n".join(f"Point {n} of the comparison." for n in range(40))
+    path = fleet.write_transcript(
+        write_prompt("Add refunds"), *write_reply(write_text("Reading the pricing pages."), write_tool_call(command="ls"), stop_reason="tool_use"),
+        write_tool_result("pricing.md"),
+        *write_reply(write_text("**Stripe** is cheaper for cards, and Adyen covers more local methods."), write_text(points), message="m2", stop_reason="tool_use"),
+    )
+    send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
+    fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
+    pull_request, changelog = ({"questions": [{"question": question, "header": "Next", "multiSelect": False, "options": [
+        {"label": "Yes", "description": "Go ahead"}, {"label": "Later", "description": "After the docs"},
+    ]}]} for question in ("Open the pull request now?", "Write the changelog too?"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        card = page.locator("#card")
+        said, question = card.locator(".said"), card.locator(".question").first
+
+        def expect_explanation_above_question():
+            expect_text(said, "Point 39 of the comparison.")
+            assert said.locator("strong").inner_text() == "Stripe"
+            assert "Reading the pricing pages." not in card.inner_text()
+            assert said.bounding_box()["y"] + said.bounding_box()["height"] <= question.bounding_box()["y"]
+
+        expect_text(card, "Answer it in the terminal")
+        expect_explanation_above_question()
+        waiting = fleet.start_answer_hook(build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input=PICKER))
+        card.get_by_role("button", name="Send").wait_for()
+        expect_explanation_above_question()
+        card.get_by_role("button", name="Show more").click()
+        card.get_by_role("button", name="Show more").wait_for(state="detached")
+        card.get_by_role("button", name="a.txt").click()
+        card.get_by_role("button", name="one.txt").click()
+        card.get_by_role("button", name="Send").click()
+        assert fleet.read_decision(waiting)["updatedInput"]["answers"] == {"Which files should I create?": "a.txt", "What should the extra file be called?": "one.txt"}
+
+        fleet.write_transcript(write_tool_result("Your questions have been answered"))
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=pull_request)
+        fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **pull_request), message="m3", stop_reason="tool_use"))
+        expect_text(card, "Open the pull request now?")
+        assert (said.count(), "Stripe" in card.inner_text()) == (0, False)
+        send("PostToolUse", tool_name="AskUserQuestion", tool_input=pull_request, tool_response={})
+        fleet.write_transcript(write_tool_result("Yes"), *write_reply(
+            write_text("The pull request is up."), write_tool_call("AskUserQuestion", **changelog), message="m4", stop_reason="tool_use",
+        ))
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=changelog)
+        expect_text(card, "Write the changelog too?")
+        assert (said.inner_text(), "Stripe" in card.inner_text()) == ("The pull request is up.", False)
+        card.get_by_role("button", name="Open the conversation").click()
+        expect_text(page.locator("#conversation .reply").last, "The pull request is up.")
+        expect_text(page.locator("#waiting"), "Write the changelog too?")
+        assert "The pull request is up." not in page.locator("#waiting").inner_text()
+
+
+def test_a_picker_asking_the_question_of_a_reply_sent_back_shows_that_reply(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    reply = "**Stripe** is cheaper for cards, and Adyen covers more local methods.\n\nWhich provider should I use?"
+    path = fleet.write_transcript(write_prompt("Add payments"), *write_reply(write_text(reply)))
+    send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
+    send("UserPromptSubmit", prompt="Add payments")
+    assert "AskUserQuestion" in fleet.end_turn(reply, transcript_path=str(path))
+    later, agents = ({"questions": [{"question": question, "header": "Next", "multiSelect": False, "options": [
+        {"label": "Yes", "description": "Go ahead"}, {"label": "Later", "description": "After the docs"},
+    ]}]} for question in ("Open the pull request now?", "Run the slow tests too?"))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=agents, agent_id="a1")
+    send("PostToolUse", tool_name="AskUserQuestion", tool_input=agents, tool_response={}, agent_id="a1")
+    fleet.write_transcript({"type": "attachment", "isSidechain": False, "attachment": {"type": "hook_blocking_error", "hookName": "Stop", "hookEvent": "Stop"}},
+                           *write_reply(write_text("Sent back, so asking here."), write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        card = page.locator("#card")
+        said, question = card.locator(".said"), card.locator(".question").first
+        expect_text(said, "Sent back, so asking here.")
+        assert said.inner_text().index("Which provider should I use?") < said.inner_text().index("Sent back, so asking here.")
+        assert said.locator("strong").inner_text() == "Stripe"
+        assert said.bounding_box()["y"] + said.bounding_box()["height"] <= question.bounding_box()["y"]
+        send("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={})
+        fleet.write_transcript(write_tool_result("Stripe"), *write_reply(write_tool_call("AskUserQuestion", **later), message="m3", stop_reason="tool_use"))
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=later)
+        expect_text(card, "Open the pull request now?")
+        assert (said.count(), "Stripe" in card.inner_text()) == (0, False)
+
+
+def test_a_picker_after_another_call_in_its_message_shows_its_text(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    ask = {**write_tool_call("AskUserQuestion", **PICKER), "id": "t2"}
+    path = fleet.write_transcript(
+        write_prompt("Add refunds"), *write_reply(write_text("The refund script is ready to run."), write_tool_call(command="make check"), ask, stop_reason="tool_use"),
+        write_tool_result("ok"),
+    )
+    fleet.send_hook(build_event("PreToolUse", transcript_path=str(path), tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t2"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        expect_text(page.locator("#card .said"), "The refund script is ready to run.")
 
 
 def click_at_once(page, button):
@@ -6500,10 +6617,9 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         open_mission(page, "Account pages")
-        rows = page.locator("#rows")
-        checklist = rows.locator(".checklist")
+        checklist = page.locator("#checklists .checklist")
         expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
-        assert checklist.count() == 1 and "Release checklist" in rows.locator(".row").last.inner_text()
+        assert checklist.count() == 1
         assert checklist.get_by_role("link", name="Open the release checklist").get_attribute("href") == CHECKLIST_LINK
         assert list_titles(page) == ["Revoke the test API key"]
         page.locator("#rows .overview-title").click()
@@ -6528,6 +6644,24 @@ def test_a_release_checklist_a_session_pins_stays_last_on_its_mission_until_dism
         assert fleet.run_command("checklist", "close", CHECKLIST_LINK) == (0, "Closed the release checklist on the bridge.\n")
         checklist.wait_for(state="detached")
     assert fleet.run_command("checklist", "close", CHECKLIST_LINK)[1] == "No release checklist with that link is pinned.\n"
+
+
+def test_a_release_checklist_stays_in_view_below_a_mission_list_that_scrolls(fleet, open_page):
+    start_mission_reports(fleet)
+    for number in range(16):
+        fleet.file_step(title=f"Rotate the staging key {number}", session="s2")
+    assert fleet.run_command("checklist", CHECKLIST_LINK)[0] == 0
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.set_viewport_size({"width": 1490, "height": 765})
+        pair_api(bridge, page)
+        open_mission(page, "Account pages")
+        rows, checklist = page.locator("#rows"), page.locator("#checklists .checklist")
+        expect_text(checklist, "Release checklist github.com/acme/web/issues/88")
+        assert rows.evaluate("rows => rows.scrollHeight > rows.clientHeight")
+        for top in (0, 10000):
+            rows.evaluate("(rows, top) => rows.scrollTo(0, top)", top)
+            box = checklist.bounding_box()
+            assert box["y"] >= rows.bounding_box()["y"] + rows.bounding_box()["height"] - 1 and box["y"] + box["height"] <= 765
 
 
 def test_a_missions_ships_show_their_latest_line_and_the_background_work_they_wait_on(fleet, open_page):

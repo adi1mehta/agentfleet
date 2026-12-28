@@ -123,18 +123,18 @@ def find_command_folder(command, start, cwd):
 
 def record_pull_request(db, session, event):
     command = str(event.get("tool_input", {}).get("command", ""))
-    if not PR_CREATE.search(command):
+    creates = [match.start() for match in PR_CREATE.finditer(command)]
+    if not creates:
         return
-    match = PR_URL.search(json.dumps(event.get("tool_response", "")))
-    if not match:
+    urls = list(dict.fromkeys(PR_URL.findall(json.dumps(event.get("tool_response", "")))))[:len(creates)]
+    if len(urls) < len(creates):
         # Ask GitHub with no transaction open: every other session's hook waits on the write lock meanwhile.
         db.commit()
-    url = match.group(0) if match else look_up_pull_request(command, find_command_folder(command, PR_CREATE.search(command).start(), event.get("cwd")))
-    if not url:
-        return
-    if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
-        return
-    fleet_log.add_entry(db, session, "pr", "", url=url)
+        # The output doesn't say which create printed a link, so each one is asked about.
+        urls += [look_up_pull_request(command[start:], find_command_folder(command, start, event.get("cwd"))) for start in creates]
+    for url in dict.fromkeys(filter(None, urls)):
+        if not db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
+            fleet_log.add_entry(db, session, "pr", "", url=url)
 
 
 def parse_result(text):
@@ -254,10 +254,16 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
-        fleet_log.save_ship(db, session, cwd, sent_back=None)
+        texts = []
+        # A background agent writes to a transcript of its own, and its picker isn't the one a reply went back to ask.
+        if not event.get("agent_id"):
+            texts = [fleet_log.read_sent_back(db, session), transcript.read_picker_text(event.get("transcript_path"), event.get("tool_use_id"))]
+            fleet_log.save_ship(db, session, sent_back=None)
+        fleet_log.save_ship(db, session, cwd)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
             db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key, agent_id=event.get("agent_id"),
+            explanation="\n\n".join(filter(None, texts)) or None,
         )
     elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
         tool_name, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
