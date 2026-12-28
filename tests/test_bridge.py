@@ -2249,7 +2249,11 @@ def test_leaving_a_mission_reads_the_reports_it_showed(fleet, open_page):
 
 
 def test_a_working_ship_stands_out_and_a_dot_shows_what_waits_on_you(fleet, open_page):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"), ("s3", "deploy", "/work/projects/infra", "busy"))
+    fleet.set_running_sessions(
+        ("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"), ("s3", "deploy", "/work/projects/infra", "busy"),
+        ("s4", "docs", "/work/projects/docs", "idle"),
+    )
+    fleet.end_turn("The install guide is rewritten.", session="s4", cwd="/work/projects/docs")
     fleet.finish_tool()
     fleet.file_step()
     open_pull_request(fleet, 7, session="s2", cwd="/work/projects/web")
@@ -2257,17 +2261,17 @@ def test_a_working_ship_stands_out_and_a_dot_shows_what_waits_on_you(fleet, open
     fleet.finish_tool(session="s3", cwd="/work/projects/infra")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         strip = page.locator("#strip")
-        for name in ("checkout, under way, waiting on you", "search, asking to dock, waiting on you", "deploy, under way"):
+        names = ("checkout, under way, waiting on you", "search, asking to dock, waiting on you", "deploy, under way", "docs, report in")
+        for name in names:
             strip.get_by_role("button", name=name, exact=True).wait_for()
         read_looks = """ships => ships.map(ship => [
             getComputedStyle(ship).borderTopColor, getComputedStyle(ship, "::after").content !== "none" && getComputedStyle(ship, "::after").backgroundColor,
         ])"""
         working, quiet, dot = "rgb(159, 193, 255)", "rgb(52, 70, 111)", "rgb(255, 132, 119)"
-        looks = dict(zip(["checkout", "search", "deploy"], [
-            strip.get_by_role("button", name=name, exact=True).evaluate(f"ship => ({read_looks})([ship])[0]")
-            for name in ("checkout, under way, waiting on you", "search, asking to dock, waiting on you", "deploy, under way")
+        looks = dict(zip(["checkout", "search", "deploy", "docs"], [
+            strip.get_by_role("button", name=name, exact=True).evaluate(f"ship => ({read_looks})([ship])[0]") for name in names
         ]))
-        assert looks == {"checkout": [working, dot], "search": [quiet, dot], "deploy": [working, False]}
+        assert looks == {"checkout": [working, dot], "search": [quiet, dot], "deploy": [working, False], "docs": [quiet, False]}
         assert strip.locator(".fleet-group", has_text="deploy").evaluate("group => getComputedStyle(group).opacity") == "1"
         strip.get_by_role("button", name="checkout, under way, waiting on you").click()
         page.get_by_role("button", name="Close the conversation").click()
