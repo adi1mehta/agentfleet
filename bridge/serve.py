@@ -375,7 +375,7 @@ def resume_session(session_id):
             return "It runs, or the bridge can't tell whether it does."
         if not (folder and os.path.isdir(folder)):
             return "The folder it ran in is gone, so Claude Code can't find its conversation."
-        # Before the start, so the session's first turn counts toward its mission; one that didn't start still lists under Ended today.
+        # Before the start, so the session's first turn counts toward its mission.
         db = fleet_log.open_log()
         with db:
             fleet_log.reopen_mission(db, session_id)

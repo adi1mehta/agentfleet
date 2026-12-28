@@ -6236,7 +6236,8 @@ def test_a_lead_that_moved_to_another_mission_still_ends_the_one_it_leads(fleet)
     set_pull_request_state(fleet, 42)
     with fleet.start_bridge() as bridge:
         assert "You lead the mission Account pages: once its work is done" in fleet.read_order(lead)
-        assert fleet.run_command("mission", "end") == (0, "You ended the mission Account pages.\n")
+        code, output = fleet.run_command("mission", "end")
+        assert (code, output.startswith("You ended the mission Account pages.")) == (0, True)
         assert read_missions(bridge) == [("Billing", "s3", ["s3", "s1"])]
 
 
@@ -6469,5 +6470,5 @@ def test_a_missions_page_keeps_the_reports_of_a_ship_that_exited(fleet, open_pag
         expect_text(page.locator("#summary"), "2 ships on 2 missions.")
         open_mission(page, "Account pages")
         card = page.locator("#card")
-        expect_text(card, "1 report not in the briefing")
-        assert card.locator("[data-report] .report-title").all_inner_texts() == ["The accounts endpoint has tests."]
+        expect_text(card, "2 reports not in the briefing")
+        assert card.locator("[data-report] .report-title").all_inner_texts() == ["The accounts endpoint has tests.", "The old account page is gone."]

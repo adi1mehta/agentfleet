@@ -80,7 +80,6 @@ function listMissions() {
   return fleet.ended_missions.length ? [...listed, listEndedToday()] : listed;
 }
 
-/** The last entry: the missions that ended today, each with the pull requests and unread reports its ships left. */
 function listEndedToday() {
   const sessions = fleet.ended_missions.flatMap(mission => mission.ended.map(ship => ship.session_id));
   return { key: ENDED_KEY, name: "Ended today", lead: null, ships: [], ended: fleet.ended_missions, messages: fleet.messages.filter(message => sessions.includes(message.session_id)) };
@@ -175,7 +174,6 @@ function openOverview(entry) {
   drawBridge();
 }
 
-/** Shows a mission that ended today in the reader, with Resume on each of its ships. */
 function openEndedMission(mission) {
   lastClear = null;
   Object.assign(view, { mission: ENDED_KEY, open: null, picked: true, overview: true, talking: null, day: null, ended: mission.id });

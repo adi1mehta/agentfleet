@@ -597,8 +597,7 @@ def mark_notices_told(db, session_id, ids):
 def mark_ship_left(db, session_id):
     save_ship(db, session_id, status="left")
     return_orders(db, session_id)
-    # One missed read of the session list also lands here, so a session keeps its marks to stop until it starts again,
-    # and its reports stay unread: one that ended on a mission still shown keeps them there.
+    # One missed read of the session list also lands here, so the marks to stop it stay until it starts again.
     resolve_entries(db, session_id, BLOCKING_KINDS)
 
 
@@ -992,7 +991,6 @@ def join_mission(db, session_id, mission_id):
 def end_mission(db, mission_id, ender=None):
     if not db.execute("UPDATE missions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", (time.time(), mission_id)).rowcount:
         return False
-    # The bridge stops the background sessions as each turn ends and tells the others, but not a lead that ended it from its terminal.
     db.execute(
         "UPDATE mission_members SET ending_at = ? WHERE mission_id = ? AND session_id IN"
         " (SELECT session_id FROM ships WHERE status != 'left' AND (session_id != ? OR session_kind = 'background'))", (time.time(), mission_id, ender or ""),
@@ -1001,7 +999,6 @@ def end_mission(db, mission_id, ender=None):
 
 
 def reopen_mission(db, session_id):
-    """Open the ended mission of a session you resume again, or move the session to the open mission of that name."""
     mission = db.execute("SELECT missions.* FROM missions JOIN mission_members ON mission_id = missions.id WHERE session_id = ? AND ended_at IS NOT NULL", (session_id,)).fetchone()
     if mission and (same_name := find_open_mission(db, mission["name"])):
         join_mission(db, session_id, same_name["id"])
@@ -1011,7 +1008,6 @@ def reopen_mission(db, session_id):
 
 
 def list_ended_mission_members(db, session_id=None):
-    """The sessions in a terminal still running on a mission that ended, to tell; the bridge stops the background ones."""
     return db.execute(
         "SELECT members.session_id, missions.name FROM mission_members AS members JOIN missions ON missions.id = members.mission_id JOIN ships USING (session_id)"
         " WHERE members.ending_at IS NOT NULL AND ended_at IS NOT NULL AND status != 'left' AND COALESCE(session_kind, '') != 'background'"
