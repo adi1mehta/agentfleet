@@ -350,13 +350,11 @@ function drawReaderHeading(heading) {
   makeButton("Close the conversation", closeConversation, { class: ship.session_kind === "background" ? "" : "aside", "data-field": "close-talk" }, heading);
 }
 
-/** Stops a background session now; its conversation and worktree stay, and Resume under its mission brings it back. */
 async function stopShip(ship) {
   await callBridge(`/api/ships/${ship.session_id}/stop`, {}).catch(() => null);
   refreshBridge();
 }
 
-/** Starts a ship that ended again in the background, on its mission; it says where its part stands and waits for orders. */
 async function resumeShip(ship, note) {
   note.textContent = "Resuming…";
   const response = await callBridge(`/api/ships/${ship.session_id}/resume`, {}).catch(() => null);

@@ -51,7 +51,7 @@ MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
-STOP_PATH = re.compile(r"^/api/ships/([\w-]+)/(stop|resume)$")
+SHIP_ACTION_PATH = re.compile(r"^/api/ships/([\w-]+)/(stop|resume)$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
@@ -719,11 +719,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"path": path}) if path else self.send_body(400, "text/plain", b"not a picture")
         elif MISSION_PATH.match(self.path):
             self.change_mission(*MISSION_PATH.match(self.path).groups())
-        elif STOP_PATH.match(self.path) and STOP_PATH.match(self.path).group(2) == "stop":
-            status = self.stop_ship(STOP_PATH.match(self.path).group(1))
+        elif SHIP_ACTION_PATH.match(self.path) and SHIP_ACTION_PATH.match(self.path).group(2) == "stop":
+            status = self.stop_ship(SHIP_ACTION_PATH.match(self.path).group(1))
             self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running background session")
-        elif STOP_PATH.match(self.path):
-            error = resume_session(STOP_PATH.match(self.path).group(1))
+        elif SHIP_ACTION_PATH.match(self.path):
+            error = resume_session(SHIP_ACTION_PATH.match(self.path).group(1))
             self.send_body(409 if error else 200, "text/plain", (error or "resumed").encode())
         elif BRIEFING_PATH.match(self.path):
             self.server.briefings.ask_update(BRIEFING_PATH.match(self.path).group(1))

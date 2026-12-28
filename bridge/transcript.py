@@ -68,7 +68,6 @@ def find_transcript(session_id):
 
 
 def read_start_folder(path):
-    """The folder the session first ran in, where Claude Code keeps its conversation."""
     try:
         records = read_records(path, 0, min(os.path.getsize(path), TAIL_BYTES))
         return next((record["cwd"] for _, record in records if isinstance(record.get("cwd"), str)), None)

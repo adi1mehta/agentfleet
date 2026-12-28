@@ -141,7 +141,6 @@ class Fleet:
         self.waiting_hooks = []
 
     def set_running_sessions(self, *sessions):
-        """Each session as (id, name, folder, status), with "background" after them for one `claude --bg` started."""
         self.agents_file.write_text(json.dumps([
             {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": kind[0] if kind else "interactive", "pid": 1, "startedAt": 0}
             for sid, name, cwd, status, *kind in sessions
@@ -5400,7 +5399,6 @@ def test_the_lead_hears_the_bridge_stops_a_worker_whose_pull_request_merged(flee
 
 
 def wake_for_merge(fleet, number, worker):
-    """Merge one of the worker's pull requests before the bridge starts, so its first look tells the worker's orders hook."""
     set_pull_request_state(fleet, number)
     return start_orders_hook_before_bridge(fleet, worker)
 
