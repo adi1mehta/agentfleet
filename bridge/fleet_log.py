@@ -1192,7 +1192,7 @@ def end_worker(db, session_id):
 
 
 def take_ending_workers(db):
-    """The workers to stop now, between turns: ended by the lead or you, or past the turn after their last merge while nothing of theirs waits on you."""
+    """The background workers to stop now, between turns: ended by the lead or you, or past the turn after their last merge while nothing of theirs waits on you."""
     # A pull request that merged but whose notice the worker hasn't taken yet waits too, for the turn its notice starts.
     waiting = (
         "EXISTS (SELECT 1 FROM entries WHERE entries.session_id = workers.session_id AND (resolved_at IS NULL"
@@ -1200,7 +1200,7 @@ def take_ending_workers(db):
         " OR EXISTS (SELECT 1 FROM step_waiters JOIN entries ON entries.id = step_id WHERE step_waiters.session_id = workers.session_id AND resolved_at IS NULL)"
     )
     rows = db.execute(
-        "SELECT session_id FROM workers JOIN ships USING (session_id) WHERE status != 'left' AND NOT COALESCE(in_turn, 0)"
+        "SELECT session_id FROM workers JOIN ships USING (session_id) WHERE status != 'left' AND session_kind = 'background' AND NOT COALESCE(in_turn, 0)"
         f" AND (ending_at IS NOT NULL OR (merge_told_at IS NOT NULL AND NOT ({waiting})))", BLOCKING_KINDS,
     ).fetchall()
     db.executemany("UPDATE workers SET ending_at = NULL, merge_told_at = NULL WHERE session_id = ?", [(row["session_id"],) for row in rows])

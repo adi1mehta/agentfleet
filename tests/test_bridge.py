@@ -425,6 +425,7 @@ def list_orders(fleet_state, returned=False):
 
 def list_messages(fleet_state, *kinds):
     names = {ship["session_id"]: ship["name"] for ship in fleet_state["ships"]}
+    names |= {ship["session_id"]: ship["name"] for mission in fleet_state["missions"] for ship in mission.get("ended", [])}
     return [{**message, "ship": names[message["session_id"]]} for message in fleet_state["messages"] if message["kind"] in kinds]
 
 
@@ -5451,6 +5452,45 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
         fleet.send_hook(build_event("SessionEnd", session=worker, cwd=str(web)))
         expect_text(ended, "web-worker-1")
         assert "changed file" not in ended.inner_text()
+
+
+def test_a_worker_claude_code_lists_in_a_terminal_isnt_stopped_after_its_merge(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    fleet.agents_file.write_text(json.dumps([{**agent, "kind": "interactive"} for agent in json.loads(fleet.agents_file.read_text())]))
+    hook = wake_for_merge(fleet, 42, worker)
+    with fleet.start_bridge():
+        assert "https://github.com/acme/web/pull/42" in fleet.read_order(hook)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
+        fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(0) == []
+
+
+def test_resume_starts_a_session_in_the_folder_its_conversation_is_filed_under(fleet):
+    web = fleet.open_repo("web", "old1")
+    footer = web.parent / "web-footer"
+    footer.mkdir()
+    fleet.send_hook(build_event("SessionStart", session="s1", cwd=str(web)))
+    fleet.set_running_sessions(("s1", "checkout", str(web), "idle", "background"))
+    # It entered a worktree, and Claude Code kept its conversation under the folder it started in.
+    fleet.write_transcript(
+        {"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}},
+        {"type": "user", "cwd": str(footer), "message": {"role": "user", "content": "Push it."}}, project=web,
+    )
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("checkout")
+        assert bridge.send_request("/api/ships/s1/stop", "POST", body={}) == 200
+        for _ in range(80):
+            if not bridge.read_fleet()["ships"]:
+                break
+            time.sleep(0.1)
+        assert bridge.send_request("/api/ships/s1/resume", "POST", body={}) == 200
+        [call] = fleet.read_background_calls()
+        assert call["cwd"] == str(web) and "--resume" in call["args"]
 
 
 def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open_page):
