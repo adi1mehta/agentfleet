@@ -2325,14 +2325,14 @@ def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(flee
     path = fleet.write_transcript(
         write_prompt("Add refunds"), *write_reply(write_text("Reading the pricing pages."), write_tool_call(command="ls"), stop_reason="tool_use"),
         write_tool_result("pricing.md"),
-        *write_reply(write_text("**Stripe** is cheaper for cards, and Adyen covers more local methods."), write_text(points), message="m2", stop_reason=None),
+        *write_reply(write_text("**Stripe** is cheaper for cards, and Adyen covers more local methods."), write_text(points), message="m2", stop_reason="tool_use"),
     )
     send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
     send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
     fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
-    follow_up = {"questions": [{"question": "Open the pull request now?", "header": "PR", "multiSelect": False, "options": [
-        {"label": "Yes", "description": "Open it as a draft"}, {"label": "Later", "description": "After the docs"},
-    ]}]}
+    pull_request, changelog = ({"questions": [{"question": question, "header": "Next", "multiSelect": False, "options": [
+        {"label": "Yes", "description": "Go ahead"}, {"label": "Later", "description": "After the docs"},
+    ]}]} for question in ("Open the pull request now?", "Write the changelog too?"))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         card = page.locator("#card")
         said, question = card.locator(".said"), card.locator(".question").first
@@ -2355,11 +2355,18 @@ def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(flee
         card.get_by_role("button", name="Send").click()
         assert fleet.read_decision(waiting)["updatedInput"]["answers"] == {"Which files should I create?": "a.txt", "What should the extra file be called?": "one.txt"}
 
-        fleet.write_transcript(write_tool_result("Your questions have been answered"),
-                               *write_reply(write_tool_call("AskUserQuestion", **follow_up), message="m3", stop_reason="tool_use"))
-        send("PreToolUse", tool_name="AskUserQuestion", tool_input=follow_up)
+        fleet.write_transcript(write_tool_result("Your questions have been answered"))
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=pull_request)
+        fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **pull_request), message="m3", stop_reason="tool_use"))
         expect_text(card, "Open the pull request now?")
         assert (said.count(), "Stripe" in card.inner_text()) == (0, False)
+        send("PostToolUse", tool_name="AskUserQuestion", tool_input=pull_request, tool_response={})
+        fleet.write_transcript(write_tool_result("Yes"), *write_reply(
+            write_text("The pull request is up."), write_tool_call("AskUserQuestion", **changelog), message="m4", stop_reason="tool_use",
+        ))
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=changelog)
+        expect_text(card, "Write the changelog too?")
+        assert (said.inner_text(), "Stripe" in card.inner_text()) == ("The pull request is up.", False)
 
 
 def click_at_once(page, button):
