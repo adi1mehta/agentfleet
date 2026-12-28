@@ -2864,7 +2864,7 @@ def test_an_answer_taken_while_you_open_another_mission_opens_nothing_there(flee
         card.get_by_role("button", name="Allow").click()
         open_mission(page, "deploy")
         assert fleet.read_decision(hook) == {"behavior": "allow"}
-        page.locator(".fleet-group[data-quiet]", has_text="checkout").wait_for()
+        page.locator(".fleet-group", has_text="checkout").locator(".mark").first.wait_for(state="detached")
         assert page.locator(".mission-head h2").inner_text() == "deploy"
 
 
