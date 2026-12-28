@@ -3098,6 +3098,8 @@ def test_a_report_you_read_opens_as_the_update_card_once_its_review_line_changes
         pair_api(bridge, page)
         expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after: Round refunds to the cent")
         assert page.title() == "(1) Bridge"
+        page.locator("#today").click()
+        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
 
 
 def test_a_review_line_that_changes_while_you_read_the_briefing_keeps_the_update_card(fleet, open_page):
