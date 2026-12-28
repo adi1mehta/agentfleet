@@ -4437,7 +4437,7 @@ def read_two_pull_requests(fleet):
     fleet.describe_pull_request(43, "Email the refund")
     open_pull_request(fleet, 42)
     open_pull_request(fleet, 43)
-    fleet.end_turn("Both are up.\n\n" + "\n\n".join(f"Line {n} of what they change." for n in range(40)))
+    fleet.end_turn("Both are up. #42 refunds part of an order and #43 emails the refund.\n\n" + "\n\n".join(f"Line {n} of what #42 and #43 change." for n in range(40)))
     fleet.end_turn("Dev is ready. api#42 can go first.", session="s2", cwd="/work/projects/infra")
 
 
