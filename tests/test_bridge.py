@@ -2268,6 +2268,7 @@ def test_a_working_ship_stands_out_and_a_dot_shows_what_waits_on_you(fleet, open
             for name in ("checkout, under way, waiting on you", "search, asking to dock, waiting on you", "deploy, under way")
         ]))
         assert looks == {"checkout": [working, dot], "search": [quiet, dot], "deploy": [working, False]}
+        assert strip.locator(".fleet-group", has_text="deploy").evaluate("group => getComputedStyle(group).opacity") == "1"
         strip.get_by_role("button", name="checkout, under way, waiting on you").click()
         page.get_by_role("button", name="Close the conversation").click()
         page.locator("#rows").get_by_role("button", name="Briefing").click()

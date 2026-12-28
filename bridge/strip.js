@@ -28,7 +28,7 @@ function describeShipLook(ship) {
 }
 
 function drawStripGroup(entry, strip) {
-  const quiet = !entry.messages.length && !entry.mission?.starting;
+  const quiet = !entry.messages.length && !entry.mission?.starting && !entry.ships.some(session => findShip(session)?.state === "underway");
   const group = makeElement("div", { class: "fleet-group", "data-open": entry.key === findShownMission()?.key && "", "data-quiet": quiet && "" }, strip);
   makeButton(entry.name, () => pickMission(entry.key), { class: "fleet-name", title: entry.name, "aria-label": `Show the mission ${entry.name}`, "data-field": `strip ${entry.key}` }, group);
   const line = makeElement("span", { class: "fleet-line" }, group), ships = makeElement("span", { class: "fleet-ships" }, line);

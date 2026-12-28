@@ -85,7 +85,7 @@ main { flex: 1; min-height: 0; display: grid; gap: 12px; grid-template: "inbox r
 #strip .empty { align-self: center; padding: 0 16px; }
 .fleet-ship, .ship-chip { --ship-color: var(--line); position: relative; }
 .fleet-ship[data-working], .ship-chip[data-working] {
-  --ship-color: #9fc1ff; border-image: conic-gradient(from var(--sweep), var(--ship-color) 0 70%, #fff 80%, var(--ship-color) 90%) 1; animation: sweep 2.4s steps(24) infinite;
+  --ship-color: #9fc1ff; border-image: conic-gradient(from var(--sweep), var(--ship-color) 0 55%, #fff 75%, var(--ship-color) 95%) 1; animation: sweep 2.4s steps(24) infinite;
 }
 .fleet-ship[data-waiting]::after, .ship-chip[data-waiting]::after { content: ""; position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; background: var(--hail); }
 @property --sweep { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
