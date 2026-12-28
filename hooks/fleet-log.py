@@ -254,16 +254,19 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
-        texts = []
+        texts, unread_call_id = [], None
         # A background agent writes to a transcript of its own, and its picker isn't the one a reply went back to ask.
         if not event.get("agent_id"):
-            texts = [fleet_log.read_sent_back(db, session), transcript.read_picker_text(event.get("transcript_path"), event.get("tool_use_id"))]
+            picker_text = transcript.read_picker_text(event.get("transcript_path"), event.get("tool_use_id"))
+            texts = [fleet_log.read_sent_back(db, session), picker_text]
+            # The bridge reads the text once the call's message reaches the transcript.
+            unread_call_id = event.get("tool_use_id") if picker_text is None else None
             fleet_log.save_ship(db, session, sent_back=None)
         fleet_log.save_ship(db, session, cwd)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
             db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key, agent_id=event.get("agent_id"),
-            explanation="\n\n".join(filter(None, texts)) or None,
+            explanation="\n\n".join(filter(None, texts)) or None, unread_call_id=unread_call_id,
         )
     elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
         tool_name, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
