@@ -663,6 +663,27 @@ def test_a_turn_another_session_starts_leaves_the_refusal_before_it_as_it_was(fl
         assert [entry["text"] for entry in list_messages(state, "question", "report")] == ["Should I tag a release for it?", "Pushing the branch needs your approval."]
 
 
+
+@pytest.mark.parametrize("prompt", [
+    '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "Run the tests" completed (exit code 0)</summary>\n</task-notification>',
+    'Another Claude session sent a message:\n<cross-session-message from="search">Is the refunds API stable?</cross-session-message>',
+], ids=["a task notification", "another session's message"])
+def test_a_message_taken_in_after_a_refused_call_leaves_its_card(fleet, prompt):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    path = prompt_ship(fleet, "Open the pull request for refunds")
+    fleet.write_transcript(
+        write_prompt("Open the pull request for refunds"),
+        *write_reply(write_call("t1", command="git push -u origin refunds"), stop_reason="tool_use"),
+        write_result("t1", write_denial(), is_error=True),
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt}, "isSidechain": False},
+    )
+    fleet.send_hook(build_event("UserPromptSubmit", prompt=prompt, transcript_path=str(path)))
+    message = "The tests pass. Pushing the branch needs your approval."
+    fleet.write_transcript(*write_reply(write_text(message), message="m2"))
+    assert fleet.end_turn(message, transcript_path=str(path)) is None
+    with fleet.start_bridge() as bridge:
+        assert [entry["title"] for entry in list_messages(bridge.read_fleet(), "refusal")] == ["Auto mode refused Bash: git push -u origin refunds"]
+
 def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     questions = [{"question": "Which payment provider?", "header": "Provider", "multiSelect": False,
