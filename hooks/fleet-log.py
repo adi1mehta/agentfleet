@@ -252,14 +252,16 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
-        # A background agent writes its messages to a transcript of its own, so the session's ends with another message.
-        # A picker with no text of its own usually asks the question of the reply that went back, which the save below clears.
-        explanation = "" if event.get("agent_id") else transcript.read_picker_text(event.get("transcript_path")) or fleet_log.read_sent_back(db, session)
-        fleet_log.save_ship(db, session, cwd, sent_back=None)
+        texts = []
+        # A background agent writes to a transcript of its own, and its picker isn't the one a reply went back to ask.
+        if not event.get("agent_id"):
+            texts = [fleet_log.read_sent_back(db, session), transcript.read_picker_text(event.get("transcript_path"), event.get("tool_use_id"))]
+            fleet_log.save_ship(db, session, sent_back=None)
+        fleet_log.save_ship(db, session, cwd)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
             db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key, agent_id=event.get("agent_id"),
-            explanation=explanation or None,
+            explanation="\n\n".join(filter(None, texts)) or None,
         )
     elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
         tool_name, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}

@@ -2380,16 +2380,19 @@ def test_a_picker_asking_the_question_of_a_reply_sent_back_shows_that_reply(flee
     send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
     send("UserPromptSubmit", prompt="Add payments")
     assert "AskUserQuestion" in fleet.end_turn(reply, transcript_path=str(path))
-    fleet.write_transcript({"type": "attachment", "isSidechain": False, "attachment": {"type": "hook_blocking_error", "hookName": "Stop", "hookEvent": "Stop"}},
-                           *write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
-    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
-    later = {"questions": [{"question": "Open the pull request now?", "header": "Next", "multiSelect": False, "options": [
+    later, agents = ({"questions": [{"question": question, "header": "Next", "multiSelect": False, "options": [
         {"label": "Yes", "description": "Go ahead"}, {"label": "Later", "description": "After the docs"},
-    ]}]}
+    ]}]} for question in ("Open the pull request now?", "Run the slow tests too?"))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=agents, agent_id="a1")
+    send("PostToolUse", tool_name="AskUserQuestion", tool_input=agents, tool_response={}, agent_id="a1")
+    fleet.write_transcript({"type": "attachment", "isSidechain": False, "attachment": {"type": "hook_blocking_error", "hookName": "Stop", "hookEvent": "Stop"}},
+                           *write_reply(write_text("Sent back, so asking here."), write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         card = page.locator("#card")
         said, question = card.locator(".said"), card.locator(".question").first
-        expect_text(said, "Which provider should I use?")
+        expect_text(said, "Sent back, so asking here.")
+        assert said.inner_text().index("Which provider should I use?") < said.inner_text().index("Sent back, so asking here.")
         assert said.locator("strong").inner_text() == "Stripe"
         assert said.bounding_box()["y"] + said.bounding_box()["height"] <= question.bounding_box()["y"]
         send("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={})
@@ -2397,6 +2400,18 @@ def test_a_picker_asking_the_question_of_a_reply_sent_back_shows_that_reply(flee
         send("PreToolUse", tool_name="AskUserQuestion", tool_input=later)
         expect_text(card, "Open the pull request now?")
         assert (said.count(), "Stripe" in card.inner_text()) == (0, False)
+
+
+def test_a_picker_after_another_call_in_its_message_shows_its_text(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    ask = {**write_tool_call("AskUserQuestion", **PICKER), "id": "t2"}
+    path = fleet.write_transcript(
+        write_prompt("Add refunds"), *write_reply(write_text("The refund script is ready to run."), write_tool_call(command="make check"), ask, stop_reason="tool_use"),
+        write_tool_result("ok"),
+    )
+    fleet.send_hook(build_event("PreToolUse", transcript_path=str(path), tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t2"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        expect_text(page.locator("#card .said"), "The refund script is ready to run.")
 
 
 def click_at_once(page, button):

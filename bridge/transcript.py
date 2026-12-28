@@ -111,18 +111,22 @@ def read_latest_text(path):
     return ""
 
 
-def read_picker_text(path):
-    """The text of the message at the transcript's end, which holds the picker being opened; empty when it has none.
+def read_picker_text(path, tool_use_id):
+    """The text of the message that holds the picker's call, found by the call's id; empty when it has none.
 
-    Before the picker's own record is written, a tool result, prompt or attachment there means its message wrote nothing yet."""
+    Before the call's record is written, its message is the transcript's last, unless a tool result, prompt or attachment ends it."""
     try:
         end = os.path.getsize(path)
         records = [record for _, record in read_records(path, max(0, end - TAIL_BYTES), end)]
         said = [record for record in records if record.get("type") in ("user", "assistant", "attachment") and not record.get("isSidechain")]
+        calls = [record["message"] for record in said if record["type"] == "assistant" and tool_use_id in {
+            block.get("id") for block in record["message"]["content"] if block.get("type") == "tool_use"
+        }]
         last = said[-1]["message"] if said and said[-1]["type"] == "assistant" else {}
-        if not last.get("id"):
+        message_id = (calls[-1] if calls else last).get("id")
+        if not message_id:
             return ""
-        blocks = [block for record in said if record["type"] == "assistant" and record["message"].get("id") == last["id"] for block in read_reply_blocks(record["message"])]
+        blocks = [block for record in said if record["type"] == "assistant" and record["message"].get("id") == message_id for block in read_reply_blocks(record["message"])]
         return "\n\n".join(block["text"] for block in blocks if block["kind"] in ("note", "reply"))
     except (OSError, TypeError, AttributeError, KeyError):
         return ""
