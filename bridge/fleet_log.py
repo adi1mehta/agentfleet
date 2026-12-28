@@ -299,7 +299,7 @@ def add_report(db, session_id, text, options):
 
 
 def drop_update(db, session_id, url):
-    """Take the pull request off the ship's open reports; one left updating none stays as a plain report."""
+    """Take the pull request off the ship's open reports and those read before their update; one left updating none stays a plain report."""
     rows = db.execute(
         "SELECT id, options FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?) AND options IS NOT NULL",
         (session_id, UPDATE_AWAITED),
@@ -443,14 +443,29 @@ def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
 
-def clear_messages(db, ids):
+def clear_messages(db, ids, plain=()):
     now = time.time()
-    reviewed = {row["url"]: row["reviewed_at"] for row in db.execute("SELECT url, reviewed_at FROM entries WHERE kind = 'pr' AND resolved_at IS NULL")}
-    for row in db.execute(f"SELECT * FROM entries WHERE id IN ({', '.join('?' for _ in ids)}) AND resolved_at IS NULL", ids).fetchall():
-        # Read as a plain report, it can still open as its update card.
-        waiting = row["kind"] == "report" and json.loads(row["options"] or "{}").get("pull_requests") and not check_update(row, reviewed)
-        outcome = "dismissed" if row["kind"] == "step" else UPDATE_AWAITED if waiting else None
-        db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (now, outcome, row["id"]))
+    db.executemany(
+        "UPDATE entries SET resolved_at = ?, outcome = CASE kind WHEN 'step' THEN 'dismissed' END WHERE id = ? AND resolved_at IS NULL",
+        [(now, entry_id) for entry_id in ids],
+    )
+    # The page read these as plain reports, so one that pushed can still open as its update card; one may be an update already.
+    db.executemany(
+        "UPDATE entries SET outcome = ? WHERE id = ? AND kind = 'report' AND resolved_at = ? AND json_array_length(options, '$.pull_requests') > 0"
+        " AND json_type(options, '$.order') IS NULL AND json_type(options, '$.fix') IS NULL",
+        [(UPDATE_AWAITED, entry_id, now) for entry_id in plain],
+    )
+    if plain:
+        reopen_updates(db)
+
+
+def reopen_updates(db):
+    db.execute(
+        "UPDATE entries SET resolved_at = NULL, outcome = NULL WHERE kind = 'report' AND outcome = ? AND EXISTS (SELECT 1 FROM entries AS pr,"
+        " json_each(entries.options, '$.pull_requests') AS pushed WHERE pr.kind = 'pr' AND pr.resolved_at IS NULL AND pr.url = pushed.value"
+        " AND pr.reviewed_at > COALESCE(entries.turn_started_at, 0))",
+        (UPDATE_AWAITED,),
+    )
 
 
 def restore_messages(db, ids):
@@ -483,11 +498,7 @@ def save_review(db, entry_id, review):
         " review = ? WHERE id = ?",
         (check_review_filled(review), review, time.time(), review, entry_id),
     )
-    db.execute(
-        "UPDATE entries SET resolved_at = NULL, outcome = NULL WHERE kind = 'report' AND outcome = ? AND EXISTS (SELECT 1 FROM entries AS pr,"
-        " json_each(entries.options, '$.pull_requests') AS pushed WHERE pr.id = ? AND pushed.value = pr.url AND pr.reviewed_at > COALESCE(entries.turn_started_at, 0))",
-        (UPDATE_AWAITED, entry_id),
-    )
+    reopen_updates(db)
 
 
 def save_pull_request(db, entry_id, title, details):
@@ -554,6 +565,7 @@ def close_pull_request(db, pull_request, state):
         or pull_request["url"] in json.loads(report["options"] or "{}").get("pull_requests", [])
     ]
     clear_messages(db, mentions)
+    drop_update(db, session_id, pull_request["url"])
     ship, now = read_ship(db, session_id), time.time()
     # You may have dismissed it while GitHub was asked, and then its ship isn't told.
     closed = db.execute(

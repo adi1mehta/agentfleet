@@ -781,9 +781,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/today":
             self.send_json(200, briefings.write_day_summary())
         elif self.path == "/api/entries/resolve":
-            self.change_entries(body.get("ids"), fleet_log.clear_messages)
+            self.change_entries(fleet_log.clear_messages, body.get("ids"), body.get("plain", []))
         elif self.path == "/api/entries/restore":
-            self.change_entries(body.get("ids"), fleet_log.restore_messages)
+            self.change_entries(fleet_log.restore_messages, body.get("ids"))
         else:
             self.send_body(404, "text/plain", b"not found")
 
@@ -960,13 +960,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def check_key(self):
         return self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
 
-    def change_entries(self, ids, change):
-        if not (isinstance(ids, list) and all(type(entry_id) is int and 0 < entry_id < 2 ** 63 for entry_id in ids)):
+    def change_entries(self, change, *id_lists):
+        if not all(isinstance(ids, list) and all(type(entry_id) is int and 0 < entry_id < 2 ** 63 for entry_id in ids) for ids in id_lists):
             self.send_body(400, "text/plain", b"bad request")
             return
         db = fleet_log.open_log()
         with db:
-            change(db, ids)
+            change(db, *id_lists)
         db.close()
         self.send_body(200, "text/plain", b"ok")
 

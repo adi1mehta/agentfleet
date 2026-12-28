@@ -158,10 +158,11 @@ function forgetReports(ids) {
 function leaveMission(nextKey) {
   const left = [...openedReports.values()].filter(report => findShipKey(report.session_id) !== nextKey);
   const read = left.filter(report => checkWaiting(report) && (!checkCardReport(report) || openedCards.has(report.id))).map(report => report.id);
+  const plain = read.filter(id => !openedCards.has(id));
   forgetReports(left.map(report => report.id));
   if (!read.length) return;
   fleet.messages = fleet.messages.filter(({ id }) => !read.includes(id));
-  callBridge("/api/entries/resolve", { ids: read }).finally(refreshBridge);
+  callBridge("/api/entries/resolve", { ids: read, plain }).finally(refreshBridge);
 }
 
 /** Opens a mission on what waits longest. Its reports count as read once you leave, if nothing waited above them. */
