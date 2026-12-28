@@ -61,9 +61,10 @@ Existing code is not evidence of the standard.
    also asks what the framework already does. Skip it for a rename, a copy or config
    change, deleting dead code or merging `develop`. Later commits get one reviewer
    unless the design changed, and none for a few test-first lines in one file,
-   whatever the skill's loop says. The PR body's last
-   line says what ran ("Review: full at abc123", "skipped: rename"). Fail both ways:
-   one PR got five full passes; I had to ask "was review run?" on four PRs.
+   whatever the skill's loop says. The PR body's last line says what ran ("Review:
+   full at abc123", "Review: skipped: rename"); it reads "Review: pending" until
+   then, and the bridge lists the PR once it fills in. Fail both ways: one PR got
+   five full passes; I had to ask "was review run?" on four PRs.
 4. Comments and naming follow `rules/code.md`; a hook reports both after each
    commit. Fix what it flags before review.
 5. New functions, classes, settings and migrations pass **Keep it simple**.

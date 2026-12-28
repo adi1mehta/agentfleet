@@ -26,7 +26,8 @@ ADDED_COLUMNS = (
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
     ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
-    ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"),
+    ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"),
+    ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -38,6 +39,7 @@ CREATE TABLE IF NOT EXISTS ships (
     status TEXT NOT NULL DEFAULT 'idle',
     status_since REAL,
     in_turn INTEGER,
+    turn_started_at REAL,
     sent_back TEXT,
     used_steps INTEGER,
     queue_offset INTEGER,
@@ -286,10 +288,11 @@ def describe_turn(db, session_id):
 
 
 def add_report(db, session_id, text, options):
-    """Add a turn's report; an update to a pull request takes the card of the ship's older update to it."""
+    """Add a turn's report, with when its turn began; an update to a pull request takes the card of the ship's older update to it."""
     for url in (options or {}).get("pull_requests", []):
         drop_update(db, session_id, url)
     add_entry(db, session_id, "report", text, options=options)
+    db.execute("UPDATE entries SET turn_started_at = (SELECT turn_started_at FROM ships WHERE session_id = ?) WHERE id = last_insert_rowid()", (session_id,))
 
 
 def drop_update(db, session_id, url):
@@ -383,7 +386,7 @@ def start_ship_turn(db, session_id):
     reply = read_sent_back(db, session_id)
     if reply:
         add_entry(db, session_id, "report", reply)
-    save_ship(db, session_id, status="working", in_turn=True, sent_back=None, used_steps=None)
+    save_ship(db, session_id, status="working", in_turn=True, turn_started_at=time.time(), sent_back=None, used_steps=None)
     clear_api_errors(db, session_id)
 
 
@@ -459,6 +462,19 @@ def restore_messages(db, ids):
         f" WHERE old.resolved_at IS NOT NULL AND step_waiters.told_at IS NULL AND step_id IN ({', '.join('?' * len(ids))})", list(ids),
     ).fetchall():
         add_waiter(db, step, step["session_id"])
+
+
+def check_review_filled(review):
+    return bool(review) and not review.lower().startswith("pending")
+
+
+def save_review(db, entry_id, review):
+    # The time stays while the value does, so a refresh doesn't pass an old review off as one run after a later turn began.
+    db.execute(
+        "UPDATE entries SET reviewed_at = CASE WHEN NOT ? THEN NULL WHEN review IS ? AND reviewed_at IS NOT NULL THEN reviewed_at ELSE ? END,"
+        " review = ? WHERE id = ?",
+        (check_review_filled(review), review, time.time(), review, entry_id),
+    )
 
 
 def save_pull_request(db, entry_id, title, details):
@@ -669,7 +685,8 @@ def describe_message(row):
 
 
 def list_messages(db, ships, ended=()):
-    """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first.
+    """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first; and apart from
+    them the pull requests that don't wait on you yet: their Review line isn't filled in, or their ship is still in the turn that opened them.
 
     A ship that ended on a mission still shown keeps its pull requests there until they merge or close, and its reports until you read them."""
     rows = db.execute(
@@ -677,18 +694,27 @@ def list_messages(db, ships, ended=()):
         " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
         " FROM entries WHERE resolved_at IS NULL AND kind NOT IN ('step', 'checklist') AND (kind != 'worker' OR outcome = 'waiting') ORDER BY created_at, id"
     ).fetchall()
-    hails, pull_requests, reports = [], [], []
+    reviewed = {row["url"]: row["reviewed_at"] for row in rows if row["kind"] == "pr"}
+    hails, pull_requests, unlisted, reports = [], [], [], []
     for row in rows:
         ship = ships.get(row["session_id"])
         if not ship and not (row["kind"] in ("pr", "report") and row["session_id"] in ended):
             continue
         if row["kind"] == "report":
-            reports.insert(0, describe_message(row))
+            reports.insert(0, {**describe_message(row), "update": check_update(row, reviewed)})
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
-        elif row["turn_ended"] or not ship or not check_in_turn(ship):
+        elif row["reviewed_at"] and (row["turn_ended"] or not ship or not check_in_turn(ship)):
             pull_requests.append({**describe_message(row), "words": list_words(db, row)})
-    return hails + list_open_steps(db) + pull_requests + reports
+        else:
+            unlisted.append(describe_message(row))
+    return hails + list_open_steps(db) + pull_requests + reports, unlisted
+
+
+def check_update(report, reviewed):
+    options = json.loads(report["options"] or "{}")
+    started = report["turn_started_at"] or 0
+    return bool(options.get("pull_requests")) and ("order" in options or any((reviewed.get(url) or 0) > started for url in options["pull_requests"]))
 
 
 def list_pages(db, session_id):
@@ -711,7 +737,7 @@ def describe_ship(ship, messages, pages, mission_id, workers):
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
     missions, ended_missions = list_shown_missions(db) + list_starting_missions(db), list_ended_missions(db)
-    messages = list_messages(db, rows, {ship["session_id"] for mission in [*missions, *ended_missions] for ship in mission.get("ended", [])})
+    messages, unlisted = list_messages(db, rows, {ship["session_id"] for mission in [*missions, *ended_missions] for ship in mission.get("ended", [])})
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
     workers = {row["session_id"] for row in db.execute("SELECT session_id FROM workers")}
     ships = [
@@ -719,7 +745,7 @@ def read_fleet(db):
         for session_id, row in rows.items()
     ]
     return {
-        "ships": ships, "messages": messages, "missions": missions, "ended_missions": ended_missions,
+        "ships": ships, "messages": messages, "unlisted_pull_requests": unlisted, "missions": missions, "ended_missions": ended_missions,
         "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url, json_extract(options, '$.mission') AS mission FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id")],
         "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }

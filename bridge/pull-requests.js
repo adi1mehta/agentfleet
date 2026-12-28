@@ -9,6 +9,8 @@ const PULL_REQUEST_STATES = [
 ];
 
 const findReaderSession = () => view.talking || view.open?.session_id;
+// Those not on the list yet still show above their ship's messages: their Review line isn't filled in, or their ship's turn goes on.
+const listPullRequests = () => [...fleet.messages.filter(({ kind }) => kind === "pr"), ...fleet.unlisted_pull_requests].sort((a, b) => a.id - b.id);
 
 /** How a pull request stands, once GitHub has answered about it. */
 function drawPullRequestState({ options: details }, parent, describe = label => label) {
@@ -78,7 +80,7 @@ function drawShipLinks(box, pullRequests, pages) {
 function drawLinks() {
   const session = findReaderSession(), openCard = view.talking ? null : view.open?.id;
   if (view.allPagesOf !== session) view.allPagesOf = null;
-  const pullRequests = listShipMessages(session).filter(({ id, kind }) => kind === "pr" && id !== openCard);
+  const pullRequests = listPullRequests().filter(({ id, session_id: ship }) => ship === session && id !== openCard);
   // Any local process can write the fleet log, so a page's title links only to where Claude's pages are.
   const pages = (findShip(session)?.pages || []).filter(({ url }) => url.startsWith("https://claude.ai/"));
   redrawElement("ship-links", [view.allPagesOf === session, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages));

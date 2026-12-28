@@ -11,7 +11,7 @@ const ENDED_KEY = "ended";
 const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null, ended: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
+let fleet = { paired: false, ships: [], messages: [], unlisted_pull_requests: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
 let lastClear = null;
 let shownCard;
 let refreshCount = 0;
@@ -36,7 +36,8 @@ const checkShipMessage = (message, session) => message.kind === "step" ? message
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
 // A reply to your order or an update to a pull request comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
 const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
-const checkUpdate = message => message.kind === "report" && Boolean(message.options?.pull_requests?.length);
+// The bridge decides which reports that pushed open as an update: once the pull request's Review line fills in again, or at once for a reply.
+const checkUpdate = message => message.kind === "report" && Boolean(message.update);
 const checkCardReport = message => checkReply(message) || checkUpdate(message);
 const checkPinned = (entry, { mission, session_id }) => (mission ? entry.mission?.id === mission : entry.ships.includes(session_id));
 // Ships on one mission can pin the same release checklist, and it shows once.
