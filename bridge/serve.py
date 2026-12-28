@@ -217,10 +217,26 @@ def refresh_pull_requests(db, new_only):
                 fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
 
 
+def fill_picker_texts(db):
+    """Add the text before each open picker whose message reached the transcript after its hook ran, once it has."""
+    rows = db.execute(
+        "SELECT id, session_id, explanation, unread_call_id FROM entries WHERE kind = 'picker' AND resolved_at IS NULL AND unread_call_id IS NOT NULL"
+    ).fetchall()
+    for row in rows:
+        text = transcript.read_picker_text(transcript.find_transcript(row["session_id"]), row["unread_call_id"])
+        if text is not None:
+            with db:
+                db.execute(
+                    "UPDATE entries SET explanation = ?, unread_call_id = NULL WHERE id = ?",
+                    ("\n\n".join(filter(None, (row["explanation"], text))) or None, row["id"]),
+                )
+
+
 def refresh_fleet(orders, new_pull_requests_only):
     db = fleet_log.open_log()
     with db:
         refresh_ships(db)
+    fill_picker_texts(db)
     refresh_pull_requests(db, new_pull_requests_only)
     decide_workers(db)
     stop_ending_workers(db)

@@ -2350,8 +2350,8 @@ def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(flee
         *write_reply(write_text("**Stripe** is cheaper for cards, and Adyen covers more local methods."), write_text(points), message="m2", stop_reason="tool_use"),
     )
     send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
-    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
-    fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t2")
+    fleet.write_transcript(*write_reply({**write_tool_call("AskUserQuestion", **PICKER), "id": "t2"}, message="m2", stop_reason="tool_use"))
     pull_request, changelog = ({"questions": [{"question": question, "header": "Next", "multiSelect": False, "options": [
         {"label": "Yes", "description": "Go ahead"}, {"label": "Later", "description": "After the docs"},
     ]}]} for question in ("Open the pull request now?", "Write the changelog too?"))
@@ -2378,15 +2378,15 @@ def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(flee
         assert fleet.read_decision(waiting)["updatedInput"]["answers"] == {"Which files should I create?": "a.txt", "What should the extra file be called?": "one.txt"}
 
         fleet.write_transcript(write_tool_result("Your questions have been answered"))
-        send("PreToolUse", tool_name="AskUserQuestion", tool_input=pull_request)
-        fleet.write_transcript(*write_reply(write_tool_call("AskUserQuestion", **pull_request), message="m3", stop_reason="tool_use"))
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=pull_request, tool_use_id="t3")
+        fleet.write_transcript(*write_reply({**write_tool_call("AskUserQuestion", **pull_request), "id": "t3"}, message="m3", stop_reason="tool_use"))
         expect_text(card, "Open the pull request now?")
         assert (said.count(), "Stripe" in card.inner_text()) == (0, False)
         send("PostToolUse", tool_name="AskUserQuestion", tool_input=pull_request, tool_response={})
         fleet.write_transcript(write_tool_result("Yes"), *write_reply(
-            write_text("The pull request is up."), write_tool_call("AskUserQuestion", **changelog), message="m4", stop_reason="tool_use",
+            write_text("The pull request is up."), {**write_tool_call("AskUserQuestion", **changelog), "id": "t4"}, message="m4", stop_reason="tool_use",
         ))
-        send("PreToolUse", tool_name="AskUserQuestion", tool_input=changelog)
+        send("PreToolUse", tool_name="AskUserQuestion", tool_input=changelog, tool_use_id="t4")
         expect_text(card, "Write the changelog too?")
         assert (said.inner_text(), "Stripe" in card.inner_text()) == ("The pull request is up.", False)
         card.get_by_role("button", name="Open the conversation").click()
@@ -2409,7 +2409,7 @@ def test_a_picker_asking_the_question_of_a_reply_sent_back_shows_that_reply(flee
     send("PostToolUse", tool_name="AskUserQuestion", tool_input=agents, tool_response={}, agent_id="a1")
     fleet.write_transcript({"type": "attachment", "isSidechain": False, "attachment": {"type": "hook_blocking_error", "hookName": "Stop", "hookEvent": "Stop"}},
                            *write_reply(write_text("Sent back, so asking here."), write_tool_call("AskUserQuestion", **PICKER), message="m2", stop_reason="tool_use"))
-    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER)
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t1")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         card = page.locator("#card")
         said, question = card.locator(".said"), card.locator(".question").first
@@ -2434,6 +2434,26 @@ def test_a_picker_after_another_call_in_its_message_shows_its_text(fleet, open_p
     fleet.send_hook(build_event("PreToolUse", transcript_path=str(path), tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t2"))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         expect_text(page.locator("#card .said"), "The refund script is ready to run.")
+
+
+def test_a_picker_card_gets_its_text_once_the_transcript_has_its_message(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    reply = "**Stripe** is cheaper for cards, and Adyen covers more local methods.\n\nWhich provider should I use?"
+    path = fleet.write_transcript(write_prompt("Add payments"), *write_reply(write_text(reply)))
+    send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), **fields))
+    send("UserPromptSubmit", prompt="Add payments")
+    assert "AskUserQuestion" in fleet.end_turn(reply, transcript_path=str(path))
+    fleet.write_transcript({"type": "attachment", "isSidechain": False, "attachment": {"type": "hook_blocking_error", "hookName": "Stop", "hookEvent": "Stop"}})
+    send("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        said = page.locator("#card .said")
+        expect_text(said, "Which provider should I use?")
+        ask = {**write_tool_call("AskUserQuestion", **PICKER), "id": "t2"}
+        fleet.write_transcript(*write_reply(write_text("Asking with a picker."), ask, message="m2", stop_reason="tool_use"))
+        page.locator("#card .said", has_text="Asking with a picker.").wait_for(timeout=10_000)
+        assert said.inner_text().index("Which provider should I use?") < said.inner_text().index("Asking with a picker.")
+    with fleet.start_bridge() as bridge:
+        assert [hail["explanation"] for hail in list_hails(bridge.read_fleet())] == [f"{reply}\n\nAsking with a picker."]
 
 
 def click_at_once(page, button):
