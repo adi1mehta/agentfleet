@@ -5710,6 +5710,7 @@ def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended_t
         fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(agents) if agent["sessionId"] != worker]))
         wait_for_ship_left(bridge, worker)
         page.locator('[data-field="strip m1"]').click()
+        page.locator("#rows .overview-title").click()
         page.locator('[data-field="end-mission"]').click()
         fleet.agents_file.write_text(agents)
         assert fleet.read_stopped_sessions() == ["s1"]
