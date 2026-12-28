@@ -617,7 +617,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
         elif ORDERS_PATH.match(self.path):
             session_id, cancel = ORDERS_PATH.match(self.path).groups()
-            status = self.cancel_order(session_id, body.get("id")) if cancel else self.queue_order(session_id, body.get("text"), body.get("step_id"))
+            status = self.cancel_order(session_id, body.get("id")) if cancel else self.queue_order(session_id, body.get("text"), body.get("entry_id"))
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
@@ -705,17 +705,17 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return {"order": "\n\n".join(f"From {tell['sender_name']}:\n{quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
         return {}
 
-    def queue_order(self, session_id, text, step_id=None):
-        """Queue an order you typed; one typed on a step's card names the step, since the ship may have filed it long ago."""
-        if not (isinstance(text, str) and text.strip() and (step_id is None or type(step_id) is int and 0 < step_id < 2 ** 63)):
+    def queue_order(self, session_id, text, entry_id=None):
+        """Queue an order you typed; one typed on a card names what the card shows, since the ship may have written it long ago."""
+        if not (isinstance(text, str) and text.strip() and (entry_id is None or type(entry_id) is int and 0 < entry_id < 2 ** 63)):
             return 400
         db = fleet_log.open_log()
         running = fleet_log.check_ship_running(db, session_id)
-        step = step_id and fleet_log.find_open_step(db, step_id)
+        about = entry_id and fleet_log.describe_order_subject(db, entry_id)
         db.close()
         if not (running and self.server.orders.check_listening(session_id)):
             return 409
-        self.server.orders.add_order(session_id, text.strip(), f'About step {step_id}, "{step["text"]}":' if step else None)
+        self.server.orders.add_order(session_id, text.strip(), about)
         return 200
 
     def cancel_order(self, session_id, order_id):

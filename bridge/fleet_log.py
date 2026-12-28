@@ -775,6 +775,18 @@ def find_open_step(db, step_id):
     return next((step for step in list_open_steps(db) if step["id"] == step_id), None)
 
 
+def describe_order_subject(db, entry_id):
+    """The line an order typed on a card starts with: the step, or the ship's pull request, report or question, by its row's title."""
+    if step := find_open_step(db, entry_id):
+        return f'About step {entry_id}, "{step["text"]}":'
+    row = db.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
+    if row and row["kind"] == "pr":
+        return f"About your pull request {row['url']}:"
+    if row and row["kind"] in ("report", "question"):
+        return f'About your {row["kind"]} "{describe_message(row)["title"]}":'
+    return None
+
+
 def settle_step(db, step_id, outcome, session_id=None):
     """Settle an open step; each other ship waiting on it is told, unless no hook of it waits for orders."""
     now = time.time()

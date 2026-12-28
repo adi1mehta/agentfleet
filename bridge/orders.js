@@ -32,13 +32,13 @@ async function sendOrder({ session_id: session, name }) {
   const box = findOrderBox(session);
   if (box.saving) return;
   const text = [readDraft(session), describePictures(box.pictures)].filter(Boolean).join("\n\n");
-  const step = !view.talking && view.open?.kind === "step" ? { step_id: view.open.id } : {};
+  const subject = !view.talking && view.open ? { entry_id: view.open.id } : {};
   if (!text) return;
   saveDraft(session, "");
   Object.assign(box, makeTyping());
   delete drawn["order-box"];
   drawBridge();
-  const response = await callBridge(`/api/ships/${session}/orders`, { text, ...step }).catch(() => null);
+  const response = await callBridge(`/api/ships/${session}/orders`, { text, ...subject }).catch(() => null);
   if (!response?.ok) {
     returnOrder(session, text);
     box.notice = response ? `${name} can't take orders right now, so yours is back in the box.` : "Your order didn't reach the bridge. Send it again.";
