@@ -305,7 +305,6 @@ def find_bare_mention(url, text):
 
 
 def find_own_mention(url, text):
-    """A mention by the pull request's own ship, which also names it as `#N` or "PR N"."""
     number = url.split("/")[-1]
     return find_pull_request_mention(url, text) or re.search(rf"(?<![\w#/-])#{number}\b|\b(?:PR|pull request) {number}\b", text)
 
@@ -317,8 +316,7 @@ def quote_mention(url, text, find=find_pull_request_mention):
 
 
 def note_pull_request_words(db, session_id, read_text):
-    """Keep the first message the ship wrote that names each of its open pull requests, between tool calls or at the end of a turn.
-    `read_text` is called only while one has none, since it may read the transcript."""
+    # Called at every tool call, so the transcript is read only while one of the ship's pull requests has no words yet.
     rows = db.execute(
         "SELECT id, url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL AND own_words IS NULL", (session_id,),
     ).fetchall()
