@@ -54,11 +54,6 @@ def find_briefing_home():
     return os.path.join(fleet_log.find_fleet_home(), "briefings")
 
 
-def find_day_start(now):
-    day = time.localtime(now)
-    return time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
-
-
 def name_day(moment):
     return time.strftime("%Y-%m-%d", time.localtime(moment))
 
@@ -142,7 +137,7 @@ def find_due_briefings(db, now, wanted):
     due = []
     for subject in list_subjects(db):
         briefing = read_briefing(db, subject, name_day(now))
-        reports = list_day_reports(db, subject, find_day_start(now))
+        reports = list_day_reports(db, subject, fleet_log.find_day_start(now))
         written = bool(briefing and briefing["sections"])
         if len(reports) < 2 and not written:
             continue
@@ -264,7 +259,7 @@ def write_briefing_prompt(db, subject, now):
         reports = [report for report in list_day_reports(db, subject, last["covered_until"]) if report["created_at"] > last["covered_until"]]
         facts = list_log_facts(db, subject, last["written_at"])
     else:
-        reports, facts = list_day_reports(db, subject, find_day_start(now)), list_log_facts(db, subject, find_day_start(now))
+        reports, facts = list_day_reports(db, subject, fleet_log.find_day_start(now)), list_log_facts(db, subject, fleet_log.find_day_start(now))
     since = "since that briefing" if last else "today"
     directions, items = list_directions(db, subject), list_open_items(db, subject)
     parts.append(f"What the person told the ships, newest last:\n\n{format_directions(directions)}" if directions else "The person has told the ships nothing.")
@@ -333,7 +328,7 @@ def list_briefings(db, now, updating):
             "written_at": row["written_at"], "covered_until": row["covered_until"], "updating": row["session_id"] in updating,
             "reports": [
                 {**fleet_log.describe_message(report), "read": report["resolved_at"] is not None}
-                for report in reversed(list_day_reports(db, row["session_id"], find_day_start(now)))
+                for report in reversed(list_day_reports(db, row["session_id"], fleet_log.find_day_start(now)))
             ],
         }
         for row in rows
@@ -343,7 +338,7 @@ def list_briefings(db, now, updating):
 def read_day(db, now):
     """What the log says about today: pull requests that merged or closed, steps done and still open, and the briefing or reports of each
     ship and open mission; a ship's reports from after it joined its mission count toward the mission."""
-    start = find_day_start(now)
+    start = fleet_log.find_day_start(now)
     settled = db.execute(
         "SELECT url, entries.text AS title, outcome, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ship FROM entries"
         " LEFT JOIN ships USING (session_id) WHERE kind = 'pr' AND outcome IN ('merged', 'closed') AND resolved_at >= ? ORDER BY resolved_at", (start,),
