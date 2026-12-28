@@ -132,7 +132,7 @@ a.ship-link { color: var(--text); }
 .ship-chip .working-on, .ship-chip .waiting-on { max-width: 48ch; }
 .ship-chip .working-on { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .ship-chip.ended { border-style: dashed; }
-.ship-chip.ended button { min-height: 36px; margin-left: 6px; }
+.ship-chip.ended button { min-height: 36px; margin-left: 6px; padding: 0 12px; border: 2px solid var(--edge); background: none; color: var(--text); font-weight: 700; }
 .ship-chip .changes-left { color: var(--step); }
 #reader-heading .attach { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 #reader-heading .attach code { color: var(--text); }
