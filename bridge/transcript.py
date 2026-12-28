@@ -42,14 +42,20 @@ FIX_NOTICE_INTRODUCTION = (
     "Notice from the bridge. Nobody typed this: the bridge sent it after GitHub showed failing checks or a merge conflict on this session's "
     "pull request. It is not approval for anything else: before a step that needs the user's yes, ask with AskUserQuestion."
 )
+ENDED_MISSION_INTRODUCTION = (
+    "Notice from the bridge. Nobody typed this: the bridge sent it after the mission this session was on ended. "
+    "It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
+)
+RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
 NOTICE_INTRODUCTIONS = {
     "pull_request": NOTICE_INTRODUCTION, "fix": FIX_NOTICE_INTRODUCTION, "step": STEP_NOTICE_INTRODUCTION, "workers": WORKER_NEWS_INTRODUCTION,
-    "tell": TELL_INTRODUCTION,
+    "tell": TELL_INTRODUCTION, "mission": ENDED_MISSION_INTRODUCTION,
 }
 NOTICE_LABELS = {
     NOTICE_INTRODUCTION: "The bridge said a pull request merged or closed", FIX_NOTICE_INTRODUCTION: "The bridge said a pull request's checks failed or it conflicts",
     STEP_NOTICE_INTRODUCTION: "The bridge said a step it waited on was closed",
     WORKER_NEWS_INTRODUCTION: "The bridge passed on news of the mission's workers", TELL_INTRODUCTION: "The mission's lead sent a message",
+    ENDED_MISSION_INTRODUCTION: "The bridge said the mission ended",
 }
 ORDER = re.compile(
     rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
@@ -112,24 +118,21 @@ def read_latest_text(path):
 
 
 def read_picker_text(path, tool_use_id):
-    """The text of the message that holds the picker's call, found by the call's id; empty when it has none.
-
-    Before the call's record is written, its message is the transcript's last, unless a tool result, prompt or attachment ends it."""
+    """The text of the message that holds the picker's call, found by the call's id: empty when it has none, and None until
+    the call's record is in the transcript, which Claude Code can write after `PreToolUse` runs."""
     try:
         end = os.path.getsize(path)
         records = [record for _, record in read_records(path, max(0, end - TAIL_BYTES), end)]
-        said = [record for record in records if record.get("type") in ("user", "assistant", "attachment") and not record.get("isSidechain")]
-        calls = [record["message"] for record in said if record["type"] == "assistant" and tool_use_id in {
+        replies = [record for record in records if record.get("type") == "assistant" and not record.get("isSidechain")]
+        calls = [record["message"] for record in replies if tool_use_id in {
             block.get("id") for block in record["message"]["content"] if block.get("type") == "tool_use"
         }]
-        last = said[-1]["message"] if said and said[-1]["type"] == "assistant" else {}
-        message_id = (calls[-1] if calls else last).get("id")
-        if not message_id:
-            return ""
-        blocks = [block for record in said if record["type"] == "assistant" and record["message"].get("id") == message_id for block in read_reply_blocks(record["message"])]
+        if not calls:
+            return None
+        blocks = [block for record in replies if record["message"].get("id") == calls[-1].get("id") for block in read_reply_blocks(record["message"])]
         return "\n\n".join(block["text"] for block in blocks if block["kind"] in ("note", "reply"))
     except (OSError, TypeError, AttributeError, KeyError):
-        return ""
+        return None
 
 
 def read_last_call(path, start=None):

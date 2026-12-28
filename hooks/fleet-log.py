@@ -246,10 +246,12 @@ def record_event(db, event):
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
             fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None)
-            db.execute("UPDATE workers SET merge_told_at = NULL WHERE session_id = ?", (session,))
+            fleet_log.clear_stop_marks(db, session)
             fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
-        ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(event.get("prompt", ""))
+        # The bridge's prompt to a session it resumed reads none of the ship's reports, as a waking message doesn't.
+        prompt = event.get("prompt", "")
+        ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(prompt) and prompt != transcript.RESUME_PROMPT
         # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
         if typed and ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path")):
             if ship["queue_offset"] is None:
@@ -268,16 +270,19 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
-        texts = []
+        texts, unread_call_id = [], None
         # A background agent writes to a transcript of its own, and its picker isn't the one a reply went back to ask.
         if not event.get("agent_id"):
-            texts = [fleet_log.read_sent_back(db, session), transcript.read_picker_text(event.get("transcript_path"), event.get("tool_use_id"))]
+            picker_text = transcript.read_picker_text(event.get("transcript_path"), event.get("tool_use_id"))
+            texts = [fleet_log.read_sent_back(db, session), picker_text]
+            # The bridge reads the text once the call's message reaches the transcript.
+            unread_call_id = event.get("tool_use_id") if picker_text is None else None
             fleet_log.save_ship(db, session, sent_back=None)
         fleet_log.save_ship(db, session, cwd)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
             db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key, agent_id=event.get("agent_id"),
-            explanation="\n\n".join(filter(None, texts)) or None,
+            explanation="\n\n".join(filter(None, texts)) or None, unread_call_id=unread_call_id,
         )
     elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
         tool_name, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
