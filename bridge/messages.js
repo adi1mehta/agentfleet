@@ -273,7 +273,6 @@ function drawRefusal(card, refusal, waiting) {
   makeElement("p", { class: "kicker", text: "Refused by auto mode" }, card);
   makeElement("h2", { text: revealHiddenCharacters(refusal.options.call) }, card);
   if (refusal.options.reason) makeElement("p", { text: `Reason: ${refusal.options.reason}` }, card);
-  if (refusal.text) makeElement("div", { class: "said", "data-fold": `refusal ${refusal.id}` }, card).appendChild(formatText(refusal.text));
   if (!waiting) return;
   const ship = findShip(refusal.session_id);
   const terminal = ship.session_kind === "background" ? `its session, which claude attach ${ship.session_id.slice(0, 8)} opens in a terminal` : "its terminal";

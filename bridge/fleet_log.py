@@ -26,6 +26,7 @@ ADDED_COLUMNS = (
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
     ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
+    ("ships", "turn_offset", "INTEGER"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS ships (
     sent_back TEXT,
     used_steps INTEGER,
     queue_offset INTEGER,
+    turn_offset INTEGER,
     orders_hook TEXT,
     orders_returned_at REAL,
     last_order TEXT,

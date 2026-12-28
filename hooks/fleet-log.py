@@ -85,8 +85,8 @@ def describe_tool_call(tool_name, tool_input):
     return f"{tool_name}: {fleet_log.read_first_line(detail)[:200]}" if detail else tool_name
 
 
-def find_refusal(path):
-    call, result = transcript.read_last_call(path) or ({}, "")
+def find_refusal(path, start):
+    call, result = transcript.read_last_call(path, start) or ({}, "")
     # Output that quotes the denial, such as a search of this file, quotes it after something else.
     if not result.startswith(AUTO_MODE_DENIAL):
         return None
@@ -197,8 +197,10 @@ def record_pushes(db, session, event):
     fleet_log.note_pushed_branches(db, session, branches - {None})
 
 
-def start_turn(db, session, cwd):
-    fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None, background=None)
+def start_turn(db, session, cwd, turn_offset):
+    fleet_log.save_ship(
+        db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None, background=None, turn_offset=turn_offset,
+    )
     fleet_log.clear_prompts(db, session)
     fleet_log.clear_api_errors(db, session)
 
@@ -212,7 +214,7 @@ def settle_typed_prompt(db, session, path, cwd):
     for record in records:
         operation, text = record.get("operation"), str(record.get("content"))
         if operation == "dequeue":
-            return start_turn(db, session, cwd)
+            return start_turn(db, session, cwd, ship["queue_offset"])
         if operation == "enqueue":
             queued[text] += 1
         elif operation == "remove" and queued[text]:
@@ -253,7 +255,7 @@ def record_event(db, event):
             if ship["queue_offset"] is None:
                 fleet_log.save_ship(db, session, cwd, queue_offset=os.path.getsize(event["transcript_path"]))
         else:
-            start_turn(db, session, cwd)
+            start_turn(db, session, cwd, transcript.read_size(event.get("transcript_path")))
         typed_order = fleet_log.read_first_line(event.get("prompt", ""))[:200] if typed else None
         fleet_log.save_ship(db, session, typed_order=typed_order)
         if typed:
@@ -312,7 +314,8 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, working_on=fleet_log.read_first_line(message)[:200], background=json.dumps(tasks or []))
         # A worker's question about the work goes to its lead as a report, and the lead answers it.
         question = None if fleet_log.check_worker(db, session) else find_question(message)
-        refusal = find_refusal(event.get("transcript_path")) if name == "Stop" else None
+        ship = fleet_log.read_ship(db, session)
+        refusal = find_refusal(event.get("transcript_path"), ship and ship["turn_offset"]) if name == "Stop" else None
         fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})
         # stop_hook_active doesn't say whether this reply went back: it is also set in a turn that an order started.
         sent_back = fleet_log.read_sent_back(db, session)
@@ -337,16 +340,16 @@ def record_event(db, event):
             if sent_back:
                 fleet_log.add_entry(db, session, "report", sent_back)
             fleet_log.add_entry(db, session, "report", message.strip(), options={"error": event.get("error") or "unknown"})
-        elif refusal:
-            # Once a turn ends, the terminal offers to allow only its last call.
-            fleet_log.resolve_entries(db, session, ("refusal",))
-            fleet_log.add_entry(db, session, "refusal", f"{sent_back or ''}\n\n{message}".strip(), options=refusal)
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.
         elif question:
             fleet_log.resolve_entries(db, session, ("question",))
             fleet_log.add_entry(db, session, "question", question)
         elif (sent_back or message.strip()) and not (sent_back == "" and fleet_log.extend_last_report(db, session, message)):
             fleet_log.add_report(db, session, f"{sent_back or ''}\n\n{message}".strip(), report_options)
+        if refusal:
+            # Once a turn ends, the terminal offers to allow only its last call.
+            fleet_log.resolve_entries(db, session, ("refusal",))
+            fleet_log.add_entry(db, session, "refusal", "", options=refusal)
     elif name == "SessionEnd":
         fleet_log.save_ship(db, session, orders_hook=None)
         fleet_log.mark_ship_left(db, session)
