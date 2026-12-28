@@ -220,6 +220,7 @@ It opens at the latest message, or at the first line of a finished reply that is
 | Small gray text | A note the ship wrote between tool calls |
 | "14 steps" | That many tool calls; their input and output are not shown |
 | A filled block under a gray question | Your answer to a picker, given here or in the terminal |
+| Small pictures in a filled block | The screenshots you sent with that order or answer from the bridge, or with a new mission. Click one to see it as wide as the conversation, and again to shrink it. Once the computer restarts and empties the temp folder, each reads "Screenshot no longer saved" |
 | "A background task finished", "Another session sent a message", "The bridge said a pull request merged or closed" | What started the turn when it wasn't you, or a notice the ship got between tool calls |
 
 The text comes from the session's transcript, which Claude Code keeps under `~/.claude/projects/`. When the bridge can't find or read it, the conversation shows the ship's last report instead. A record in a form it doesn't know is left out.

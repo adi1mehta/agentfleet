@@ -48,16 +48,16 @@ function loadSavedPicture(name) {
 
 function drawSavedPictures(pictures, parent) {
   const list = makeElement("div", { class: "pictures" }, parent);
-  const makeGone = () => makeElement("span", { class: "picture-gone", text: "Screenshot no longer saved" });
+  const makeGoneNote = () => makeElement("span", { class: "picture-gone", text: "Screenshot no longer saved" });
   for (const { name, saved } of pictures) {
     if (!saved) {
-      list.appendChild(makeGone());
+      list.appendChild(makeGoneNote());
       continue;
     }
     const button = makeButton("", () => button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true")), {
       class: "shown-picture", "aria-label": "Screenshot", "aria-pressed": "false",
     }, list);
-    loadSavedPicture(name).then(url => (url ? makeElement("img", { src: url, alt: "" }, button) : button.replaceWith(makeGone())));
+    loadSavedPicture(name).then(url => (url ? makeElement("img", { src: url, alt: "" }, button) : button.replaceWith(makeGoneNote())));
   }
 }
 

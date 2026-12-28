@@ -57,8 +57,7 @@ WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 PICTURE_EXTENSIONS = {extension: kind for kind, extension in PICTURE_TYPES.items()}
-ATTACHMENT_NAME = rf"[0-9a-f]{{24}}(?:{'|'.join(map(re.escape, PICTURE_EXTENSIONS))})"
-ATTACHMENT_PATH = re.compile(rf"^/api/attachments/({ATTACHMENT_NAME})$")
+ATTACHMENT_PATH = re.compile(rf"^/api/attachments/([0-9a-f]{{24}}(?:{'|'.join(map(re.escape, PICTURE_EXTENSIONS))}))$")
 SCREENSHOTS_LINE = re.compile(r"(?:\A|\n\n)Screenshots: (.+)\Z")
 PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
@@ -265,7 +264,7 @@ def split_pictures(text):
     """The text without the line the page adds for the screenshots you send, and each one's name and whether it is still saved."""
     found, folder = SCREENSHOTS_LINE.search(text), fleet_log.find_attachments_folder()
     paths = found.group(1).split(", ") if found else []
-    if not paths or not all(os.path.dirname(path) == folder and re.fullmatch(ATTACHMENT_NAME, os.path.basename(path)) for path in paths):
+    if not paths or not all(os.path.dirname(path) == folder for path in paths):
         return text, []
     return text[:found.start()], [{"name": os.path.basename(path), "saved": check_attachment(path)} for path in paths]
 
