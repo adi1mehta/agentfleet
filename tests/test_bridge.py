@@ -5816,8 +5816,8 @@ def test_a_background_session_hears_nothing_of_its_mission_ending_and_takes_no_o
         fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Wrap up the mission."))
         [mission] = bridge.read_fleet()["missions"]
         assert bridge.end_mission(mission) == 200
-        time.sleep(2)
-        assert hook.poll() is None
+        time.sleep(6)
+        assert fleet.finish_tool(session="s1", cwd=str(web)) is None
         fleet.end_turn("Sign-in pages are done.", session="s1", cwd=str(web))
         assert fleet.read_stopped_sessions() == ["s1"]
         assert bridge.order("Push the last fix first.") == 200
@@ -6345,7 +6345,7 @@ def test_a_lead_that_moved_to_another_mission_still_ends_the_one_it_leads(fleet)
         fleet.run_command("mission", "join", "Billing")
         lead = fleet.start_orders_hook("s1")
         assert fleet.run_command("mission", "end", session="s3")[0] == 0
-        time.sleep(2)
+        time.sleep(6)
         assert lead.poll() is None
         lead.kill()
 
