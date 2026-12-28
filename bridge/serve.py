@@ -87,6 +87,10 @@ MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say
 MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
 MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
 WORKER_END_NOTICE = "The bridge stops {names} after the turn that does its merge steps, which frees its place."
+ENDED_MISSION_NOTICE = (
+    "The mission {name} ended, so this session is on no mission now. Finish the step you are on, then say in a line where your part stands; "
+    "the user closes this session when they're ready."
+)
 RESUME_LOCK = threading.Lock()
 RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
 CLOSED_NOTICE = (
@@ -223,7 +227,7 @@ def refresh_fleet(orders, new_pull_requests_only):
         refresh_ships(db)
     refresh_pull_requests(db, new_pull_requests_only)
     decide_workers(db)
-    stop_ending_workers(db)
+    stop_ending_sessions(db)
     orders.note_notices(fleet_log.list_notice_sessions(db))
     db.close()
 
@@ -358,7 +362,7 @@ def count_changed_files(folder):
 
 
 def resume_session(session_id):
-    """Start a session that ended again in the background, from the folder Claude Code keeps its conversation under; return why it can't, or None."""
+    """Start a session that ended again in the background, from the folder Claude Code keeps its conversation under, and on its mission; return why it can't, or None."""
     # One at a time, so a second press finds the session the first one started.
     with RESUME_LOCK:
         db = fleet_log.open_log()
@@ -371,23 +375,28 @@ def resume_session(session_id):
             return "It runs, or the bridge can't tell whether it does."
         if not (folder and os.path.isdir(folder)):
             return "The folder it ran in is gone, so Claude Code can't find its conversation."
+        # Before the start, so the session's first turn counts toward its mission; one that didn't start still lists under Ended today.
+        db = fleet_log.open_log()
+        with db:
+            fleet_log.reopen_mission(db, session_id)
+        db.close()
         return launch_session(["claude", "--bg", "--resume", session_id, "--add-dir", make_attachments_folder(), "--", RESUME_PROMPT], folder, {})
 
 
-def stop_ending_workers(db):
+def stop_ending_sessions(db):
     with db:
-        ending = fleet_log.take_ending_workers(db)
+        ending = fleet_log.take_ending_sessions(db)
     # A stop takes seconds, so each runs in a thread and the refresh goes on.
     for session_id in ending:
-        threading.Thread(target=stop_ending_worker, args=(session_id,), daemon=True).start()
+        threading.Thread(target=stop_ending_session, args=(session_id,), daemon=True).start()
 
 
-def stop_ending_worker(session_id):
+def stop_ending_session(session_id):
     # A stop that fails is tried again at the next refresh.
     if not stop_session(session_id):
         db = fleet_log.open_log()
         with db:
-            fleet_log.end_worker(db, session_id)
+            fleet_log.mark_session_ending(db, session_id)
         db.close()
 
 
@@ -644,7 +653,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], orders=[], briefings=[], missions=[], repos=[], checklists=[])
+            state.update(messages=[], orders=[], briefings=[], missions=[], ended_missions=[], repos=[], checklists=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
@@ -804,6 +813,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return {"order": write_worker_news(news), "notice": "workers"}
         if tells := fleet_log.take_tells(db, session_id):
             return {"order": "\n\n".join(f"From {tell['sender_name']}:\n{quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
+        if mission := fleet_log.take_ended_mission(db, session_id):
+            return {"order": ENDED_MISSION_NOTICE.format(name=mission["name"]), "notice": "mission"}
         return {}
 
     def queue_order(self, session_id, text, entry_id=None):

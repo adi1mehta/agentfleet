@@ -44,7 +44,8 @@ When the user does one, every session waiting on it gets an order to check it.
 A mission groups the sessions working on one piece of work, so the bridge shows them together and writes one briefing for them.
 - When the user's prompt says you lead a mission, run `agentfleet mission '<name>'`. Tell each session you hand work to that it's on
   the mission, and to run `agentfleet mission join '<name>'`.
-- Once the mission's work is done, its lead runs `agentfleet mission end`. The user can also end it on the bridge.
+- Once the mission's work is done, its lead runs `agentfleet mission end`. The user can also end it on the bridge. The bridge then stops
+  the mission's sessions that run in the background, the lead's too, once each one's turn ends, and tells the ones in a terminal.
 - A session is on one mission at a time. It stays on it when it exits and resumes, until the mission ends.
 
 A mission's lead splits the work. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
@@ -166,8 +167,9 @@ def end_mission(db, session_id):
         print(f"Only the lead, {joined['lead_name']}, ends the mission {joined['name']}. Tell it when your part is done." if joined
               else "This session isn't on an open mission.")
         return 1
-    fleet_log.end_mission(db, mission["id"])
-    print(f"You ended the mission {mission['name']}.")
+    fleet_log.end_mission(db, mission["id"], session_id)
+    print(f"You ended the mission {mission['name']}. The bridge stops its sessions that run in the background once each one's turn ends, "
+          "and tells the ones in a terminal that it ended.")
     return 0
 
 
@@ -219,7 +221,7 @@ def end_worker(db, session_id, name):
     if not (ship and fleet_log.check_worker(db, ship["session_id"])):
         print(f"{name} isn't a worker on a mission you lead." if mission else "Only a mission's lead ends its workers.")
         return 1
-    fleet_log.end_worker(db, ship["session_id"])
+    fleet_log.mark_session_ending(db, ship["session_id"])
     print(f"The bridge stops {ship['name'] or name} once its turn ends. Its conversation and worktree stay.")
     return 0
 

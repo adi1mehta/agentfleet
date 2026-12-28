@@ -32,7 +32,7 @@ SERVER = REPO / "bridge" / "serve.py"
 COMMAND = REPO / "bin" / "agentfleet"
 
 FAKE_CLAUDE = f"""#!{sys.executable}
-import json, os, subprocess, sys, time, uuid
+import fcntl, json, os, subprocess, sys, time, uuid
 if sys.argv[1:2] == ["agents"]:
     sys.stdout.write(open(os.environ["FAKE_AGENTS_FILE"]).read())
     sys.stdout.flush()
@@ -44,6 +44,9 @@ if args[:1] == ["stop"]:
         calls.write(args[1] + "\\n")
     if os.path.exists(os.environ["FAKE_STOP_CALLS"] + ".fail"):
         sys.exit("no such session")
+    # The bridge stops sessions at once, and each stop rewrites the list of sessions.
+    lock = open(os.environ["FAKE_AGENTS_FILE"] + ".lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps([agent for agent in agents if agent["sessionId"] != args[1]]))
     with open(os.environ["FAKE_AGENTS_FILE"] + ".stopped", "a") as stopped:
@@ -425,7 +428,7 @@ def list_orders(fleet_state, returned=False):
 
 def list_messages(fleet_state, *kinds):
     names = {ship["session_id"]: ship["name"] for ship in fleet_state["ships"]}
-    names |= {ship["session_id"]: ship["name"] for mission in fleet_state["missions"] for ship in mission.get("ended", [])}
+    names |= {ship["session_id"]: ship["name"] for mission in fleet_state["missions"] + fleet_state["ended_missions"] for ship in mission.get("ended", [])}
     return [{**message, "ship": names[message["session_id"]]} for message in fleet_state["messages"] if message["kind"] in kinds]
 
 
@@ -5215,7 +5218,7 @@ def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(flee
         card.get_by_role("button", name="Dismiss").click()
         wait_for_missions(page, "checkout")
         pair_api(bridge, page)
-        assert bridge.read_fleet()["missions"] == []
+        assert bridge.read_fleet()["missions"] == [] and bridge.read_fleet()["ended_missions"] == []
 
 
 def start_led_mission(fleet, name="Sign-in pages"):
@@ -5630,6 +5633,147 @@ def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_
         assert page.evaluate("navigator.clipboard.readText()") == "claude attach c58ae406"
         page.get_by_role("button", name="Stop checkout").click()
         assert fleet.read_stopped_sessions() == [checkout]
+
+
+def wait_for_ship_left(bridge, session):
+    for _ in range(80):
+        if all(ship["session_id"] != session for ship in bridge.read_fleet()["ships"]):
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"{session} still runs")
+
+
+def age_log(fleet, sql, seconds):
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute(sql, (seconds,))
+
+
+def read_ended_missions(bridge):
+    return [(mission["name"], [ship["name"] for ship in mission["ended"]]) for mission in bridge.read_fleet()["ended_missions"]]
+
+
+def test_the_lead_ends_its_mission_and_the_bridge_stops_its_background_sessions_as_each_turn_ends(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"), ("s3", "docs", str(web), "idle"))
+    assert fleet.run_command("mission", "join", "Sign-in pages", session="s3")[0] == 0
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("docs")
+        worker = start_worker(fleet, bridge)
+        fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Wrap up the mission."))
+        status, printed = fleet.run_command("mission", "end")
+        assert status == 0 and "stops its sessions that run in the background once each one's turn ends" in printed
+        assert fleet.read_stopped_sessions() == [worker]
+        agents = fleet.agents_file.read_text()
+        fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(agents) if agent["sessionId"] != "s1"]))
+        wait_for_ship_left(bridge, "s1")
+        fleet.agents_file.write_text(agents)
+        bridge.wait_for_ship("sign-in lead")
+        time.sleep(6)
+        assert fleet.read_stopped_sessions() == [worker]
+        fleet.end_turn("Sign-in pages are done: both pull requests merged.", session="s1", cwd=str(web))
+        assert fleet.read_stopped_sessions(2) == [worker, "s1"]
+        wait_for_ship_left(bridge, "s1")
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead", "web-worker-1"])]
+        assert "Sign-in pages are done: both pull requests merged." in [report["text"] for report in list_reports(bridge.read_fleet())]
+        assert find_ship(bridge.read_fleet(), "docs")["mission"] is None
+        age_log(fleet, "UPDATE missions SET ended_at = ended_at - ?", 2 * 86400)
+        assert read_ended_missions(bridge) == []
+
+
+def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended_today(fleet, open_page):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))
+    fleet.describe_pull_request(42, "Move the sign-in button")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}}, session=worker, project=web)
+        open_pull_request(fleet, 42, session=worker, cwd=str(web))
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="Add the tests."))
+        page.locator('[data-field="strip m1"]').click()
+        page.locator('[data-field="end-mission"]').click()
+        assert fleet.read_stopped_sessions() == ["s1"]
+        fleet.end_turn("The tests pass.", session=worker, cwd=str(web))
+        assert fleet.read_stopped_sessions(2) == ["s1", worker]
+        ended_today = page.locator('[data-field="strip ended"]')
+        expect_text(ended_today, "Ended today")
+        ended_today.click()
+        rows = page.locator("#rows")
+        expect_text(rows.locator('[data-field="ended-mission 1"]'), "Sign-in pages")
+        expect_text(rows, "PR 42")
+        rows.locator('[data-field="ended-mission 1"]').click()
+        ended = page.locator(f'[data-field="ended {worker}"]')
+        expect_text(ended, "web-worker-1")
+        expect_text(page.locator("#card .reports"), "The tests pass.")
+        expect_text(page.locator('[data-field="ended s1"]'), "sign-in lead")
+        ended.get_by_role("button", name="Resume web-worker-1").click()
+        bridge.wait_for_ship("web-worker-1")
+        expect_text(page.locator('[data-field="strip m1"]'), "Sign-in pages")
+        assert read_missions(bridge) == [("Sign-in pages", "s1", [worker])]
+        assert read_ended_missions(bridge) == []
+
+
+def test_resuming_a_ship_opens_its_mission_again_or_joins_the_open_one_by_its_name(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"), ("s2", "sign-in api", str(web), "idle", "background"))
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Lead the sign-in pages."}}, session="s1", project=web)
+    assert fleet.run_command("mission", "join", "Sign-in pages", session="s2")[0] == 0
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in api")
+        fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd=str(web), prompt="Add the API."))
+        [mission] = bridge.read_fleet()["missions"]
+        assert bridge.end_mission(mission) == 200
+        assert fleet.read_stopped_sessions() == ["s1"]
+        wait_for_ship_left(bridge, "s1")
+        assert bridge.send_request("/api/ships/s1/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("sign-in lead")
+        assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "s2"])]
+        fleet.end_turn("The API is in.", session="s2", cwd=str(web))
+        time.sleep(6)
+        assert fleet.read_stopped_sessions() == ["s1"]
+        assert bridge.end_mission(mission) == 200
+        assert sorted(fleet.read_stopped_sessions(3)) == ["s1", "s1", "s2"]
+        wait_for_ship_left(bridge, "s1")
+        fleet.set_running_sessions(("s3", "sign-in docs", str(web), "idle"))
+        assert fleet.run_command("mission", "Sign-in pages", session="s3")[0] == 0
+        assert bridge.send_request("/api/ships/s1/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("sign-in lead")
+        assert read_missions(bridge) == [("Sign-in pages", "s3", ["s3", "s1"])]
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in api"])]
+
+
+def test_a_mission_whose_running_ships_you_all_stop_shows_under_ended_today(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        assert bridge.send_request("/api/ships/s1/stop", "POST", body={}) == 200
+        wait_for_ship_left(bridge, "s1")
+        assert bridge.read_fleet()["missions"] == []
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ?", 2 * 86400)
+        assert read_ended_missions(bridge) == []
+
+
+def test_a_worker_ended_in_its_turn_that_exits_and_you_resume_runs_on(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}}, session=worker, project=web)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="Add the tests."))
+        assert fleet.run_command("worker", "end", "web-worker-1")[0] == 0
+        fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(fleet.agents_file.read_text()) if agent["sessionId"] != worker]))
+        fleet.send_hook(build_event("SessionEnd", session=worker, cwd=str(web)))
+        wait_for_ship_left(bridge, worker)
+        Path(fleet.env["FAKE_AGENTS_FILE"] + ".stopped").write_text(json.dumps({"sessionId": worker, "name": "web-worker-1"}) + "\n")
+        assert bridge.send_request(f"/api/ships/{worker}/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("web-worker-1")
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="I resumed you from the bridge."))
+        fleet.end_turn("The tests are half written.", session=worker, cwd=str(web))
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(0) == []
 
 
 def test_a_worker_request_whose_mission_ended_leaves_on_start_or_decline(fleet):
@@ -6100,13 +6244,19 @@ def test_the_lead_ends_its_mission_and_no_other_session_can(fleet):
     start_mission_ships(fleet)
     fleet.run_command("mission", "Account pages")
     fleet.run_command("mission", "join", "Account pages", session="s2")
+    lead, member = start_orders_hook_before_bridge(fleet, "s1"), start_orders_hook_before_bridge(fleet, "s2")
     with fleet.start_bridge() as bridge:
         status, printed = fleet.run_command("mission", "end", session="s2")
         assert status == 1 and "Only the lead, lead, ends the mission Account pages." in printed
         assert fleet.run_command("mission", "end", session="s3") == (1, "This session isn't on an open mission.\n")
         assert read_missions(bridge) == [("Account pages", "s1", ["s1", "s2"])]
-        assert fleet.run_command("mission", "end") == (0, "You ended the mission Account pages.\n")
+        status, printed = fleet.run_command("mission", "end")
+        assert status == 0 and printed.startswith("You ended the mission Account pages.")
         assert read_missions(bridge) == []
+        notice = fleet.read_order(member)
+        assert notice.startswith(transcript.ENDED_MISSION_INTRODUCTION) and "The mission Account pages ended" in notice
+        time.sleep(1.5)
+        assert lead.poll() is None
         assert fleet.run_command("mission", "end") == (1, "This session isn't on an open mission.\n")
 
 
