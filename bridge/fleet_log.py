@@ -10,6 +10,8 @@ import traceback
 
 BLOCKING_KINDS = ("question", "refusal", "picker", "permission")
 FIX_LIMIT = 3
+# The outcome of a report read before the update it waits for; the pull request's next Review line opens it again as the card.
+UPDATE_AWAITED = "update awaited"
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
 # The patterns that clean up a line slow down with the square of its length.
 SUMMARY_SOURCE_LIMIT = 2000
@@ -298,7 +300,10 @@ def add_report(db, session_id, text, options):
 
 def drop_update(db, session_id, url):
     """Take the pull request off the ship's open reports; one left updating none stays as a plain report."""
-    rows = db.execute("SELECT id, options FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL AND options IS NOT NULL", (session_id,))
+    rows = db.execute(
+        "SELECT id, options FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?) AND options IS NOT NULL",
+        (session_id, UPDATE_AWAITED),
+    )
     for row in rows.fetchall():
         options = json.loads(row["options"])
         if url not in options.get("pull_requests", []):
@@ -440,10 +445,12 @@ def resolve_request(db, request_key):
 
 def clear_messages(db, ids):
     now = time.time()
-    db.executemany(
-        "UPDATE entries SET resolved_at = ?, outcome = CASE kind WHEN 'step' THEN 'dismissed' END WHERE id = ? AND resolved_at IS NULL",
-        [(now, entry_id) for entry_id in ids],
-    )
+    reviewed = {row["url"]: row["reviewed_at"] for row in db.execute("SELECT url, reviewed_at FROM entries WHERE kind = 'pr' AND resolved_at IS NULL")}
+    for row in db.execute(f"SELECT * FROM entries WHERE id IN ({', '.join('?' for _ in ids)}) AND resolved_at IS NULL", ids).fetchall():
+        # Read as a plain report, it can still open as its update card.
+        waiting = row["kind"] == "report" and json.loads(row["options"] or "{}").get("pull_requests") and not check_update(row, reviewed)
+        outcome = "dismissed" if row["kind"] == "step" else UPDATE_AWAITED if waiting else None
+        db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (now, outcome, row["id"]))
 
 
 def restore_messages(db, ids):
@@ -475,6 +482,11 @@ def save_review(db, entry_id, review):
         "UPDATE entries SET reviewed_at = CASE WHEN NOT ? THEN NULL WHEN review IS ? AND reviewed_at IS NOT NULL THEN reviewed_at ELSE ? END,"
         " review = ? WHERE id = ?",
         (check_review_filled(review), review, time.time(), review, entry_id),
+    )
+    db.execute(
+        "UPDATE entries SET resolved_at = NULL, outcome = NULL WHERE kind = 'report' AND outcome = ? AND EXISTS (SELECT 1 FROM entries AS pr,"
+        " json_each(entries.options, '$.pull_requests') AS pushed WHERE pr.id = ? AND pushed.value = pr.url AND pr.reviewed_at > COALESCE(entries.turn_started_at, 0))",
+        (UPDATE_AWAITED, entry_id),
     )
 
 
@@ -691,7 +703,8 @@ def list_messages(db, ships, ended=()):
     """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first; and apart from
     them the pull requests that don't wait on you yet: their Review line isn't filled in, or their ship is still in the turn that opened them.
 
-    A ship that ended on a mission still shown keeps its pull requests there until they merge or close, and its reports until you read them."""
+    A ship that ended on a mission still shown keeps its pull requests there, whatever their Review line, until they merge or close, and its
+    reports until you read them."""
     rows = db.execute(
         "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
         " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
@@ -707,7 +720,7 @@ def list_messages(db, ships, ended=()):
             reports.insert(0, {**describe_message(row), "update": check_update(row, reviewed)})
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
-        elif row["reviewed_at"] and (row["turn_ended"] or not ship or not check_in_turn(ship)):
+        elif not ship or row["reviewed_at"] and (row["turn_ended"] or not check_in_turn(ship)):
             pull_requests.append({**describe_message(row), "words": list_words(db, row)})
         else:
             unlisted.append(describe_message(row))
@@ -717,7 +730,9 @@ def list_messages(db, ships, ended=()):
 def check_update(report, reviewed):
     options = json.loads(report["options"] or "{}")
     started = report["turn_started_at"] or 0
-    return bool(options.get("pull_requests")) and ("order" in options or any((reviewed.get(url) or 0) > started for url in options["pull_requests"]))
+    if not options.get("pull_requests"):
+        return False
+    return "order" in options or "fix" in options or any((reviewed.get(url) or 0) > started for url in options["pull_requests"])
 
 
 def list_pages(db, session_id):
