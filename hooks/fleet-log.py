@@ -123,18 +123,18 @@ def find_command_folder(command, start, cwd):
 
 def record_pull_request(db, session, event):
     command = str(event.get("tool_input", {}).get("command", ""))
-    if not PR_CREATE.search(command):
+    creates = [match.start() for match in PR_CREATE.finditer(command)]
+    if not creates:
         return
-    match = PR_URL.search(json.dumps(event.get("tool_response", "")))
-    if not match:
+    urls = list(dict.fromkeys(PR_URL.findall(json.dumps(event.get("tool_response", "")))))[:len(creates)]
+    if len(urls) < len(creates):
         # Ask GitHub with no transaction open: every other session's hook waits on the write lock meanwhile.
         db.commit()
-    url = match.group(0) if match else look_up_pull_request(command, find_command_folder(command, PR_CREATE.search(command).start(), event.get("cwd")))
-    if not url:
-        return
-    if db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
-        return
-    fleet_log.add_entry(db, session, "pr", "", url=url)
+        # The output doesn't say which create printed a link, so each one is asked about.
+        urls += [look_up_pull_request(command[start:], find_command_folder(command, start, event.get("cwd"))) for start in creates]
+    for url in dict.fromkeys(filter(None, urls)):
+        if not db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
+            fleet_log.add_entry(db, session, "pr", "", url=url)
 
 
 def parse_result(text):

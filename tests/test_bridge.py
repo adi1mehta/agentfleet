@@ -703,6 +703,28 @@ def test_a_pull_request_opened_from_another_repos_folder_asks_to_dock(fleet):
     ]
 
 
+def test_every_pull_request_one_command_opens_asks_to_dock(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    for repo, number in (("web", 9), ("search", 3)):
+        Path(f"{fleet.pr_file}.{repo}").write_text(json.dumps({"url": f"https://github.com/acme/{repo}/pull/{number}", "state": "OPEN", "createdAt": now}))
+    release = "gh pr create --draft --repo acme/{0} --base main --head develop --title 'Release' --body-file {0}.md 2>&1 | tail -1"
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": f"{release.format('web')}\n{release.format('search')}"},
+        tool_response={"stdout": "  - See `gh event listen --help` for other event types.\n" * 2, "stderr": ""},
+    ))
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash",
+        tool_input={"command": "gh pr create --draft --repo acme/docs --fill; gh pr create --draft --repo acme/app --fill; gh pr list --repo acme/app --json url"},
+        tool_response={"stdout": "https://github.com/acme/docs/pull/5\nhttps://github.com/acme/app/pull/6\n[{\"url\": \"https://github.com/acme/app/pull/2\"}]\n", "stderr": ""},
+    ))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert sorted(pull_request["url"] for pull_request in list_pull_requests(state)) == [
+        "https://github.com/acme/app/pull/6", "https://github.com/acme/docs/pull/5", "https://github.com/acme/search/pull/3", "https://github.com/acme/web/pull/9",
+    ]
+
+
 def test_other_ships_report_while_a_hook_waits_on_github(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"))
     (fleet.bin_dir / "gh").write_text("#!/bin/sh\nsleep 8\n")
