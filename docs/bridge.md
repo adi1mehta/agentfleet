@@ -47,6 +47,7 @@ The reader shows one thing at a time: the item open as the card, with the ship a
 | Heading | Its name, who leads it and where its ships are |
 | Waits on you | How many hails, docking requests and steps wait, listed on the left |
 | Ships | A chip for each ship with its role and state, the first line of its latest message, and, once its turn ends, the background work it waits on, such as "Waiting on full test suite and Review the diff"; clicking one opens its conversation |
+| Ended | A dashed chip for each ship of the mission that stopped or exited, with "Left 2 changed files" when the bridge stopped it with uncommitted changes in its folder, and Resume |
 | Briefing | The mission's briefing, or for a mission of one its ship's, with the day's reports folded under it, one click each, and any unread report it doesn't cover, such as an API error; with no briefing yet, the reports since you looked |
 | End mission | Ends it; a mission of one has "Open the conversation" instead while nothing waits |
 
@@ -147,9 +148,12 @@ Above a message or a conversation, the reader has a link for each pull request t
 | The lead asks for a fifth running worker, counting those it asked for on any mission, or one in a repo no ship of the mission runs in and the mission didn't start in | The mission's page | A card, "Worker request", with the lead's words, why it waits, Start and Decline. Start runs the worker past those limits; neither can be undone. The lead hears which at its next tool call, or once it ends its turn |
 | A worker ends a turn with a report, or on a question about the work | The lead's next tool call, or its next turn | The lead gets it quoted under a line saying it is that worker's words, never approval; the question isn't sent back for a picker. It also shows with the mission's reports. The lead answers with `agentfleet tell '<worker>' '<text>'`, which the worker gets at its next tool call, or once it ends its turn, introduced as from the lead, while the lead still leads its mission. A worker can't start or join a mission or ask for workers |
 | A worker opens a picker or permission prompt, files a step or opens a pull request | The mission's page | It comes to you as any ship's does, with "(Claude)" beside the worker's name |
-| A worker's pull request merges | The lead's next tool call, or its next turn | The lead's line about it ends with the `agentfleet worker end '<worker>'` command to run once the worker's merge steps are done |
+| A worker's pull request merges | The worker's next tool call, or its next turn; the lead's too | The worker gets the merge notice, and the lead's line about it says the bridge stops the worker after the turn that does its merge steps. Once that turn ends, the bridge runs `claude stop` on the worker, unless another of its pull requests is still open, one merged that it hasn't heard of yet, or a hail or step of it waits on you; then it waits for those. Its conversation and worktree stay |
 | The lead runs `agentfleet worker end '<worker>'` | The bridge | Once the worker's turn ends, the bridge runs `claude stop` on it; its conversation and worktree stay |
-| You open a worker's conversation and press Stop | The bridge | The bridge runs `claude stop` on it now |
+| You open a background session's conversation, a worker's or a lead's the bridge started, and press Stop | The bridge | The bridge runs `claude stop` on it now. A session in a terminal has no Stop; you close it there |
+| You open a background session's conversation | Its heading | `claude attach <id>` with Copy: run it in a terminal to open the session there |
+| A ship stops or exits | The mission's Briefing page | Its chip moves under Ended. When the bridge stopped it, the chip counts the files its folder has uncommitted (`git status`). Its open pull requests stay in the mission's list until they merge or close |
+| You press Resume on an ended ship | The bridge | The bridge runs `claude --bg --resume <id>` in the folder the session first ran in, with a first prompt asking it to say where its part stands and wait for your orders. It joins the strip on its mission within seconds. Resume is refused while the session still runs, or when its folder is gone |
 
 ## Where each thing comes from and what clears it
 
@@ -270,7 +274,7 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **A step is noticed in a reply only when its wording is clear,** such as "Your steps:" over something to revoke, or a command to type after "!". Others stay in the report.
 - **Two repos whose folders have the same name are one repo,** so a step with the same title in both is one step, with the text of the last one filed.
 - **A command run together with others can need your approval,** for example `agentfleet steps; echo "$?"`. By itself it never does.
-- **A pull request leaves the list with its ship.** It comes back if you resume the session, and so do the ship's pages.
+- **A pull request leaves the list with its ship,** unless the ship is on a mission that still shows: then it stays under the mission until it merges or closes. It comes back if you resume the session, and so do the ship's pages.
 - **A ship is told about its pull request only if a hook of it waits for orders when the bridge sees it merge or close.** A session that has exited, or runs in an editor, isn't told, also once you resume it or a hook starts later. Only the session that opened the pull request is told, and the lead of its mission.
 - **Only pages made with Claude's own tools show above a ship's messages,** not a file it wrote or a page it put on another site.
 - **A command that opens a pull request without printing its link, and without `--head`,** is looked up on the branch checked out in the session's folder, so one opened from another folder is missed.
