@@ -45,6 +45,8 @@ STEP_ACTION = re.compile(
     r"\b(?:revoke|rotate|delete|create|add|set|sign in|log in|approve it|type `/|open [A-Z]\w+ →|fill in|paste|save|move `|rerun)\b", re.I
 )
 TYPED_COMMAND = re.compile(r"\brun `! |^\s*! \w+ ", re.I | re.M)
+AUTO_MODE_DENIAL = "Permission for this action was denied by the Claude Code auto mode classifier."
+DENIAL_REASON = re.compile(r"Reason: (.*?)(?:\.\s|\.?$)", re.M)
 QUESTION_REASON = (
     "Your reply ends in a question written as text, and the bridge can only take answers to a picker. "
     "Ask the same question now with AskUserQuestion, then carry on from the answer."
@@ -81,6 +83,18 @@ def check_step_left(message):
 def describe_tool_call(tool_name, tool_input):
     detail = next((str(tool_input[key]) for key in TOOL_DETAIL_KEYS if tool_input.get(key)), "")
     return f"{tool_name}: {fleet_log.read_first_line(detail)[:200]}" if detail else tool_name
+
+
+def find_refusal(path, start):
+    call, result = transcript.read_last_call(path, start) or ({}, "")
+    # Output that quotes the denial, such as a search of this file, quotes it after something else.
+    if not result.startswith(AUTO_MODE_DENIAL):
+        return None
+    reason = DENIAL_REASON.search(result)
+    return {
+        "call": describe_tool_call(str(call.get("name", "")), call.get("input") or {}),
+        "reason": re.sub(r"^\[([^\]]+)\]$", r"\1", reason.group(1).strip())[:300] if reason else "",
+    }
 
 
 def look_up_pull_request(command, cwd):
@@ -183,8 +197,10 @@ def record_pushes(db, session, event):
     fleet_log.note_pushed_branches(db, session, branches - {None})
 
 
-def start_turn(db, session, cwd):
-    fleet_log.save_ship(db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None, background=None)
+def start_turn(db, session, cwd, turn_offset):
+    fleet_log.save_ship(
+        db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None, background=None, turn_offset=turn_offset,
+    )
     fleet_log.clear_prompts(db, session)
     fleet_log.clear_api_errors(db, session)
 
@@ -198,7 +214,7 @@ def settle_typed_prompt(db, session, path, cwd):
     for record in records:
         operation, text = record.get("operation"), str(record.get("content"))
         if operation == "dequeue":
-            return start_turn(db, session, cwd)
+            return start_turn(db, session, cwd, ship["queue_offset"])
         if operation == "enqueue":
             queued[text] += 1
         elif operation == "remove" and queued[text]:
@@ -236,17 +252,19 @@ def record_event(db, event):
         # The bridge's prompt to a session it resumed reads none of the ship's reports, as a waking message doesn't.
         prompt = event.get("prompt", "")
         ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(prompt) and prompt != transcript.RESUME_PROMPT
+        running = ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path"))
         # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
-        if typed and ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path")):
+        if typed and running:
             if ship["queue_offset"] is None:
                 fleet_log.save_ship(db, session, cwd, queue_offset=os.path.getsize(event["transcript_path"]))
         else:
-            start_turn(db, session, cwd)
+            # A waking message comes here as Claude Code takes it into a running turn, which still started where it did.
+            start_turn(db, session, cwd, ship["turn_offset"] if running else transcript.read_size(event.get("transcript_path")))
         typed_order = fleet_log.read_first_line(event.get("prompt", ""))[:200] if typed else None
         fleet_log.save_ship(db, session, typed_order=typed_order)
         if typed:
             fleet_log.save_ship(db, session, last_order=typed_order, bridge_order=None)
-            fleet_log.resolve_entries(db, session, ("question", "report"))
+            fleet_log.resolve_entries(db, session, ("question", "refusal", "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [
@@ -303,6 +321,8 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, working_on=fleet_log.read_first_line(message)[:200], background=json.dumps(tasks or []))
         # A worker's question about the work goes to its lead as a report, and the lead answers it.
         question = None if fleet_log.check_worker(db, session) else find_question(message)
+        ship = fleet_log.read_ship(db, session)
+        refusal = find_refusal(event.get("transcript_path"), ship and ship["turn_offset"]) if name == "Stop" else None
         fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})
         # stop_hook_active doesn't say whether this reply went back: it is also set in a turn that an order started.
         sent_back = fleet_log.read_sent_back(db, session)
@@ -310,7 +330,8 @@ def record_event(db, event):
         if check_step_left(message) and not fleet_log.check_steps_used(db, session) and shutil.which("agentfleet"):
             reasons.append(STEP_REASON)
         report_options = fleet_log.describe_turn(db, session)
-        if name == "Stop" and reasons and waiting.check_terminal_session() and sent_back is None:
+        # Going back makes another call the last one, and the terminal then no longer offers to allow the refused one.
+        if name == "Stop" and reasons and not refusal and waiting.check_terminal_session() and sent_back is None:
             # Report a reply with a step now, so it stays whatever the ship does next; a question's reply gives way to its picker.
             if STEP_REASON in reasons:
                 fleet_log.add_report(db, session, message, report_options)
@@ -332,6 +353,10 @@ def record_event(db, event):
             fleet_log.add_entry(db, session, "question", question)
         elif (sent_back or message.strip()) and not (sent_back == "" and fleet_log.extend_last_report(db, session, message)):
             fleet_log.add_report(db, session, f"{sent_back or ''}\n\n{message}".strip(), report_options)
+        if refusal:
+            # Once a turn ends, the terminal offers to allow only its last call.
+            fleet_log.resolve_entries(db, session, ("refusal",))
+            fleet_log.add_entry(db, session, "refusal", "", options=refusal)
     elif name == "SessionEnd":
         fleet_log.save_ship(db, session, orders_hook=None)
         fleet_log.mark_ship_left(db, session)

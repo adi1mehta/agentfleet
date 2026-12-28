@@ -34,16 +34,18 @@ const findShipKey = session => {
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
 const checkShipMessage = (message, session) => message.kind === "step" ? message.waiters.some(waiter => waiter.session_id === session) : message.session_id === session;
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
-// A reply to your order or an update to a pull request comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
+// A reply to your order, an update to a pull request or a call auto mode refused comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
 const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
 const checkUpdate = message => message.kind === "report" && Boolean(message.options?.pull_requests?.length);
 const checkCardReport = message => checkReply(message) || checkUpdate(message);
+// A call auto mode refused opens on top like a reply, but waits on you as a hail: leaving its mission doesn't read it.
+const checkTopCard = message => checkCardReport(message) || message.kind === "refusal";
 const checkPinned = (entry, { mission, session_id }) => (mission ? entry.mission?.id === mission : entry.ships.includes(session_id));
 // Ships on one mission can pin the same release checklist, and it shows once.
 const listChecklists = entry => fleet.checklists.filter((checklist, at, all) => checkPinned(entry, checklist) && all.findIndex(other => other.url === checklist.url && checkPinned(entry, other)) === at);
 // Replies and hails come first; the briefing orders pull requests and steps, and those it doesn't name follow by kind.
 const rankItem = (message, order) => {
-  if (checkCardReport(message)) return -2;
+  if (checkTopCard(message)) return -2;
   if (findKind(message) === "hail") return -1;
   const at = order.indexOf(message.id);
   return at >= 0 ? at : order.length + Object.keys(KINDS).indexOf(findKind(message));
@@ -198,11 +200,11 @@ function openMessage(message) {
 /** The card a mission's page opens on: the one you picked, else the first item. None opens while you type an order, since a picker would hide the box. */
 function chooseCard() {
   const first = listWaits(findShownMission())[0];
-  // A reply to your order takes the place of a card the page opened for you, since it is what you wait for.
-  const reply = checkCardReport(first || {}) && view.open?.id !== first.id && !view.picked;
-  if (view.day || (view.open && !reply) || view.overview || checkTyping()) return;
+  // A reply to your order, or a call auto mode refused, takes the place of a card the page opened for you, since it is what you wait for.
+  const onTop = checkTopCard(first || {}) && view.open?.id !== first.id && !view.picked;
+  if (view.day || (view.open && !onTop) || view.overview || checkTyping()) return;
   Object.assign(view, { open: first || null, picked: false });
-  if (reply) openedReports.set(first.id, first);
+  if (onTop && checkCardReport(first)) openedReports.set(first.id, first);
 }
 
 function markReportsOpened(entry) {
