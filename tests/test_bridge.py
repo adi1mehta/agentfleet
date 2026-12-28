@@ -3155,6 +3155,27 @@ def test_a_newer_update_takes_the_pull_request_off_a_report_you_read_before_its_
         assert [(report["text"], report["update"]) for report in list_reports(bridge.read_fleet())] == [("Pushed the refund email.", True)]
 
 
+
+@pytest.mark.parametrize("how", ["a prompt", "an order"])
+def test_a_report_you_read_stays_read_after_a_prompt_or_order_when_its_review_line_changes(fleet, how):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding fix.")
+        assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
+        if how == "a prompt":
+            fleet.send_hook(build_event("UserPromptSubmit", prompt="Run the review now"))
+        else:
+            orders_hook = fleet.start_orders_hook()
+            bridge.wait_for_listening_ship()
+            assert bridge.order("Run the review now") == 200
+            assert "Run the review now" in fleet.read_order(orders_hook)
+        fleet.end_turn("The review found nothing.")
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The review found nothing."]
+
 def start_two_pull_requests(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.describe_pull_request(41, "Email the refund", headRefName="feat/email", body=REVIEW_LINE)
@@ -3188,13 +3209,15 @@ def test_a_pull_request_that_merges_comes_off_a_report_you_read_before_its_updat
         assert page.locator("#card .current").get_by_role("link", name=re.compile("^Open")).all_inner_texts() == ["Open on GitHub"]
 
 
-def test_a_report_a_merge_reads_stays_read_when_another_review_line_changes(fleet):
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read when you left"])
+def test_a_report_a_merge_reads_stays_read_when_another_review_line_changes(fleet, read_first):
     _, api = start_two_pull_requests(fleet)
-    with fleet.start_bridge():
-        pass
-    fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
-    push_commit(fleet, api)
-    fleet.end_turn("Pushed the rounding. It goes out after #41 merges.")
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding. It goes out after #41 merges.")
+        if read_first:
+            assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
     set_pull_request_state(fleet, 41)
     with fleet.start_bridge() as bridge:
         assert list_reports(bridge.read_fleet()) == []

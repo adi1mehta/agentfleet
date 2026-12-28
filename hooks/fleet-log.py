@@ -269,6 +269,7 @@ def record_event(db, event):
         if typed:
             fleet_log.save_ship(db, session, last_order=typed_order, bridge_order=None)
             fleet_log.resolve_entries(db, session, ("question", "refusal", "report"))
+            fleet_log.forget_awaited_updates(db, session)
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [

@@ -411,6 +411,15 @@ def save_last_order(db, session_id, order):
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'refusal', 'report') AND created_at < ? AND resolved_at IS NULL",
         (time.time(), session_id, order["sent_at"]),
     )
+    forget_awaited_updates(db, session_id)
+
+
+def forget_awaited_updates(db, session_id, ids=None):
+    # A report you read before its line changed comes back as its card unless you have since prompted the ship, or a merge named it.
+    db.execute(
+        f"UPDATE entries SET outcome = NULL WHERE session_id = ? AND kind = 'report' AND outcome = ?{'' if ids is None else ' AND id IN (SELECT value FROM json_each(?))'}",
+        (session_id, UPDATE_AWAITED, *([] if ids is None else [json.dumps(ids)])),
+    )
 
 
 def return_orders(db, session_id):
@@ -558,13 +567,16 @@ def close_pull_request(db, pull_request, state):
     """Clear a pull request that merged or closed, with the reports that name it. Its ship is told, and so is its mission's lead,
     unless no hook of theirs waits for orders."""
     session_id = pull_request["session_id"]
-    reports = db.execute("SELECT id, text, options FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (session_id,)).fetchall()
+    reports = db.execute(
+        "SELECT id, text, options FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?)", (session_id, UPDATE_AWAITED),
+    ).fetchall()
     mentions = [
         report["id"] for report in reports
         if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])
         or pull_request["url"] in json.loads(report["options"] or "{}").get("pull_requests", [])
     ]
     clear_messages(db, mentions)
+    forget_awaited_updates(db, session_id, mentions)
     drop_update(db, session_id, pull_request["url"])
     ship, now = read_ship(db, session_id), time.time()
     # You may have dismissed it while GitHub was asked, and then its ship isn't told.
