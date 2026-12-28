@@ -5516,6 +5516,28 @@ def test_a_worker_missed_once_by_the_session_list_still_stops_after_its_merge(fl
         assert fleet.read_stopped_sessions() == [worker]
 
 
+def test_a_worker_you_stop_in_its_merge_turn_and_resume_keeps_running(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}}, session=worker, project=web)
+    hook = wake_for_merge(fleet, 42, worker)
+    with fleet.start_bridge() as bridge:
+        assert "https://github.com/acme/web/pull/42" in fleet.read_order(hook)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
+        assert bridge.send_request(f"/api/ships/{worker}/stop", "POST", body={}) == 200
+        for _ in range(80):
+            if all(ship["session_id"] != worker for ship in bridge.read_fleet()["ships"]):
+                break
+            time.sleep(0.1)
+        assert bridge.send_request(f"/api/ships/{worker}/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("web-worker-1")
+        time.sleep(6)
+        assert fleet.read_stopped_sessions(0) == [worker]
+
+
 def test_a_worker_claude_code_lists_in_a_terminal_isnt_stopped_after_its_merge(fleet):
     web = start_led_mission(fleet)
     with fleet.start_bridge() as bridge:
