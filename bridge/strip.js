@@ -23,7 +23,6 @@ function checkShipWaiting(ship) {
   return listShipMessages(ship.session_id).some(message => message.kind !== "report");
 }
 
-/** A ship button's border says whether it works, and a dot whether anything of it waits on you. */
 function describeShipLook(ship) {
   return { "data-working": ship.state === "underway" && "", "data-waiting": checkShipWaiting(ship) && "" };
 }
