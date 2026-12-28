@@ -7,10 +7,11 @@ const KINDS = {
 };
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
 const STEPS_KEY = "steps";
-const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null };
+const ENDED_KEY = "ended";
+const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null, ended: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], repos: [], checklists: [] };
+let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
 let lastClear = null;
 let shownCard;
 let refreshCount = 0;
@@ -21,10 +22,15 @@ const findKind = message => ({ pr: "dock", report: "report", step: "step" })[mes
 const findShip = session => fleet.ships.find(ship => ship.session_id === session);
 const findRepo = message => message.repo || (findShip(message.session_id) || findEndedShip(message.session_id))?.repo;
 const findMission = id => fleet.missions.find(mission => mission.id === id);
-// A ship that ended stays under its mission, with the pull requests it left open.
-const findEndedShip = session => fleet.missions.flatMap(mission => mission.ended || []).find(ship => ship.session_id === session);
+// A ship that ended stays under its mission, with the pull requests it left open, and so do the ships of a mission that ended today.
+const findEndedMission = session => [...fleet.missions, ...fleet.ended_missions].find(mission => mission.ended?.some(ship => ship.session_id === session));
+const findEndedShip = session => findEndedMission(session)?.ended.find(ship => ship.session_id === session);
 // A ship on no mission is a mission of one; its reports, like a mission's, count as read once you leave it.
-const findShipKey = session => (findShip(session)?.mission ? `m${findShip(session).mission}` : `s${session}`);
+const findShipKey = session => {
+  const mission = findShip(session)?.mission ?? findEndedMission(session)?.id;
+  if (!mission) return `s${session}`;
+  return fleet.missions.some(({ id }) => id === mission) ? `m${mission}` : ENDED_KEY;
+};
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
 const checkShipMessage = (message, session) => message.kind === "step" ? message.waiters.some(waiter => waiter.session_id === session) : message.session_id === session;
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
@@ -70,8 +76,16 @@ function listMissions() {
   const place = entry => entry.mission?.starting ? -1 : entry.messages.length ? fleet.messages.indexOf(entry.messages[0]) : fleet.messages.length;
   missions.sort((a, b) => place(a) - place(b));
   const steps = fleet.messages.filter(message => message.kind === "step" && !message.waiters.some(waiter => findShip(waiter.session_id)));
-  return steps.length ? [{ key: STEPS_KEY, name: "Your steps", lead: null, ships: [], messages: steps }, ...missions] : missions;
+  const listed = steps.length ? [{ key: STEPS_KEY, name: "Your steps", lead: null, ships: [], messages: steps }, ...missions] : missions;
+  return fleet.ended_missions.length ? [...listed, listEndedToday()] : listed;
 }
+
+function listEndedToday() {
+  const sessions = fleet.ended_missions.flatMap(mission => mission.ended.map(ship => ship.session_id));
+  return { key: ENDED_KEY, name: "Ended today", lead: null, ships: [], ended: fleet.ended_missions, messages: fleet.messages.filter(message => sessions.includes(message.session_id)) };
+}
+
+const describeMissionCount = count => `${count} ${count === 1 ? "mission" : "missions"}`;
 
 // Unless the reader is on a mission, it shows the one whose card is open, else the first that waits on you: one starting sorts above it.
 const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission)
@@ -96,13 +110,15 @@ function describeMessageText(message) {
 
 function matchMission(entry) {
   const ships = entry.ships.map(findShip).filter(Boolean);
-  const text = [entry.name, ...ships.flatMap(ship => [ship.name, ship.repo]), ...(entry.mission?.repos || []), ...entry.messages.map(describeMessageText)].join(" ").toLowerCase();
+  const ended = (entry.ended || []).flatMap(mission => [mission.name, ...mission.ended.map(ship => ship.name)]);
+  const text = [entry.name, ...ships.flatMap(ship => [ship.name, ship.repo]), ...(entry.mission?.repos || []), ...ended, ...entry.messages.map(describeMessageText)].join(" ").toLowerCase();
   return view.words.toLowerCase().split(/\s+/).every(word => text.includes(word));
 }
 
 function describeMissionLine(entry) {
   const ships = entry.ships.map(findShip).filter(Boolean), repos = [...new Set(ships.map(ship => ship.repo))];
   if (entry.key === STEPS_KEY) return "No running session waits on these steps.";
+  if (entry.key === ENDED_KEY) return `${describeMissionCount(entry.ended.length)} ended or went quiet today. Open one to resume its ships.`;
   if (entry.mission?.starting) return entry.mission.error ? "Its lead didn't start." : `Starting at ${listNames(entry.mission.repos)}.`;
   if (!entry.mission) return `One session at ${ships[0].repo}. ${STATES[ships[0].state]}.`;
   const lead = findShip(entry.lead)?.name;
@@ -140,7 +156,8 @@ function leaveMission(nextKey) {
 /** Opens a mission on what waits longest. Its reports count as read once you leave, if nothing waited above them. */
 function pickMission(key) {
   leaveMission(key);
-  Object.assign(view, { mission: key, open: null, picked: false, overview: false, talking: null, day: null });
+  if (key === ENDED_KEY) return void openEndedMission(fleet.ended_missions[0]);
+  Object.assign(view, { mission: key, open: null, picked: false, overview: false, talking: null, day: null, ended: null });
   const entry = listMissions().find(each => each.key === key), briefing = findEntryBriefing(entry);
   if (!listWaits(entry).length) markReportsOpened(entry);
   if (briefing) refreshBriefing(briefing);
@@ -155,6 +172,13 @@ function openOverview(entry) {
   markReportsOpened(entry);
   const briefing = findEntryBriefing(entry);
   if (briefing) refreshBriefing(briefing);
+  drawBridge();
+}
+
+function openEndedMission(mission) {
+  lastClear = null;
+  Object.assign(view, { mission: ENDED_KEY, open: null, picked: true, overview: true, talking: null, day: null, ended: mission.id });
+  markReportsOpened({ messages: listEndedReports(mission) });
   drawBridge();
 }
 
@@ -292,6 +316,7 @@ function drawItems(entry, items, container) {
   const head = makeElement("div", { class: "mission-head", "data-failed": Boolean(entry.mission?.error) && "" }, container);
   makeElement("h2", { text: entry.name }, head);
   makeElement("p", { class: "mission-line", text: describeMissionLine(entry) }, head);
+  if (entry.key === ENDED_KEY) return void drawEndedMissionRows(entry, items, container);
   if (entry.key !== STEPS_KEY) drawOverviewRow(entry, container);
   for (const message of items) drawRow(message, container);
   if (!items.length) makeElement("p", { class: "empty", text: "Nothing waits on you here." }, container);
@@ -315,6 +340,21 @@ async function dismissChecklist(checklist) {
   drawBridge();
 }
 
+function drawEndedMissionRows(entry, items, container) {
+  for (const mission of entry.ended) {
+    const row = makeElement("div", { class: "row overview", "data-open": view.ended === mission.id && !view.open && "" }, container);
+    makeElement("span", { class: "icon report", "aria-hidden": "true" }, row);
+    const title = makeButton(undefined, () => openEndedMission(mission), { class: "overview-title", "data-field": `ended-mission ${mission.id}` }, row);
+    const text = makeElement("span", { class: "row-text" }, title);
+    makeElement("b", { text: mission.name }, text);
+    text.append(` ${describeEndedMission(mission)}`);
+    const sessions = mission.ended.map(ship => ship.session_id);
+    for (const message of items.filter(item => sessions.includes(item.session_id))) drawRow(message, container);
+  }
+}
+
+const describeEndedMission = mission => `${mission.ended.length} ${mission.ended.length === 1 ? "ship" : "ships"}, quiet since ${new Date(mission.ended_at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+
 function drawInbox() {
   findElement("search").hidden = !fleet.paired;
   drawReturnedOrders();
@@ -326,7 +366,10 @@ function drawInbox() {
     makeButton("Undo", () => restoreMessages(clear), { "data-field": "undo" }, bar);
   });
   const entry = findShownMission(), items = listWaits(entry);
-  const shown = [fleet.paired, entry?.key, entry?.name, entry && [describeMissionLine(entry), describeOverviewLine(entry)], items, view.open?.id, Boolean(view.day)];
+  const shown = [
+    fleet.paired, entry?.key, entry?.name, entry && [describeMissionLine(entry), describeOverviewLine(entry)], items, view.open?.id, Boolean(view.day),
+    entry?.ended, view.ended,
+  ];
   redrawElement("rows", shown, container => drawItems(entry, items, container));
   // Below the list, so a long list never scrolls it out of view.
   const checklists = fleet.paired && entry ? listChecklists(entry) : [];
@@ -361,7 +404,7 @@ async function resumeShip(ship, note, button) {
   button.disabled = true;
   note.textContent = "Resuming…";
   const response = await callBridge(`/api/ships/${ship.session_id}/resume`, {}).catch(() => null);
-  note.textContent = response?.ok ? "Resumed. It joins the ships above within seconds." : response ? await response.text() : "The bridge didn't answer. Try again.";
+  note.textContent = response?.ok ? "Resumed. It joins the strip within seconds." : response ? await response.text() : "The bridge didn't answer. Try again.";
   button.disabled = Boolean(response?.ok);
   refreshBridge();
 }
@@ -456,6 +499,7 @@ function drawMissionPage(card, entry) {
     return;
   }
   if (view.open) return void drawCard(view.open, page);
+  if (entry.key === ENDED_KEY) return void drawEndedMissionPage(entry, page);
   const kind = entry.key === STEPS_KEY ? "Steps" : entry.mission?.starting ? "Mission, starting" : entry.mission ? "Mission" : "Mission of one";
   makeElement("p", { class: "kicker", text: kind }, page);
   makeElement("h2", { text: entry.name }, page);
@@ -470,6 +514,17 @@ function drawMissionPage(card, entry) {
   const actions = makeElement("div", { class: "actions" }, page);
   if (entry.mission) makeButton(entry.mission.error ? "Dismiss" : "End mission", () => endMission(entry.mission), { "data-field": "end-mission" }, actions);
   else if (entry.lead && !view.open) makeButton("Open the conversation", () => openConversation(entry.lead), { "data-field": "talk" }, actions);
+}
+
+const listEndedReports = mission => fleet.messages.filter(message => message.kind === "report" && mission.ended.some(ship => ship.session_id === message.session_id));
+
+function drawEndedMissionPage(entry, page) {
+  const mission = entry.ended.find(({ id }) => id === view.ended) || entry.ended[0];
+  makeElement("p", { class: "kicker", text: "Mission, ended" }, page);
+  makeElement("h2", { text: mission.name }, page);
+  makeElement("p", { class: "hint", text: `${describeEndedMission(mission)} Resume on a ship starts it again with its conversation, and opens the mission again.` }, page);
+  drawEndedShips({ lead: mission.lead, mission }, page);
+  drawMissionReports({ messages: listEndedReports(mission) }, page);
 }
 
 function drawReader(top) {
@@ -497,7 +552,7 @@ function drawReader(top) {
   pauseClicks("card", buttons);
   const briefing = findEntryBriefing(entry);
   const content = view.day ? [view.day, countKinds(fleet.messages)] : [
-    fleet.paired, entry, entry?.ships.map(findShip), briefing, [...shownReports], [...shownTexts],
+    fleet.paired, entry, view.ended, entry?.ships.map(findShip), briefing, [...shownReports], [...shownTexts],
     open, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
   ];
   redrawElement("card", content, element => {
@@ -517,7 +572,7 @@ function drawBridge() {
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
   const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || checkFixesUsed(message)).length;
-  const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY).length;
+  const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY && key !== ENDED_KEY).length;
   const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} on ${missions} ${missions === 1 ? "mission" : "missions"}.`;
   document.title = calls ? `(${calls}) Bridge` : "Bridge";
   findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
