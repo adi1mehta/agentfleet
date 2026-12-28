@@ -5574,7 +5574,7 @@ def test_a_workers_refused_turn_reports_to_its_lead_and_the_refusal_waits_on_you
         assert refuse_push(fleet, "The button sits under the logo now.", session=worker, cwd=str(web)) is None
         assert [(message["kind"], message["session_id"]) for message in bridge.read_fleet()["messages"]] == [("refusal", worker), ("report", worker)]
         news = fleet.read_order(fleet.start_orders_hook(session="s1"))
-        assert "web-worker-1 reported:\n> The button sits under the logo now." in news and "git push" not in news
+        assert "web-worker-1 reported:\n> The button sits under the logo now." in news and news.count("reported:") == 1
 
 
 def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lead(fleet):
