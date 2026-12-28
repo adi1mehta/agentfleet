@@ -56,6 +56,10 @@ STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+PICTURE_EXTENSIONS = {extension: kind for kind, extension in PICTURE_TYPES.items()}
+ATTACHMENT_NAME = rf"[0-9a-f]{{24}}(?:{'|'.join(map(re.escape, PICTURE_EXTENSIONS))})"
+ATTACHMENT_PATH = re.compile(rf"^/api/attachments/({ATTACHMENT_NAME})$")
+SCREENSHOTS_LINE = re.compile(r"(?:\A|\n\n)Screenshots: (.+)\Z")
 PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
@@ -251,6 +255,19 @@ def make_attachments_folder():
     os.makedirs(folder, mode=0o700, exist_ok=True)
     os.chmod(folder, 0o700)
     return folder
+
+
+def check_attachment(path):
+    return os.path.dirname(os.path.realpath(path)) == os.path.realpath(fleet_log.find_attachments_folder()) and os.path.isfile(path)
+
+
+def split_pictures(text):
+    """The text without the line the page adds for the screenshots you send, and each one's name and whether it is still saved."""
+    found, folder = SCREENSHOTS_LINE.search(text), fleet_log.find_attachments_folder()
+    paths = found.group(1).split(", ") if found else []
+    if not paths or not all(os.path.dirname(path) == folder and re.fullmatch(ATTACHMENT_NAME, os.path.basename(path)) for path in paths):
+        return text, []
+    return text[:found.start()], [{"name": os.path.basename(path), "saved": check_attachment(path)} for path in paths]
 
 
 def save_attachment(content_type, data):
@@ -568,6 +585,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_fleet()
         elif MESSAGES_PATH.match(self.path):
             self.send_messages(*MESSAGES_PATH.match(self.path).groups())
+        elif ATTACHMENT_PATH.match(self.path):
+            self.send_attachment(ATTACHMENT_PATH.match(self.path).group(1))
         else:
             self.send_body(404, "text/plain", b"not found")
 
@@ -607,7 +626,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
         page = read_messages(session_id, **({direction: int(offset)} if direction else {}))
         if direction != "before" and not page["messages"] and not page["start"] and last_report:
             page = transcript.build_page([{"kind": "reply", "text": last_report, "offset": 0, "at": None}], 0)
+        for message in page["messages"]:
+            text, pictures = split_pictures(message["text"]) if message["kind"] in ("prompt", "answer") else (None, [])
+            if pictures:
+                message.update(text=text, pictures=pictures)
         self.send_json(200, page)
+
+    def send_attachment(self, name):
+        path = os.path.join(fleet_log.find_attachments_folder(), name)
+        if not self.check_key():
+            self.send_body(403, "text/plain", b"pair this browser: restart the bridge and it opens its pairing link")
+        elif not check_attachment(path):
+            self.send_body(404, "text/plain", b"not found")
+        else:
+            with open(path, "rb") as picture:
+                self.send_body(200, PICTURE_EXTENSIONS[os.path.splitext(name)[1]], picture.read())
 
     def do_POST(self):
         if not self.verify_local_origin():
@@ -767,13 +800,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         name, what, repos, attachments = (body.get(key) for key in ("name", "what", "repos", "attachments"))
         db = fleet_log.open_log()
         known = {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
-        folder = os.path.realpath(fleet_log.find_attachments_folder())
         valid = (
             isinstance(name, str) and 0 < len(name.strip()) <= 200 and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
             and isinstance(repos, list) and repos and all(isinstance(repo, str) and repo in known for repo in repos)
-            and isinstance(attachments or [], list) and all(
-                isinstance(path, str) and os.path.dirname(os.path.realpath(path)) == folder and os.path.isfile(path) for path in attachments or []
-            )
+            and isinstance(attachments or [], list) and all(isinstance(path, str) and check_attachment(path) for path in attachments or [])
         )
         if not valid:
             db.close()
