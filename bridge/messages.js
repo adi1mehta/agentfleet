@@ -251,6 +251,7 @@ function drawHail(card, actions, hail, waiting) {
 
 function drawUnanswerableHail(card, hail, waiting) {
   if (hail.kind === "picker" && hail.options) {
+    drawExplanation(hail, card);
     for (const item of hail.options) {
       const block = drawQuestion(item, card), list = makeElement("ul", {}, block);
       for (const label of item.options) makeElement("li", { text: label }, list);
@@ -298,6 +299,12 @@ function composeAnswers(hail) {
   return answers;
 }
 
+function drawExplanation(hail, card) {
+  // The conversation shows this text just above its hails.
+  if (!hail.explanation || view.talking) return;
+  makeElement("div", { class: "said", "data-fold": `hail ${hail.id}` }, card).appendChild(formatText(hail.explanation));
+}
+
 function drawQuestion(item, parent) {
   const block = makeElement("section", { class: "question" }, parent);
   if (item.header) makeElement("h3", { text: item.header }, block);
@@ -316,6 +323,7 @@ function drawPicker(card, actions, hail) {
     drawBridge();
   };
   const send = makeButton("Send", sendAnswers, { class: "primary", "data-field": `send ${hail.id}` }, actions);
+  drawExplanation(hail, card);
   for (const item of hail.request.tool_input.questions || []) {
     const state = draft[item.question] ||= { chosen: [], typed: "", ...makeTyping() };
     const block = drawQuestion(item, card), choices = makeElement("div", { class: "options" }, block);

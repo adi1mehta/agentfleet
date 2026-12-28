@@ -25,7 +25,7 @@ ADDED_COLUMNS = (
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
-    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"),
+    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -222,10 +222,10 @@ def save_ship(db, session_id, cwd=None, **fields):
     db.execute(f"UPDATE ships SET {assignments} WHERE session_id = ?", (*values, session_id))
 
 
-def add_entry(db, session_id, kind, text, options=None, url=None, request_key=None, agent_id=None):
+def add_entry(db, session_id, kind, text, options=None, url=None, request_key=None, agent_id=None, explanation=None):
     db.execute(
-        "INSERT INTO entries (session_id, kind, text, options, url, request_key, agent_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (session_id, kind, text, json.dumps(options) if options is not None else None, url, request_key, agent_id, time.time()),
+        "INSERT INTO entries (session_id, kind, text, options, url, request_key, agent_id, explanation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (session_id, kind, text, json.dumps(options) if options is not None else None, url, request_key, agent_id, explanation, time.time()),
     )
 
 
