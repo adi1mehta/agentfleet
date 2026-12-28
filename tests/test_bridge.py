@@ -2774,6 +2774,21 @@ def test_a_refused_turn_that_pushed_to_its_pull_request_still_updates_it(fleet):
         assert [pull_request["text"] for pull_request in list_pull_requests(bridge.read_fleet())] == ["Refund part of an order"]
 
 
+
+def test_a_refused_call_opens_above_the_update_card_its_turn_made(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        wait_for_pull_request_titles(bridge, "Refund part of an order")
+        path = prompt_ship(fleet, "Make refunds take a reason")
+        push_commit(fleet, api)
+        assert refuse_push(fleet, "Refunds take a reason now.", path=path) is None
+        wait_for_titles(page, "Auto mode refused Bash: git push -u origin refunds", "Refunds take a reason now.", "PR 42: Refund part of an order")
+        expect_text(page.locator("#card .current"), "Refused by auto mode")
+
 def test_an_update_card_says_what_it_answers_and_goes_when_you_open_the_pull_request(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds", isDraft=True)
