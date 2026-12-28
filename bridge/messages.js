@@ -31,6 +31,7 @@ function drawMessage(message, parent) {
   else if (message.kind === "report") drawReply(card, actions, message, waiting);
   else if (message.kind === "step") drawStep(card, actions, message, waiting);
   else if (message.kind === "worker") drawWorkerRequest(card, actions, message, waiting);
+  else if (message.kind === "refusal") drawRefusal(card, message, waiting);
   else drawHail(card, actions, message, waiting);
   if (waiting && !["worker", "report"].includes(message.kind)) {
     makeButton("Dismiss", () => clearMessages([message], "Dismissed."), { title: DISMISS_TITLES[findKind(message)], "data-field": `dismiss ${message.id}` }, actions);
@@ -266,6 +267,17 @@ function drawUnanswerableHail(card, hail, waiting) {
     class: "hint",
     text: hail.kind === "question" ? `This ship ended its turn on a question. Answer it ${place}.` : "Answer it in the terminal: the ship isn't waiting on the bridge for this one.",
   }, card);
+}
+
+function drawRefusal(card, refusal, waiting) {
+  makeElement("p", { class: "kicker", text: "Refused by auto mode" }, card);
+  makeElement("h2", { text: revealHiddenCharacters(refusal.options.call) }, card);
+  if (refusal.options.reason) makeElement("p", { text: `Reason: ${refusal.options.reason}` }, card);
+  if (refusal.text) makeElement("div", { class: "said", "data-fold": `refusal ${refusal.id}` }, card).appendChild(formatText(refusal.text));
+  if (!waiting) return;
+  const ship = findShip(refusal.session_id);
+  const terminal = ship.session_kind === "background" ? `its session, which claude attach ${ship.session_id.slice(0, 8)} opens in a terminal` : "its terminal";
+  makeElement("p", { class: "hint", text: `Allow it with /permissions in ${terminal}, or ${ship.listening ? `send ${ship.name} an order below` : "answer it there"}.` }, card);
 }
 
 /** Spells out characters that are invisible, look like a space or reorder the text around them: a command could read as another one. */

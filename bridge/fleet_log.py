@@ -8,7 +8,7 @@ import tempfile
 import time
 import traceback
 
-BLOCKING_KINDS = ("question", "picker", "permission")
+BLOCKING_KINDS = ("question", "refusal", "picker", "permission")
 FIX_LIMIT = 3
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
 # The patterns that clean up a line slow down with the square of its length.
@@ -397,7 +397,7 @@ def save_last_order(db, session_id, order):
     first_line = read_first_line(order["text"])[:200]
     save_ship(db, session_id, last_order=first_line, bridge_order=first_line)
     db.execute(
-        "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'report') AND created_at < ? AND resolved_at IS NULL",
+        "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'refusal', 'report') AND created_at < ? AND resolved_at IS NULL",
         (time.time(), session_id, order["sent_at"]),
     )
 
@@ -649,6 +649,8 @@ def write_message_title(entry):
         return entry["text"]
     if entry["kind"] == "worker":
         return f"A worker at {entry['repo']}: {read_first_line(entry['text'])}"
+    if entry["kind"] == "refusal":
+        return f"Auto mode refused {entry['options']['call']}"
     if entry["kind"] == "question" or not entry["options"]:
         return find_question_sentence(entry["text"])
     first, *others = entry["options"]
@@ -862,7 +864,7 @@ def find_open_step(db, step_id):
 
 
 def describe_order_subject(db, entry_id):
-    """The line an order typed on a card starts with: the step, or the ship's pull request, report or question, by its row's title."""
+    """The line an order typed on a card starts with: the step, the ship's pull request or refused call, or its report or question by its row's title."""
     if step := find_open_step(db, entry_id):
         return f'About step {entry_id}, "{step["text"]}":'
     row = db.execute("SELECT * FROM entries WHERE id = ?", (entry_id,)).fetchone()
@@ -870,6 +872,8 @@ def describe_order_subject(db, entry_id):
         return f"About your pull request {row['url']}:"
     if row and row["kind"] in ("report", "question"):
         return f'About your {row["kind"]} "{describe_message(row)["title"]}":'
+    if row and row["kind"] == "refusal":
+        return f'About the call auto mode refused, "{json.loads(row["options"])["call"]}":'
     return None
 
 

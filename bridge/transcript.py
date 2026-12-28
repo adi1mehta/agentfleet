@@ -132,6 +132,27 @@ def read_picker_text(path, tool_use_id):
         return ""
 
 
+def read_last_call(path):
+    """The turn's last tool call, in the order the session made them, and its result's text; None when the turn made none."""
+    try:
+        end = os.path.getsize(path)
+        records = [record for _, record in read_records(path, max(0, end - TAIL_BYTES), end)]
+        results = {}
+        for record in reversed(records):
+            if record.get("isSidechain") or record.get("isMeta") or record.get("type") not in ("user", "assistant"):
+                continue
+            blocks = [block for block in record["message"]["content"] if isinstance(block, dict)] if isinstance(record["message"]["content"], list) else []
+            calls = [block for block in blocks if block.get("type") == "tool_use"]
+            if record["type"] == "assistant" and calls:
+                return calls[-1], results.get(calls[-1].get("id"), "")
+            if record["type"] == "user" and not any(block.get("type") == "tool_result" for block in blocks):
+                return None
+            results.update({block.get("tool_use_id"): join_text(block.get("content")) for block in blocks if block.get("type") == "tool_result"})
+    except (OSError, TypeError, AttributeError, KeyError):
+        return None
+    return None
+
+
 def list_queue_records(path, start):
     """Claude Code's queue records from byte `start` on; other lines are skipped unparsed, since a turn can write megabytes."""
     try:

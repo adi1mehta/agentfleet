@@ -563,6 +563,74 @@ def test_a_turn_ending_in_a_question_is_a_hail_until_you_reply(fleet):
     assert list_hails(state) == []
 
 
+def write_call(call_id, name="Bash", **tool_input):
+    return {**write_tool_call(name, **tool_input), "id": call_id}
+
+
+def write_result(call_id, content, **fields):
+    record = write_tool_result(content)
+    record["message"]["content"][0].update(tool_use_id=call_id, **fields)
+    return record
+
+
+def write_denial(reason="[Unauthorized Access]"):
+    return (
+        f"Permission for this action was denied by the Claude Code auto mode classifier. Reason: {reason}. If you have other tasks that don't "
+        "depend on this action, continue working on those. If you still need it then, they can allow it: when your turn ends, Claude Code "
+        "shows them the last call you made, if it was blocked, and asks them about it."
+    )
+
+
+def refuse_push(fleet, message, session="s1", cwd="/work/projects/api", reason="[Unauthorized Access]"):
+    # The push is the last call, though the other call's result comes after its refusal.
+    path = fleet.write_transcript(
+        write_prompt("Open the pull request for refunds"),
+        *write_reply(write_call("t1", command="git status"), write_call("t2", command="git push -u origin refunds\ngit status"), stop_reason="tool_use"),
+        write_result("t2", write_denial(reason), is_error=True), write_result("t1", "On branch refunds"),
+        *write_reply(write_text(message), message="m2"), session=session,
+    )
+    fleet.send_hook(build_event("UserPromptSubmit", session=session, cwd=cwd, prompt="Open the pull request for refunds"))
+    return fleet.end_turn(message, session=session, cwd=cwd, transcript_path=str(path))
+
+
+@pytest.mark.parametrize(("reason", "shown"), [
+    ("[Unauthorized Access]", "Unauthorized Access"),
+    ("Stage 2 classifier error - blocking based on stage 1 assessment (usually transient)", "Stage 2 classifier error - blocking based on stage 1 assessment (usually transient)"),
+], ids=["a category", "a sentence"])
+def test_a_call_auto_mode_refused_as_its_turn_ended_hails_you_until_your_next_prompt(fleet, reason, shown):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    message = "Pushing the branch needs your approval.\n\nShould I open the pull request once it is pushed?"
+    assert refuse_push(fleet, message, reason=reason) is None
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        assert find_ship(state, "checkout")["state"] == "hailing"
+        assert [(entry["kind"], entry["title"], entry["options"], entry["text"]) for entry in state["messages"]] == [
+            ("refusal", "Auto mode refused Bash: git push -u origin refunds", {"call": "Bash: git push -u origin refunds", "reason": shown}, message),
+        ]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Push it, the branch is mine"))
+        assert bridge.read_fleet()["messages"] == []
+
+
+REFUSED_PUSH = [*write_reply(write_call("t1", command="git push -u origin refunds"), stop_reason="tool_use"), write_result("t1", write_denial(), is_error=True)]
+
+
+@pytest.mark.parametrize("turns", [
+    [[*REFUSED_PUSH, *write_reply(write_call("t2", command="git status"), message="m2", stop_reason="tool_use"), write_result("t2", "On branch refunds")]],
+    [REFUSED_PUSH, []],
+], ids=["another call follows it", "an earlier turn ended on it"])
+def test_a_refused_call_that_is_not_its_turns_last_is_no_hail(fleet, turns):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    for number, records in enumerate(turns):
+        prompt, message = f"Refunds, part {number + 1}", f"Part {number + 1} of refunds is done."
+        path = fleet.write_transcript(write_prompt(prompt), *records, *write_reply(write_text(message), message=f"r{number}"))
+        fleet.send_hook(build_event("UserPromptSubmit", prompt=prompt))
+        assert fleet.end_turn(message, transcript_path=str(path)) is None
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert find_ship(state, "checkout")["state"] == "reporting"
+    assert [(entry["kind"], entry["text"]) for entry in state["messages"]] == [("report", message)]
+
+
 def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     questions = [{"question": "Which payment provider?", "header": "Provider", "multiSelect": False,
@@ -4459,6 +4527,29 @@ def test_an_order_typed_on_a_pull_request_report_or_question_names_it(fleet, ope
         box.press("Enter")
         order = fleet.read_order(waiting)
         assert order.endswith("\n\nThanks\n") and "About" not in order
+
+
+def test_a_refused_call_opens_on_top_of_its_mission_until_an_order_answers_it(fleet, open_page):
+    start_two_ships(fleet)
+    fleet.run_command("mission", "Refunds")
+    fleet.run_command("mission", "join", "Refunds", session="s2")
+    fleet.leave_question("The search index is rebuilt.\n\nShould I drop the old index?", session="s2")
+    assert refuse_push(fleet, "Pushing the branch needs your approval.") is None
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        wait_for_titles(page, "Auto mode refused Bash: git push -u origin refunds", "Should I drop the old index?")
+        card = page.locator("#card .current")
+        for text in ("Refused by auto mode", "Bash: git push -u origin refunds", "Reason: Unauthorized Access", "Pushing the branch needs your approval.",
+                     "Allow it with /permissions in its terminal, or send checkout an order below."):
+            expect_text(card, text)
+        page.locator("#strip").get_by_role("button", name="checkout, hailing you, waiting on you", exact=True).wait_for()
+        box = page.locator("#orders").get_by_role("textbox", name="Orders for checkout")
+        box.fill("Push it, the branch is mine")
+        box.press("Enter")
+        assert 'About the call auto mode refused, "Bash: git push -u origin refunds":\n\nPush it, the branch is mine\n' in fleet.read_order(waiting)
+        wait_for_titles(page, "Should I drop the old index?")
+        page.locator("#strip").get_by_role("button", name="checkout, under way", exact=True).wait_for()
 
 
 def test_a_reply_on_a_step_goes_to_the_ship_whose_mission_you_opened_it_from(fleet, open_page):

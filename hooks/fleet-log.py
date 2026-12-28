@@ -45,6 +45,8 @@ STEP_ACTION = re.compile(
     r"\b(?:revoke|rotate|delete|create|add|set|sign in|log in|approve it|type `/|open [A-Z]\w+ →|fill in|paste|save|move `|rerun)\b", re.I
 )
 TYPED_COMMAND = re.compile(r"\brun `! |^\s*! \w+ ", re.I | re.M)
+AUTO_MODE_DENIAL = "denied by the Claude Code auto mode classifier"
+DENIAL_REASON = re.compile(r"Reason: (.*?)(?:\.\s|\.?$)", re.M)
 QUESTION_REASON = (
     "Your reply ends in a question written as text, and the bridge can only take answers to a picker. "
     "Ask the same question now with AskUserQuestion, then carry on from the answer."
@@ -81,6 +83,17 @@ def check_step_left(message):
 def describe_tool_call(tool_name, tool_input):
     detail = next((str(tool_input[key]) for key in TOOL_DETAIL_KEYS if tool_input.get(key)), "")
     return f"{tool_name}: {fleet_log.read_first_line(detail)[:200]}" if detail else tool_name
+
+
+def find_refusal(path):
+    call, result = transcript.read_last_call(path) or ({}, "")
+    if AUTO_MODE_DENIAL not in result:
+        return None
+    reason = DENIAL_REASON.search(result)
+    return {
+        "call": describe_tool_call(str(call.get("name", "")), call.get("input") or {}),
+        "reason": re.sub(r"^\[([^\]]+)\]$", r"\1", reason.group(1).strip())[:300] if reason else "",
+    }
 
 
 def look_up_pull_request(command, cwd):
@@ -244,7 +257,7 @@ def record_event(db, event):
         fleet_log.save_ship(db, session, typed_order=typed_order)
         if typed:
             fleet_log.save_ship(db, session, last_order=typed_order, bridge_order=None)
-            fleet_log.resolve_entries(db, session, ("question", "report"))
+            fleet_log.resolve_entries(db, session, ("question", "refusal", "report"))
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [
@@ -298,6 +311,7 @@ def record_event(db, event):
             fleet_log.save_ship(db, session, working_on=fleet_log.read_first_line(message)[:200], background=json.dumps(tasks or []))
         # A worker's question about the work goes to its lead as a report, and the lead answers it.
         question = None if fleet_log.check_worker(db, session) else find_question(message)
+        refusal = find_refusal(event.get("transcript_path")) if name == "Stop" else None
         fleet_log.clear_prompts(db, session, None if tasks is None else {task.get("id") for task in tasks})
         # stop_hook_active doesn't say whether this reply went back: it is also set in a turn that an order started.
         sent_back = fleet_log.read_sent_back(db, session)
@@ -305,7 +319,8 @@ def record_event(db, event):
         if check_step_left(message) and not fleet_log.check_steps_used(db, session) and shutil.which("agentfleet"):
             reasons.append(STEP_REASON)
         report_options = fleet_log.describe_turn(db, session)
-        if name == "Stop" and reasons and waiting.check_terminal_session() and sent_back is None:
+        # Going back makes another call the last one, and the terminal then no longer offers to allow the refused one.
+        if name == "Stop" and reasons and not refusal and waiting.check_terminal_session() and sent_back is None:
             # Report a reply with a step now, so it stays whatever the ship does next; a question's reply gives way to its picker.
             if STEP_REASON in reasons:
                 fleet_log.add_report(db, session, message, report_options)
@@ -321,6 +336,10 @@ def record_event(db, event):
             if sent_back:
                 fleet_log.add_entry(db, session, "report", sent_back)
             fleet_log.add_entry(db, session, "report", message.strip(), options={"error": event.get("error") or "unknown"})
+        elif refusal:
+            # Once a turn ends, the terminal offers to allow only its last call.
+            fleet_log.resolve_entries(db, session, ("refusal",))
+            fleet_log.add_entry(db, session, "refusal", f"{sent_back or ''}\n\n{message}".strip(), options=refusal)
         # Your prompt clears a question, so one still open was asked before a turn you didn't start.
         elif question:
             fleet_log.resolve_entries(db, session, ("question",))
