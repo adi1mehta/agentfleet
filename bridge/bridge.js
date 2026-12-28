@@ -19,7 +19,7 @@ let refreshCount = 0;
 
 const findKind = message => ({ pr: "dock", report: "report", step: "step" })[message.kind] || "hail";
 const findShip = session => fleet.ships.find(ship => ship.session_id === session);
-const findRepo = message => message.repo || findShip(message.session_id)?.repo;
+const findRepo = message => message.repo || (findShip(message.session_id) || findEndedShip(message.session_id))?.repo;
 const findMission = id => fleet.missions.find(mission => mission.id === id);
 // A ship that ended stays under its mission, with the pull requests it left open.
 const findEndedShip = session => fleet.missions.flatMap(mission => mission.ended || []).find(ship => ship.session_id === session);

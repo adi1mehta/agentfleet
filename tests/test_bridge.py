@@ -5441,27 +5441,35 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
         ended.wait_for(state="detached")
         expect_text(page.locator(f'[data-field="chip {worker}"]'), "web-worker-1")
         assert bridge.send_request(f"/api/ships/{worker}/resume", "POST", body={}) == 409
+        fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(fleet.agents_file.read_text()) if agent["sessionId"] != worker]))
+        fleet.send_hook(build_event("SessionEnd", session=worker, cwd=str(web)))
+        expect_text(ended, "web-worker-1")
+        assert "changed file" not in ended.inner_text()
 
 
-def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet):
+def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open_page):
     web = start_led_mission(fleet)
-    with fleet.start_bridge() as bridge:
+    fleet.describe_pull_request(42, "Move the sign-in button")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
         bridge.wait_for_ship("sign-in lead")
         worker = start_worker(fleet, bridge)
         open_pull_request(fleet, 42, session=worker, cwd=str(web))
         assert bridge.send_request(f"/api/ships/{worker}/stop", "POST", body={}) == 200
         for _ in range(80):
-            fleet_now = bridge.read_fleet()
-            if all(ship["session_id"] != worker for ship in fleet_now["ships"]):
+            if all(ship["session_id"] != worker for ship in bridge.read_fleet()["ships"]):
                 break
             time.sleep(0.1)
-        [mission] = fleet_now["missions"]
-        assert [ship["name"] for ship in mission["ended"]] == ["web-worker-1"] and worker not in mission["ships"]
-        assert [message["url"] for message in fleet_now["messages"] if message["session_id"] == worker] == ["https://github.com/acme/web/pull/42"]
+        page.locator("#rows .overview-title").click()
+        page.locator(f'[data-field="ended {worker}"]').wait_for()
+        page.locator("#rows .row-title", has_text="PR 42").click()
+        expect_text(page.locator("#card .current-source"), "web-worker-1 (Claude) at web")
+        expect_text(page.locator("#card h2"), "Move the sign-in button")
 
 
 def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_a_terminal(fleet, open_page):
-    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle", "background"), ("s2", "search", "/work/projects/web", "idle"))
+    checkout = "c58ae406-e58a-4c07-a579-f67489399404"
+    fleet.set_running_sessions((checkout, "checkout", "/work/projects/api", "idle", "background"), ("s2", "search", "/work/projects/web", "idle"))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         page.context.grant_permissions(["clipboard-read", "clipboard-write"])
@@ -5472,13 +5480,13 @@ def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_
         heading = page.locator("#card")
         expect_text(heading, "search")
         assert page.get_by_role("button", name="Stop search").count() == 0 and page.locator('[data-field="attach"]').count() == 0
-        page.locator('[data-field="strip ss1"]').click()
+        page.locator(f'[data-field="strip s{checkout}"]').click()
         page.locator('[data-field="talk"]').click()
-        expect_text(page.locator('[data-field="attach"]'), "claude attach s1")
+        expect_text(page.locator('[data-field="attach"]'), "claude attach c58ae406")
         page.get_by_role("button", name="Copy the command").click()
-        assert page.evaluate("navigator.clipboard.readText()") == "claude attach s1"
+        assert page.evaluate("navigator.clipboard.readText()") == "claude attach c58ae406"
         page.get_by_role("button", name="Stop checkout").click()
-        assert fleet.read_stopped_sessions() == ["s1"]
+        assert fleet.read_stopped_sessions() == [checkout]
 
 
 def test_a_worker_request_whose_mission_ended_leaves_on_start_or_decline(fleet):
