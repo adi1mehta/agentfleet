@@ -5829,6 +5829,54 @@ def test_a_background_session_hears_nothing_of_its_mission_ending_and_takes_no_o
         hook.kill()
 
 
+def test_a_lead_that_joined_a_mission_that_ended_first_stops_once_it_ends_its_own(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"), ("s2", "billing lead", str(web), "idle"))
+    assert fleet.run_command("mission", "Billing", session="s2")[0] == 0
+    assert fleet.run_command("mission", "join", "Billing")[0] == 0
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("billing lead")
+        assert fleet.run_command("mission", "end", session="s2")[0] == 0
+        assert fleet.run_command("mission", "end")[0] == 0
+        assert fleet.read_stopped_sessions() == ["s1"]
+
+
+def test_a_lead_in_a_terminal_leads_its_mission_again_when_you_resume_one_of_its_ships(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("s2", "sign-in api", str(web), "idle", "background"))
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Add the API."}}, session="s2", project=web)
+    assert fleet.run_command("mission", "join", "Sign-in pages", session="s2")[0] == 0
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in api")
+        [mission] = bridge.read_fleet()["missions"]
+        assert bridge.end_mission(mission) == 200
+        assert "The mission Sign-in pages ended" in fleet.read_order(lead)
+        assert fleet.read_stopped_sessions() == ["s2"]
+        wait_for_ship_left(bridge, "s2")
+        assert bridge.send_request("/api/ships/s2/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("sign-in api")
+        assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "s2"])]
+
+
+def test_an_order_you_send_while_you_stop_a_ship_comes_back_not_taken(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))
+    hook = start_orders_hook_before_bridge(fleet, "s1")
+    Path(fleet.env["FAKE_STOP_CALLS"] + ".slow").touch()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship("sign-in lead")
+        stop = threading.Thread(target=bridge.send_request, args=("/api/ships/s1/stop", "POST"), kwargs={"body": {}})
+        stop.start()
+        assert fleet.read_stopped_sessions() == ["s1"]
+        assert bridge.order("Push the last fix first.") == 200
+        stop.join()
+        assert hook.poll() is None
+        wait_for_ship_left(bridge, "s1")
+        assert [order["text"] for order in list_orders(bridge.read_fleet(), returned=True)] == ["Push the last fix first."]
+        hook.kill()
+
+
 def test_you_read_the_missions_under_ended_today_one_at_a_time(fleet, open_page):
     web = start_led_mission(fleet)
     fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"), ("s2", "billing lead", str(web), "idle", "background"))

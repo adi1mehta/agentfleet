@@ -991,6 +991,11 @@ def join_mission(db, session_id, mission_id):
 def end_mission(db, mission_id, ender=None):
     if not db.execute("UPDATE missions SET ended_at = ? WHERE id = ? AND ended_at IS NULL", (time.time(), mission_id)).rowcount:
         return False
+    # A lead that moved to a mission that ended first is back on the one it leads, so this end reaches it.
+    db.execute(
+        "UPDATE mission_members SET mission_id = ? WHERE session_id = (SELECT lead FROM missions WHERE id = ?)"
+        " AND mission_id IN (SELECT id FROM missions WHERE ended_at IS NOT NULL)", (mission_id, mission_id),
+    )
     # Every member, since one missed read can mark a running session left; not a lead in a terminal that ended it, or one leading another mission.
     db.execute(
         "UPDATE mission_members SET ending_at = ? WHERE mission_id = ?"
@@ -1019,9 +1024,10 @@ def list_ended_mission_members(db, session_id=None):
 
 def take_ended_mission(db, session_id):
     rows = list_ended_mission_members(db, session_id)
-    # The notice says the session is on no mission now, so a mission that opens again leaves it out.
+    # The notice says the session is on no mission now, so a mission that opens again leaves it out, unless it leads that mission.
     if rows:
-        db.execute("DELETE FROM mission_members WHERE session_id = ?", (session_id,))
+        db.execute("DELETE FROM mission_members WHERE session_id = ? AND session_id NOT IN (SELECT lead FROM missions WHERE id = mission_members.mission_id)", (session_id,))
+        db.execute("UPDATE mission_members SET ending_at = NULL WHERE session_id = ?", (session_id,))
     return rows[0] if rows else None
 
 

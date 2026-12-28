@@ -394,14 +394,16 @@ def stop_ending_sessions(db):
         ending = [session_id for session_id in fleet_log.list_ending_sessions(db) if session_id not in STOPPING]
         STOPPING.update(ending)
     # A stop takes seconds, so each runs in a thread and the refresh goes on.
-    for session_id in ending:
-        threading.Thread(target=stop_ending_session, args=(session_id,), daemon=True).start()
-
-
-def stop_ending_session(session_id):
     # A stop that fails keeps the session's marks, so the next refresh tries again.
+    for session_id in ending:
+        threading.Thread(target=stop_quietly, args=(session_id,), daemon=True).start()
+
+
+def stop_quietly(session_id):
+    # Nothing is handed to the session while its stop runs, so it doesn't take an order and then lose the turn it started.
+    STOPPING.add(session_id)
     try:
-        stop_session(session_id)
+        return stop_session(session_id)
     finally:
         STOPPING.discard(session_id)
 
@@ -911,7 +913,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db = fleet_log.open_log()
         ship = fleet_log.read_ship(db, session_id)
         db.close()
-        return 200 if ship and ship["session_kind"] == "background" and stop_session(session_id) else 409
+        return 200 if ship and ship["session_kind"] == "background" and stop_quietly(session_id) else 409
 
     def finish_step(self, step_id):
         """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""
