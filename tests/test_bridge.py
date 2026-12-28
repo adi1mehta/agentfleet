@@ -5534,6 +5534,8 @@ def test_a_worker_you_stop_in_its_merge_turn_and_resume_keeps_running(fleet):
             time.sleep(0.1)
         assert bridge.send_request(f"/api/ships/{worker}/resume", "POST", body={}) == 200
         bridge.wait_for_ship("web-worker-1")
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="I resumed you from the bridge."))
+        fleet.end_turn("The merge steps are half done; waiting for your orders.", session=worker, cwd=str(web))
         time.sleep(6)
         assert fleet.read_stopped_sessions(0) == [worker]
 
