@@ -777,6 +777,39 @@ def test_a_pull_request_shows_what_its_ship_said_and_the_latest_word_of_each_oth
     ]
 
 
+def test_a_pull_request_quotes_the_first_message_its_ship_wrote_about_it(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "busy"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    notes = (
+        ("m1", "s2", "api#42 blocks the search index, so I'll wait."),
+        ("m2", "s1", "The refund form works. Now the email."),
+        ("m3", "s1", "Draft PR 42 is up: staff can refund part of an order.\n\nNext, the refund email."),
+    )
+    for message, session, note in notes:
+        path = fleet.write_transcript(*write_reply(write_text(note), write_tool_call(), message=message, stop_reason="tool_use"), session=session)
+        fleet.finish_tool(session=session, transcript_path=str(path))
+    fleet.end_turn("The refund email is built.\n\n- #42 still waits for review.\n- The email goes in its own pull request.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the email"))
+    open_pull_request(fleet, 43)
+    fleet.end_turn("The suite is still running.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Is it done?"))
+    fleet.end_turn(
+        "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed.\n\n"
+        "**Receipts:**\n\n| Who | What they get |\n|---|---|\n| Staff | A copy of each receipt |"
+    )
+    with fleet.start_bridge() as bridge:
+        words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
+    receipts = "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed."
+    assert words == {"PR 42": [("checkout", "Draft PR 42 is up: staff can refund part of an order.")], "PR 43": [("checkout", receipts)]}
+
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET own_words = NULL, own_words_at = NULL")
+    with fleet.start_bridge() as bridge:
+        words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
+    assert words == {"PR 42": [("checkout", "- #42 still waits for review.")], "PR 43": [("checkout", receipts)]}
+
+
 def test_a_ship_keeps_the_pages_it_made_with_the_newest_first(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
     make_page(fleet, "Refund map", name="map", tool="Artifact")

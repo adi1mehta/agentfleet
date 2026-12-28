@@ -273,6 +273,8 @@ def record_event(db, event):
         fleet_log.resolve_unkeyed_entries(db, session, ("permission",))
         if event.get("tool_name") == "Bash":
             record_pushes(db, session, event)
+        if not event.get("agent_id"):
+            fleet_log.note_pull_request_words(db, session, lambda: transcript.read_latest_text(event.get("transcript_path")))
         if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
         elif name == "PostToolUse":
@@ -284,6 +286,7 @@ def record_event(db, event):
             fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
     elif name in ("Stop", "StopFailure"):
         message, tasks = event.get("last_assistant_message") or "", event.get("background_tasks")
+        fleet_log.note_pull_request_words(db, session, lambda: message)
         if name == "Stop":
             fleet_log.save_ship(db, session, working_on=fleet_log.read_first_line(message)[:200], background=json.dumps(tasks or []))
         # A worker's question about the work goes to its lead as a report, and the lead answers it.

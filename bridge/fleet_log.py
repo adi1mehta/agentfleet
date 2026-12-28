@@ -24,7 +24,7 @@ ADDED_COLUMNS = (
     ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"), ("briefings", "item_order", "TEXT"), ("briefings", "sections", "TEXT"),
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
-    ("ships", "fix_notice", "TEXT"),
+    ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -304,15 +304,34 @@ def find_bare_mention(url, text):
     return re.search(rf"(?<![\w#/-])#{url.split('/')[-1]}\b", text)
 
 
-def quote_mention(url, text):
+def find_own_mention(url, text):
+    """A mention by the pull request's own ship, which also names it as `#N` or "PR N"."""
+    number = url.split("/")[-1]
+    return find_pull_request_mention(url, text) or re.search(rf"(?<![\w#/-])#{number}\b|\b(?:PR|pull request) {number}\b", text)
+
+
+def quote_mention(url, text, find=find_pull_request_mention):
     """The paragraphs of the text that name the pull request, and of a list only the items that do."""
     parts = re.split(r"\n\s*\n|\n(?=(?:[-*+]|\d+[.)])\s)", text)
-    return "\n\n".join(part.strip() for part in parts if find_pull_request_mention(url, part))
+    return "\n\n".join(part.strip() for part in parts if find(url, part))
+
+
+def note_pull_request_words(db, session_id, read_text):
+    """Keep the first message the ship wrote that names each of its open pull requests, between tool calls or at the end of a turn.
+    `read_text` is called only while one has none, since it may read the transcript."""
+    rows = db.execute(
+        "SELECT id, url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL AND own_words IS NULL", (session_id,),
+    ).fetchall()
+    text = read_text() if rows else ""
+    for row in rows:
+        if find_own_mention(row["url"], text):
+            db.execute("UPDATE entries SET own_words = ?, own_words_at = ? WHERE id = ?", (quote_mention(row["url"], text, find_own_mention), time.time(), row["id"]))
 
 
 def list_words(db, pull_request):
-    """What its own ship said at the end of the turn that opened it, then what each other ship last said about it, newest first."""
-    rows = db.execute(
+    """The first message its own ship wrote that names it, then what each other ship last said about it, newest first: only the parts
+    that name it. A pull request noted before its ship's words were kept takes its ship's first report that names it."""
+    url, rows = pull_request["url"], db.execute(
         "SELECT session_id, text, entries.created_at, COALESCE(name, substr(session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
         " WHERE kind IN ('report', 'question') AND entries.created_at > ? ORDER BY entries.id DESC",
         (pull_request["created_at"],),
@@ -320,9 +339,13 @@ def list_words(db, pull_request):
     own, words = None, {}
     for row in rows:
         if row["session_id"] == pull_request["session_id"]:
-            own = dict(row)
-        elif row["session_id"] not in words and find_pull_request_mention(pull_request["url"], row["text"]):
-            words[row["session_id"]] = {**row, "text": quote_mention(pull_request["url"], row["text"])}
+            if find_own_mention(url, row["text"]):
+                own = {**row, "text": quote_mention(url, row["text"], find_own_mention)}
+        elif row["session_id"] not in words and find_pull_request_mention(url, row["text"]):
+            words[row["session_id"]] = {**row, "text": quote_mention(url, row["text"])}
+    if pull_request["own_words"]:
+        [name] = db.execute("SELECT COALESCE(name, substr(session_id, 1, 8)) FROM ships WHERE session_id = ?", (pull_request["session_id"],)).fetchone()
+        own = {"session_id": pull_request["session_id"], "text": pull_request["own_words"], "created_at": pull_request["own_words_at"], "ship": name}
     return [own, *words.values()] if own else list(words.values())
 
 
