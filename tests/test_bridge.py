@@ -2668,18 +2668,18 @@ def test_the_page_fits_a_laptop_window_and_folds_long_text(fleet, open_page):
     fleet.set_running_sessions(*[(f"s{n}", f"ship-{n}", "/work/projects/api", "idle") for n in range(1, 13)])
     fleet.describe_pull_request(42, "Refund part of an order", body="The description on GitHub.")
     open_pull_request(fleet, 42)
-    fleet.end_turn("\n\n".join(f"Line {n} of what the pull request does." for n in range(60)))
+    fleet.end_turn("\n\n".join(f"Line {n} of what #42 does." for n in range(60)))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         page.set_viewport_size({"width": 1490, "height": 765})
         card = page.locator("#card")
         expect_text(card.locator(".current h2"), "PR 42: Refund part of an order")
-        expect_text(card.locator(".current"), "Line 0 of what the pull request does.")
+        expect_text(card.locator(".current"), "Line 0 of what #42 does.")
         assert "The description on GitHub." not in card.inner_text()
         assert page.evaluate("document.scrollingElement.scrollHeight <= innerHeight")
         for element in (card.get_by_role("link", name="Open on GitHub"), page.locator(".fleet-group").first, page.locator("#orders")):
             box = element.bounding_box()
             assert box and 0 <= box["y"] and box["y"] + box["height"] <= 765
-        text, last = card.locator(".word .said"), card.get_by_text("Line 59 of what the pull request does.")
+        text, last = card.locator(".word .said"), card.get_by_text("Line 59 of what #42 does.")
         assert last.bounding_box()["y"] > text.bounding_box()["y"] + text.bounding_box()["height"]
         card.get_by_role("button", name="Show more").click()
         card.get_by_role("button", name="Show more").wait_for(state="detached")
