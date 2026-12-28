@@ -330,7 +330,7 @@ def record_event(db, event):
         if check_step_left(message) and not fleet_log.check_steps_used(db, session) and shutil.which("agentfleet"):
             reasons.append(STEP_REASON)
         report_options = fleet_log.describe_turn(db, session)
-        # Going back makes another call the last one, and the terminal then no longer offers to allow the refused one.
+        # Going back makes another call the turn's last, and the bridge then no longer sees the refused one.
         if name == "Stop" and reasons and not refusal and waiting.check_terminal_session() and sent_back is None:
             # Report a reply with a step now, so it stays whatever the ship does next; a question's reply gives way to its picker.
             if STEP_REASON in reasons:
@@ -354,7 +354,7 @@ def record_event(db, event):
         elif (sent_back or message.strip()) and not (sent_back == "" and fleet_log.extend_last_report(db, session, message)):
             fleet_log.add_report(db, session, f"{sent_back or ''}\n\n{message}".strip(), report_options)
         if refusal:
-            # Once a turn ends, the terminal offers to allow only its last call.
+            # A ship keeps one refusal card; the terminal's Recently blocked list holds the others.
             fleet_log.resolve_entries(db, session, ("refusal",))
             fleet_log.add_entry(db, session, "refusal", "", options=refusal)
     elif name == "SessionEnd":
