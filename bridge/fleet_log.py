@@ -315,12 +315,10 @@ def quote_mention(url, text, find=find_pull_request_mention):
     return "\n\n".join(part.strip() for part in parts if find(url, part))
 
 
-def note_pull_request_words(db, session_id, read_text):
-    # Called at every tool call, so the transcript is read only while one of the ship's pull requests has no words yet.
+def note_pull_request_words(db, session_id, text):
     rows = db.execute(
         "SELECT id, url FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL AND own_words IS NULL", (session_id,),
     ).fetchall()
-    text = read_text() if rows else ""
     for row in rows:
         if find_own_mention(row["url"], text):
             db.execute("UPDATE entries SET own_words = ?, own_words_at = ? WHERE id = ?", (quote_mention(row["url"], text, find_own_mention), time.time(), row["id"]))

@@ -217,8 +217,10 @@ def record_event(db, event):
     # A Stop hook can send a ship back to work with no prompt; a background agent's tools say nothing about its turn.
     if name in TOOL_EVENTS and not event.get("agent_id"):
         # A tail of big tool results holds no message, and then the line it showed stays.
-        latest = fleet_log.read_first_line(transcript.read_latest_text(event.get("transcript_path")))[:200]
+        text = transcript.read_latest_text(event.get("transcript_path"))
+        latest = fleet_log.read_first_line(text)[:200]
         fleet_log.save_ship(db, session, status="working", in_turn=True, **({"working_on": latest} if latest else {}))
+        fleet_log.note_pull_request_words(db, session, text)
     if name == "SessionStart":
         fleet_log.save_ship(db, session, cwd)
         if os.environ.get("AGENTFLEET_MISSION", "").isdigit():
@@ -273,7 +275,6 @@ def record_event(db, event):
         fleet_log.resolve_unkeyed_entries(db, session, ("permission",))
         if event.get("tool_name") == "Bash":
             record_pushes(db, session, event)
-        fleet_log.note_pull_request_words(db, session, lambda: transcript.read_latest_text(event.get("transcript_path")))
         if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
         elif name == "PostToolUse":
@@ -285,7 +286,7 @@ def record_event(db, event):
             fleet_log.add_entry(db, session, "permission", event.get("message", "Needs your permission"))
     elif name in ("Stop", "StopFailure"):
         message, tasks = event.get("last_assistant_message") or "", event.get("background_tasks")
-        fleet_log.note_pull_request_words(db, session, lambda: message)
+        fleet_log.note_pull_request_words(db, session, message)
         if name == "Stop":
             fleet_log.save_ship(db, session, working_on=fleet_log.read_first_line(message)[:200], background=json.dumps(tasks or []))
         # A worker's question about the work goes to its lead as a report, and the lead answers it.
