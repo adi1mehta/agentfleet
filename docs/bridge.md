@@ -18,9 +18,9 @@ A session on no mission is a mission of one, named after its ship. The strip acr
 | Starting | A mission you started whose lead hasn't joined yet, or whose lead couldn't start | As you started them |
 | Waiting on you | A mission with a hail, then a step, then a docking request | Longest wait first |
 | Reports in | A mission with reports you haven't read | Newest report first |
-| Quiet | Nothing waits on you; the mission is dimmed | Missions with a lead, then missions of one |
+| Quiet | Nothing waits on you; the mission is dimmed unless one of its ships is working | Missions with a lead, then missions of one |
 
-Each mission shows its name, a button for each ship colored by its state (red while anything of it waits on you), and a count for each kind of message waiting, such as 1 hail, 2 to dock, 2 steps and 11 reports. Clicking its name opens it, and clicking a ship opens its mission and its conversation. The page fits a laptop window, 1490 by 765 pixels, without scrolling the page itself; the strip scrolls sideways when it holds more missions than fit.
+Each mission shows its name, a button for each ship, and a count for each kind of message waiting, such as 1 hail, 2 to dock, 2 steps and 11 reports. Clicking its name opens it, and clicking a ship opens its mission and its conversation. A working ship has a light blue border with a white light moving around it, and the others a dim one; a red square on a ship's corner means something of it waits on you, anything but a report. Its chip on the mission's page shows the same. The page fits a laptop window, 1490 by 765 pixels, without scrolling the page itself; the strip scrolls sideways when it holds more missions than fit.
 
 ## The left column lists the open mission's items in order
 

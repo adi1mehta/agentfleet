@@ -2248,6 +2248,38 @@ def test_leaving_a_mission_reads_the_reports_it_showed(fleet, open_page):
         assert read_report_texts(bridge) == []
 
 
+def test_a_working_ship_stands_out_and_a_dot_shows_what_waits_on_you(fleet, open_page):
+    fleet.set_running_sessions(
+        ("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "idle"), ("s3", "deploy", "/work/projects/infra", "busy"),
+        ("s4", "docs", "/work/projects/docs", "idle"),
+    )
+    fleet.end_turn("The install guide is rewritten.", session="s4", cwd="/work/projects/docs")
+    fleet.finish_tool()
+    fleet.file_step()
+    open_pull_request(fleet, 7, session="s2", cwd="/work/projects/web")
+    fleet.end_turn("Draft PR 7 is up.", session="s2", cwd="/work/projects/web")
+    fleet.finish_tool(session="s3", cwd="/work/projects/infra")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        strip = page.locator("#strip")
+        names = ("checkout, under way, waiting on you", "search, asking to dock, waiting on you", "deploy, under way", "docs, report in")
+        for name in names:
+            strip.get_by_role("button", name=name, exact=True).wait_for()
+        read_looks = """ships => ships.map(ship => [
+            getComputedStyle(ship).borderTopColor, getComputedStyle(ship, "::after").content !== "none" && getComputedStyle(ship, "::after").backgroundColor,
+        ])"""
+        working, quiet, dot = "rgb(159, 193, 255)", "rgb(52, 70, 111)", "rgb(255, 132, 119)"
+        looks = dict(zip(["checkout", "search", "deploy", "docs"], [
+            strip.get_by_role("button", name=name, exact=True).evaluate(f"ship => ({read_looks})([ship])[0]") for name in names
+        ]))
+        assert looks == {"checkout": [working, dot], "search": [quiet, dot], "deploy": [working, False], "docs": [quiet, False]}
+        assert strip.locator(".fleet-group", has_text="deploy").evaluate("group => getComputedStyle(group).opacity") == "1"
+        strip.get_by_role("button", name="checkout, under way, waiting on you").click()
+        page.get_by_role("button", name="Close the conversation").click()
+        page.locator("#rows").get_by_role("button", name="Briefing").click()
+        chip = page.locator("#card .ship-chip", has_text="checkout")
+        assert chip.evaluate(f"ship => ({read_looks})([ship])[0]") == [working, dot]
+
+
 def test_the_missions_next_hail_opens_once_its_ship_takes_your_answer(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"), ("s2", "deploy", "/work/projects/infra", "busy"), ("s3", "search", "/work/projects/web", "busy"))
     fleet.run_command("mission", "Release")
@@ -2832,7 +2864,7 @@ def test_an_answer_taken_while_you_open_another_mission_opens_nothing_there(flee
         card.get_by_role("button", name="Allow").click()
         open_mission(page, "deploy")
         assert fleet.read_decision(hook) == {"behavior": "allow"}
-        page.locator(".fleet-group[data-quiet]", has_text="checkout").wait_for()
+        page.locator(".fleet-group", has_text="checkout").locator(".mark").first.wait_for(state="detached")
         assert page.locator(".mission-head h2").inner_text() == "deploy"
 
 
