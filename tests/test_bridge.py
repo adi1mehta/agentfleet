@@ -3040,6 +3040,26 @@ def test_a_background_task_the_turn_takes_in_keeps_its_update_card(fleet, open_p
         assert page.title() == "(1) Bridge"
 
 
+def test_a_push_after_a_merge_notice_waits_for_a_review_line_seen_after_the_notice(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_review(fleet, "full at 1111111")
+    fleet.describe_pull_request(43, "Email the refund", body=REVIEW_LINE)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    open_pull_request(fleet, 43)
+    fleet.end_turn("Both pull requests are up.")
+    with fleet.start_bridge():
+        pass
+    set_pull_request_state(fleet, 43)
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge() as bridge:
+        assert transcript.NOTICE_INTRODUCTION in fleet.read_order(waiting)
+        push_commit(fleet, api)
+        fleet.end_turn("Cleaned up after the merge and pushed the refund rounding.")
+        reports = {report["text"]: report["update"] for report in list_reports(bridge.read_fleet())}
+    assert reports["Cleaned up after the merge and pushed the refund rounding."] is False
+
 def test_a_pull_request_a_ship_left_open_stays_on_its_missions_list_whatever_its_review_line(fleet):
     fleet.describe_pull_request(42, "Refund part of an order", body="Review: pending")
     fleet.set_running_sessions(("s1", "lead", "/work/projects/web", "idle"), ("s2", "accounts-api", "/work/projects/api", "idle"))
