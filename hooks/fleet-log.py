@@ -252,10 +252,13 @@ def record_event(db, event):
             for q in questions
         ]
         request_key = fleet_log.make_request_key(session, "AskUserQuestion", event.get("tool_input", {}))
+        # A background agent writes its messages to a transcript of its own, so the session's ends with another message.
+        explanation = "" if event.get("agent_id") else transcript.read_picker_text(event.get("transcript_path"))
         fleet_log.save_ship(db, session, cwd, sent_back=None)
         fleet_log.resolve_request(db, request_key)
         fleet_log.add_entry(
             db, session, "picker", "\n".join(q["question"] for q in options), options=options, request_key=request_key, agent_id=event.get("agent_id"),
+            explanation=explanation or None,
         )
     elif name == "PermissionRequest" and event.get("tool_name") != "AskUserQuestion":
         tool_name, tool_input = event.get("tool_name", ""), event.get("tool_input") or {}
