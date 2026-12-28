@@ -391,7 +391,7 @@ function drawMissionChips(entry, parent) {
   for (const ship of entry.ships.map(findShip).filter(Boolean)) {
     const role = ship.worker ? "Claude worker" : entry.mission && ship.session_id === entry.lead ? "Lead" : entry.mission ? "Ship" : "Session";
     const chip = makeButton(undefined, () => openConversation(ship.session_id), {
-      class: "ship-chip", "data-color": describeShipColor(ship), title: `Open the conversation with ${ship.name}`, "data-field": `chip ${ship.session_id}`,
+      class: "ship-chip", ...describeShipLook(ship), title: `Open the conversation with ${ship.name}`, "data-field": `chip ${ship.session_id}`,
     }, chips);
     drawShip(ship, chip);
     const text = makeElement("span", {}, chip);

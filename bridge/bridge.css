@@ -83,8 +83,13 @@ main { flex: 1; min-height: 0; display: grid; gap: 12px; grid-template: "inbox r
 .fleet-ships { display: flex; align-items: center; gap: 4px; min-height: 32px; }
 .fleet-ship { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 32px; padding: 0; border: 3px solid var(--ship-color); background: var(--bg); }
 #strip .empty { align-self: center; padding: 0 16px; }
-[data-color] { --ship-color: var(--muted); }
-[data-color="waiting"] { --ship-color: var(--hail); } [data-color="underway"] { --ship-color: #9fc1ff; } [data-color="reporting"] { --ship-color: var(--report); }
+.fleet-ship, .ship-chip { --ship-color: var(--line); position: relative; }
+.fleet-ship[data-working], .ship-chip[data-working] {
+  --ship-color: #9fc1ff; border-image: conic-gradient(from var(--sweep), var(--ship-color) 0 70%, #fff 80%, var(--ship-color) 90%) 1; animation: sweep 2.4s steps(24) infinite;
+}
+.fleet-ship[data-waiting]::after, .ship-chip[data-waiting]::after { content: ""; position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; background: var(--hail); }
+@property --sweep { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes sweep { to { --sweep: 360deg; } }
 .marks { display: flex; flex-wrap: wrap; gap: 6px; }
 .mark { white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; font-size: 15px; font-weight: 700; }
 .mark .icon { width: 20px; height: 20px; background-size: 100px 20px; }
