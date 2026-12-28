@@ -197,7 +197,8 @@ def list_open_items(db, subject):
     sessions = list_subject_sessions(db, subject)
     marks = ", ".join("?" for _ in sessions)
     pulls = db.execute(
-        "SELECT entries.id, 'pull request' AS kind, text || ' ' || url AS text, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ships"
+        "SELECT entries.id, CASE WHEN entries.reviewed_at IS NULL THEN 'pull request whose review still runs' ELSE 'pull request' END AS kind,"
+        " text || ' ' || url AS text, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ships"
         f" FROM entries LEFT JOIN ships USING (session_id) WHERE kind = 'pr' AND resolved_at IS NULL AND entries.session_id IN ({marks}) ORDER BY entries.id",
         sessions,
     ).fetchall()

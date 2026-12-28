@@ -40,7 +40,8 @@ CONTENT_POLICY = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
-PR_FIELDS = "state,title,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
+PR_FIELDS = "state,title,body,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
+REVIEW_LINE = re.compile(r"^Review:(.*)$", re.MULTILINE)
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
 RUNNING_CHECKS = ("", "PENDING", "EXPECTED")
 SHIP_POLL_SECONDS = 5
@@ -191,6 +192,11 @@ def read_pull_request(url):
         return {}
 
 
+def read_review(body):
+    lines = REVIEW_LINE.findall(body or "")
+    return lines[-1].strip() if lines else None
+
+
 def describe_pull_request(found):
     """What the page shows of GitHub's answer; a check that ran again counts by its latest run."""
     runs = sorted(found.get("statusCheckRollup") or [], key=lambda check: check.get("startedAt") or "")
@@ -217,8 +223,10 @@ def refresh_pull_requests(db, new_only):
         with db:
             if pull_request.get("state") in ("MERGED", "CLOSED"):
                 fleet_log.close_pull_request(db, row, pull_request["state"].lower())
-            elif pull_request.get("title"):
-                fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
+            elif pull_request.get("state") == "OPEN":
+                fleet_log.save_review(db, row["id"], read_review(pull_request.get("body")))
+                if pull_request.get("title"):
+                    fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
 
 
 def fill_picker_texts(db):
@@ -677,7 +685,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], orders=[], briefings=[], missions=[], ended_missions=[], repos=[], checklists=[])
+            state.update(messages=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], repos=[], checklists=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()

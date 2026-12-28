@@ -90,6 +90,7 @@ for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_
 [ -e "$FAKE_PR_STATE_FILE.${PWD##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${PWD##*/}"
 cat "$FAKE_PR_STATE_FILE"
 """
+REVIEW_LINE = "Review: full at abc1234"
 FAKE_BROWSER = """#!/bin/sh
 echo "$1" >> "$FAKE_OPENED_PAGES"
 """
@@ -107,7 +108,7 @@ def fleet(tmp_path):
     agents_file = tmp_path / "agents.json"
     agents_file.write_text("[]")
     pr_file = tmp_path / "pr.json"
-    pr_file.write_text('{"state": "OPEN"}')
+    pr_file.write_text(json.dumps({"state": "OPEN", "body": REVIEW_LINE}))
     (tmp_path / "model-answer.json").write_text('{"error": "No model answers in this test."}')
     (tmp_path / "temp").mkdir()
     with socket.socket() as probe:
@@ -154,7 +155,7 @@ class Fleet:
     def describe_pull_request(self, number, title, **fields):
         """What GitHub says about one pull request from now on."""
         Path(f"{self.pr_file}.{number}").write_text(json.dumps({
-            "state": "OPEN", "title": title, "body": "", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+            "state": "OPEN", "title": title, "body": REVIEW_LINE, "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "additions": 12, "deletions": 3, "changedFiles": 2, "statusCheckRollup": [], **fields,
         }))
 
@@ -864,7 +865,7 @@ def test_other_ships_report_while_a_hook_waits_on_github(fleet):
 
 def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
-    fleet.pr_file.write_text('{"state": "OPEN", "title": "Refund part of an order"}')
+    fleet.pr_file.write_text(json.dumps({"state": "OPEN", "title": "Refund part of an order", "body": REVIEW_LINE}))
     open_pull_request(fleet, 42)
     with fleet.start_bridge() as bridge:
         assert find_ship(bridge.read_fleet(), "checkout")["state"] == "underway"
@@ -875,12 +876,12 @@ def test_a_ship_asks_to_dock_once_its_turn_ends_with_a_pull_request_open(fleet):
     assert [pull_request["title"] for pull_request in list_pull_requests(state)] == ["PR 42: Refund part of an order"]
 
     with fleet.start_bridge() as bridge:
-        fleet.pr_file.write_text('{"state": "OPEN", "title": "Email the refund"}')
+        fleet.pr_file.write_text(json.dumps({"state": "OPEN", "title": "Email the refund", "body": REVIEW_LINE}))
         open_pull_request(fleet, 43)
         fleet.send_hook(build_event("Stop", last_assistant_message="I opened the second one."))
         for _ in range(80):
             titles = [pull_request["title"] for pull_request in list_pull_requests(bridge.read_fleet())]
-            if titles[-1] != "PR 43":
+            if len(titles) == 2:
                 break
             time.sleep(0.1)
     assert titles == ["PR 42: Refund part of an order", "PR 43: Email the refund"]
@@ -2123,6 +2124,8 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Deploy with the staging token"))
     fleet.send_hook(build_event("Stop", last_assistant_message="The token is set."))
     fleet.send_hook(build_event("Stop", last_assistant_message="The token works on staging."))
+    fleet.describe_pull_request(42, "Rotate the staging token", body="Review: pending")
+    open_pull_request(fleet, 42)
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     make_page(fleet, "Where the token goes")
     assert fleet.run_command("checklist", "https://github.com/acme/api/issues/9#rotate-the-token")[0] == 0
@@ -2801,25 +2804,32 @@ def test_a_refused_call_opens_above_the_update_card_its_turn_made(fleet, open_pa
     fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds")
     open_pull_request(fleet, 42)
     api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    path = prompt_ship(fleet, "Make refunds take a reason")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        wait_for_pull_request_titles(bridge, "Refund part of an order")
-        path = prompt_ship(fleet, "Make refunds take a reason")
         push_commit(fleet, api)
         assert refuse_push(fleet, "Refunds take a reason now.", path=path) is None
         wait_for_titles(page, "Auto mode refused Bash: git push -u origin refunds", "Refunds take a reason now.", "PR 42: Refund part of an order")
         expect_text(page.locator("#card .current"), "Refused by auto mode")
 
+
+def describe_review(fleet, review, **fields):
+    fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds", body=f"Staff can refund part of an order.\n\nReview: {review}", **fields)
+
+
 def test_an_update_card_says_what_it_answers_and_goes_when_you_open_the_pull_request(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-    fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds", isDraft=True)
+    describe_review(fleet, "full at 1111111", isDraft=True)
     open_pull_request(fleet, 42)
     api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    with fleet.start_bridge():
+        pass
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Make refunds take a reason"))
+    describe_review(fleet, "full at 2222222", isDraft=True)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         card, rows = page.locator("#card"), page.locator("#rows")
         wait_for_titles(page, "PR 42: Refund part of an order")
-        fleet.send_hook(build_event("UserPromptSubmit", prompt="Make refunds take a reason"))
         push_commit(fleet, api)
         fleet.end_turn("Refunds take a reason now. The form asks for it.")
         wait_for_titles(page, "Refunds take a reason now.", "PR 42: Refund part of an order")
@@ -2827,7 +2837,12 @@ def test_an_update_card_says_what_it_answers_and_goes_when_you_open_the_pull_req
         assert page.title() == "(1) Bridge"
         expect_text(card.locator(".current .kicker"), "Update to PR 42 after: Make refunds take a reason")
         expect_text(card.locator(".current .pr-state"), "Draft")
-        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>The email tests finished.</task-notification>"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>The email tests finished.</task-notification>"))
+    describe_review(fleet, "full at 3333333", isDraft=True)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card, rows = page.locator("#card"), page.locator("#rows")
+        wait_for_titles(page, "Refunds take a reason now.", "PR 42: Refund part of an order")
         push_commit(fleet, api)
         fleet.end_turn("The customer gets an email too.")
         wait_for_titles(page, "The customer gets an email too.", "PR 42: Refund part of an order")
@@ -2986,14 +3001,198 @@ def test_a_fix_the_ship_pushes_opens_as_an_update_naming_what_failed(fleet, open
         told = fleet.read_order(waiting)
         assert told.startswith(transcript.FIX_NOTICE_INTRODUCTION) and "lint" in told and "conflicts with main" in told
         expect_text(page.locator("#rows .row", has_text="PR 42").locator(".pr-fix"), "Sent to the ship")
+    fleet.describe_pull_request(
+        42, "Refund part of an order", headRefName="feat/refunds", headRefOid="1" * 40, baseRefName="main", mergeable="CONFLICTING",
+        statusCheckRollup=[write_check("lint", "FAILURE")], body="Review: full at 2222222",
+    )
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        page.locator("#rows .row", has_text="PR 42").wait_for()
         push_commit(fleet, api)
         fleet.end_turn("Merged main, kept both refund columns, and removed the unused import lint flagged.")
         expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint, and it conflicted with main")
 
 
+def test_a_fix_the_bridge_hands_over_waits_as_a_report_until_the_review_line_changes(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    failing = {"headRefOid": "1" * 40, "baseRefName": "main", "statusCheckRollup": [write_check("lint", "FAILURE")]}
+    describe_review(fleet, "full at 1111111", **failing)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    fleet.end_turn("PR 42 is up.")
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        assert fleet.read_order(waiting).startswith(transcript.FIX_NOTICE_INTRODUCTION)
+        push_commit(fleet, api)
+        fleet.end_turn("Removed the unused import lint flagged. The reviewer runs again.")
+        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock, 2 reports.")
+        page.locator("#rows").get_by_role("button", name="Briefing").click()
+        expect_text(page.locator("#card .reports"), "Removed the unused import lint flagged.")
+        assert list_titles(page) == ["PR 42: Refund part of an order"]
+        assert page.title() == "Bridge"
+        page.locator("#today").click()
+        save_review_seen(fleet, "full at 2222222")
+        open_mission(page)
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint")
+        assert page.title() == "(1) Bridge"
+        wait_for_titles(page, "Removed the unused import lint flagged.", "PR 42: Refund part of an order")
+
+
+def save_review_seen(fleet, review):
+    # What the bridge saves once GitHub's answer has the new line, without waiting a minute for its next check.
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET review = ?, reviewed_at = ? WHERE kind = 'pr'", (review, time.time()))
+
+
+def list_links(page):
+    return page.locator("#ship-links").get_by_role("link").all_inner_texts()
+
+
+def test_a_pull_request_shows_only_above_its_ships_messages_until_its_review_line_fills_in(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    describe_review(fleet, "pending", statusCheckRollup=[write_check("lint", "FAILURE")])
+    fleet.describe_pull_request(43, "Email the refund")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    fleet.end_turn("PR 42 is up. Its review runs.")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Now the refund email"))
+    open_pull_request(fleet, 43)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card = page.locator("#card")
+        open_mission(page)
+        card.locator(".ship-chip", has_text="checkout").click()
+        page.locator("#ship-links").get_by_role("link", name="PR 43").wait_for()
+        assert list_links(page) == ["PR 42\n1 check failed\n↗", "PR 43\nReady to merge\n↗"]
+        assert page.locator("#ship-links").get_by_role("link", name="PR 42").get_attribute("href") == "https://github.com/acme/api/pull/42"
+        assert list_titles(page) == []
+        save_review_seen(fleet, "full at abc1234")
+        wait_for_titles(page, "PR 42: Refund part of an order")
+    describe_review(fleet, "full at abc1234", statusCheckRollup=[write_check("lint", "FAILURE")])
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current h2"), "PR 42: Refund part of an order")
+        wait_for_titles(page, "PR 42: Refund part of an order")
+        assert list_links(page) == ["PR 43\nReady to merge\n↗"]
+
+
+def test_a_pull_request_stays_off_the_list_until_its_last_review_line_is_filled_in(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    bodies = {
+        41: "Staff can refund part of an order.",
+        42: "Review: full at abc1234\n\nReview: Pending, the tests run",
+        43: "Review:",
+        44: "Review: pending\n\nReview: skipped: rename",
+        45: "Staff can refund part of an order.\r\n\r\nReview: full at abc1234\r\n",
+    }
+    for number, body in bodies.items():
+        fleet.describe_pull_request(number, f"Change {number}", body=body)
+        open_pull_request(fleet, number)
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [pull_request["title"] for pull_request in list_pull_requests(state)] == ["PR 44: Change 44", "PR 45: Change 45"]
+    assert [pull_request["title"] for pull_request in state["unlisted_pull_requests"]] == ["PR 41: Change 41", "PR 42: Change 42", "PR 43: Change 43"]
+    # A check that gets no answer from GitHub keeps what the last one read.
+    (fleet.bin_dir / "gh").write_text("#!/bin/sh\nexit 1\n")
+    with fleet.start_bridge() as bridge:
+        assert [pull_request["title"] for pull_request in list_pull_requests(bridge.read_fleet())] == ["PR 44: Change 44", "PR 45: Change 45"]
+
+
+def test_an_update_that_leaves_the_review_line_waits_as_a_report_until_the_line_changes(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_review(fleet, "full at 1111111")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card = page.locator("#card")
+        wait_for_titles(page, "PR 42: Refund part of an order")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding fix. The reviewer runs again.")
+        page.locator("#rows").get_by_role("button", name="Briefing").click()
+        expect_text(card.locator(".reports"), "Pushed the rounding fix.")
+        assert list_titles(page) == ["PR 42: Refund part of an order"]
+        assert page.title() == "Bridge"
+    with fleet.start_bridge() as bridge:
+        assert [report["update"] for report in list_reports(bridge.read_fleet())] == [False]
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after: Round refunds to the cent")
+        wait_for_titles(page, "Pushed the rounding fix.", "PR 42: Refund part of an order")
+        assert page.title() == "(1) Bridge"
+
+
+def test_a_turn_that_rewrote_the_review_line_opens_its_update_card_as_it_ends(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_review(fleet, "full at 1111111")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    with fleet.start_bridge():
+        pass
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+    push_commit(fleet, api)
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card = page.locator("#card")
+        wait_for_titles(page, "PR 42: Refund part of an order")
+        fleet.end_turn("Refunds round to the cent, and the review passed.")
+        expect_text(card.locator(".current .kicker"), "Update to PR 42 after: Round refunds to the cent")
+        wait_for_titles(page, "Refunds round to the cent, and the review passed.", "PR 42: Refund part of an order")
+        assert page.title() == "(1) Bridge"
+
+
+def test_a_reply_to_your_order_opens_at_once_while_the_pull_request_it_pushed_to_waits_on_review(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_review(fleet, "pending")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card, orders = page.locator("#card"), page.locator("#orders")
+        open_mission(page)
+        orders.get_by_role("textbox", name="Orders for checkout").fill("Round refunds to the cent")
+        orders.get_by_role("button", name="Send").click()
+        assert "Round refunds to the cent" in fleet.read_order(waiting)
+        push_commit(fleet, api)
+        fleet.end_turn("Refunds round to the cent. The review runs again.")
+        expect_text(card.locator(".current .kicker"), "Reply to your order: Round refunds to the cent")
+        expect_text(card.locator(".current .pr-state"), "Ready to merge")
+        assert card.locator(".current").get_by_role("link", name="Open on GitHub").get_attribute("href") == "https://github.com/acme/api/pull/42"
+        wait_for_titles(page, "Refunds round to the cent.")
+        assert page.title() == "(1) Bridge"
+
+
+def test_a_pull_request_waiting_on_its_review_counts_nowhere(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    describe_review(fleet, "pending", headRefOid="1" * 40, statusCheckRollup=[write_check("lint", "FAILURE")])
+    fleet.describe_pull_request(7, "Index refunds")
+    open_pull_request(fleet, 42)
+    open_pull_request(fleet, 7, session="s2", cwd="/work/projects/web")
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET fixes_sent = 3")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        wait_for_missions(page, "search", "checkout")
+        state = bridge.read_fleet()
+        assert (find_ship(state, "checkout")["state"], find_ship(state, "search")["state"]) == ("standing_by", "docking")
+        assert page.locator(".fleet-group", has_text="checkout").locator(".mark").count() == 0
+        assert page.locator(".fleet-ship[data-waiting]").evaluate_all("ships => ships.map(ship => ship.title)") == ["search, asking to dock, waiting on you"]
+        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
+        assert page.title() == "Bridge"
+        open_mission(page, "checkout")
+        page.locator("#card").get_by_text("Nothing waits on you").wait_for()
+        wait_for_titles(page)
+
+
 def test_the_page_fits_a_laptop_window_and_folds_long_text(fleet, open_page):
     fleet.set_running_sessions(*[(f"s{n}", f"ship-{n}", "/work/projects/api", "idle") for n in range(1, 13)])
-    fleet.describe_pull_request(42, "Refund part of an order", body="The description on GitHub.")
+    fleet.describe_pull_request(42, "Refund part of an order", body=f"The description on GitHub.\n\n{REVIEW_LINE}")
     open_pull_request(fleet, 42)
     fleet.end_turn("\n\n".join(f"Line {n} of what #42 does." for n in range(60)))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
@@ -4754,7 +4953,7 @@ def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
     rerun = [write_check("ui", "FAILURE"), write_check("ui", "SUCCESS", started="2026-12-15T11:28:46Z")]
     fleet.describe_pull_request(
         41, "Refund part of an order", isDraft=True, additions=1612, deletions=148, changedFiles=19,
-        body="## What changes\n\nA customer gets **part** of the money back.\n\n<img src=x onerror=alert(1)>",
+        body="## What changes\n\nA customer gets **part** of the money back.\n\n<img src=x onerror=alert(1)>\n\n" + REVIEW_LINE,
         statusCheckRollup=[{"__typename": "StatusContext", "context": "deploy", "state": "ERROR"}, write_check("tests", "FAILURE"), write_check("lint", "SUCCESS")],
     )
     fleet.describe_pull_request(42, "Email the refund", mergeable="CONFLICTING", mergeStateStatus="DIRTY")
@@ -4783,7 +4982,7 @@ def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
 def read_two_pull_requests(fleet):
     """One ship with a report and two open pull requests, and another ship with a report."""
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"))
-    fleet.describe_pull_request(42, "Refund part of an order", body="Line 0 of the refund.")
+    fleet.describe_pull_request(42, "Refund part of an order", body=f"Line 0 of the refund.\n\n{REVIEW_LINE}")
     fleet.describe_pull_request(43, "Email the refund")
     open_pull_request(fleet, 42)
     open_pull_request(fleet, 43)
@@ -4920,6 +5119,24 @@ def test_a_ships_second_report_of_the_day_starts_its_briefing(fleet):
     assert os.path.realpath(call["cwd"]) == os.path.realpath(Path(fleet.env["AGENTFLEET_HOME"]) / "briefings")
     assert "Refunds are in." in call["prompt"] and "The refund emails go out." in call["prompt"]
     assert [(report["text"], report["read"]) for report in briefing["reports"]] == [("The refund emails go out.", False), ("Refunds are in.", False)]
+
+
+def test_a_briefing_tells_the_model_which_pull_requests_still_wait_on_their_review(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.answer_model(BRIEFING_ANSWER)
+    fleet.describe_pull_request(41, "Refund part of an order", body="Review: pending")
+    fleet.describe_pull_request(42, "Email the refund")
+    for number in (41, 42):
+        open_pull_request(fleet, number)
+    with fleet.start_bridge() as bridge:
+        fleet.end_turn("Refunds are in.")
+        fleet.end_turn("The refund emails go out.")
+        bridge.wait_for_briefing(BRIEFING)
+    [call] = fleet.read_model_calls()
+    assert re.findall(r'kind="([^"]+)" ships="checkout">([^<]+)</item>', call["prompt"]) == [
+        ("pull request whose review still runs", "Refund part of an order https://github.com/acme/api/pull/41"),
+        ("pull request", "Email the refund https://github.com/acme/api/pull/42"),
+    ]
 
 
 def test_an_order_a_ship_takes_updates_its_briefing_at_most_every_five_minutes_from_the_last(fleet):

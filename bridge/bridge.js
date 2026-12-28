@@ -11,7 +11,7 @@ const ENDED_KEY = "ended";
 const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null, ended: null };
 const openedReports = new Map();
 const shownReports = new Set();
-let fleet = { paired: false, ships: [], messages: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
+let fleet = { paired: false, ships: [], messages: [], unlisted_pull_requests: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
 let lastClear = null;
 let shownCard;
 let refreshCount = 0;
@@ -36,8 +36,11 @@ const checkShipMessage = (message, session) => message.kind === "step" ? message
 const listShipMessages = session => fleet.messages.filter(message => checkShipMessage(message, session));
 // A reply to your order, an update to a pull request or a call auto mode refused comes first, then what blocks a ship, then pull requests, then steps, which often wait on one.
 const checkReply = message => message.kind === "report" && Boolean(message.options?.order);
-const checkUpdate = message => message.kind === "report" && Boolean(message.options?.pull_requests?.length);
+// The bridge decides which reports that pushed open as an update: once the pull request's Review line fills in again, or at once for a reply.
+const checkUpdate = message => message.kind === "report" && Boolean(message.update);
 const checkCardReport = message => checkReply(message) || checkUpdate(message);
+// A report that pushed stays unread until its pull request's Review line changes and it opens as the update card.
+const checkPendingUpdate = message => message.kind === "report" && Boolean(message.options?.pull_requests?.length) && !message.update;
 // A call auto mode refused opens on top like a reply, but waits on you as a hail: leaving its mission doesn't read it.
 const checkTopCard = message => checkCardReport(message) || message.kind === "refusal";
 const checkPinned = (entry, { mission, session_id }) => (mission ? entry.mission?.id === mission : entry.ships.includes(session_id));
@@ -148,7 +151,7 @@ function forgetReports(ids) {
 /** Marks the reports of the missions you opened as read once you go to another mission. */
 function leaveMission(nextKey) {
   const left = [...openedReports.values()].filter(report => findShipKey(report.session_id) !== nextKey);
-  const read = left.filter(checkWaiting).map(report => report.id);
+  const read = left.filter(report => checkWaiting(report) && !checkPendingUpdate(report)).map(report => report.id);
   forgetReports(left.map(report => report.id));
   if (!read.length) return;
   fleet.messages = fleet.messages.filter(({ id }) => !read.includes(id));

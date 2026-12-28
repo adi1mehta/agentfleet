@@ -199,7 +199,8 @@ def record_pushes(db, session, event):
 
 def start_turn(db, session, cwd, turn_offset):
     fleet_log.save_ship(
-        db, session, cwd, status="working", in_turn=True, sent_back=None, used_steps=None, queue_offset=None, background=None, turn_offset=turn_offset,
+        db, session, cwd, status="working", in_turn=True, turn_started_at=time.time(), sent_back=None, used_steps=None, queue_offset=None, background=None,
+        turn_offset=turn_offset,
     )
     fleet_log.clear_prompts(db, session)
     fleet_log.clear_api_errors(db, session)

@@ -69,7 +69,7 @@ function drawReply(card, actions, reply, waiting) {
   makeElement("div", { class: "said", "data-fold": `report ${reply.id}` }, card).appendChild(formatText(reply.text));
   const facts = urls.length && makeElement("div", { class: "pr-facts" }, card);
   for (const [at, url] of urls.entries()) {
-    const pullRequest = fleet.messages.find(message => message.kind === "pr" && message.url === url);
+    const pullRequest = listPullRequests().find(message => message.url === url);
     if (pullRequest) drawPullRequestState(pullRequest, facts, label => urls.length > 1 ? `PR ${numbers[at]}: ${label}` : label);
     const link = drawGitHubLink({ url }, actions, { class: "primary", text: urls.length > 1 ? `Open PR ${numbers[at]} on GitHub` : "Open on GitHub" });
     // An update asks you to look at the pull request again, so opening it is reading it; a reply waits for Got it.
