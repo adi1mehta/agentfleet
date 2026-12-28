@@ -569,6 +569,122 @@ def test_a_turn_ending_in_a_question_is_a_hail_until_you_reply(fleet):
     assert list_hails(state) == []
 
 
+def write_call(call_id, name="Bash", **tool_input):
+    return {**write_tool_call(name, **tool_input), "id": call_id}
+
+
+def write_result(call_id, content, **fields):
+    record = write_tool_result(content)
+    record["message"]["content"][0].update(tool_use_id=call_id, **fields)
+    return record
+
+
+def write_denial(reason="[Unauthorized Access]"):
+    return (
+        f"Permission for this action was denied by the Claude Code auto mode classifier. Reason: {reason}. If you have other tasks that don't "
+        "depend on this action, continue working on those. If you still need it then, they can allow it: when your turn ends, Claude Code "
+        "shows them the last call you made, if it was blocked, and asks them about it."
+    )
+
+
+def prompt_ship(fleet, prompt, session="s1", cwd="/work/projects/api"):
+    path = fleet.write_transcript(session=session, project=cwd)
+    fleet.send_hook(build_event("UserPromptSubmit", session=session, cwd=cwd, prompt=prompt, transcript_path=str(path)))
+    return path
+
+
+def refuse_push(fleet, message, path=None, session="s1", cwd="/work/projects/api", reason="[Unauthorized Access]"):
+    path = path or prompt_ship(fleet, "Open the pull request for refunds", session, cwd)
+    # The push is the last call, though the other call's result comes after its refusal.
+    fleet.write_transcript(
+        write_prompt("Open the pull request for refunds"),
+        *write_reply(write_call("t1", command="git status"), write_call("t2", command="git push -u origin refunds\ngit status"), stop_reason="tool_use"),
+        write_result("t2", write_denial(reason), is_error=True), write_result("t1", "On branch refunds"),
+        *write_reply(write_text(message), message="m2"), session=session, project=cwd,
+    )
+    return fleet.end_turn(message, session=session, cwd=cwd, transcript_path=str(path))
+
+
+@pytest.mark.parametrize(("reason", "shown"), [
+    ("[Unauthorized Access]", "Unauthorized Access"),
+    ("Stage 2 classifier error - blocking based on stage 1 assessment (usually transient)", "Stage 2 classifier error - blocking based on stage 1 assessment (usually transient)"),
+], ids=["a category", "a sentence"])
+def test_a_call_auto_mode_refused_as_its_turn_ended_hails_you_until_your_next_prompt(fleet, reason, shown):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    question = "Should I open the pull request once it is pushed?"
+    assert refuse_push(fleet, f"Pushing the branch needs your approval.\n\n{question}", reason=reason) is None
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        assert find_ship(state, "checkout")["state"] == "hailing"
+        assert [(entry["kind"], entry["title"], entry["options"], entry["text"]) for entry in state["messages"]] == [
+            ("question", question, None, question),
+            ("refusal", "Auto mode refused Bash: git push -u origin refunds", {"call": "Bash: git push -u origin refunds", "reason": shown}, ""),
+        ]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Push it, the branch is mine"))
+        assert bridge.read_fleet()["messages"] == []
+
+
+REFUSED_PUSH = [*write_reply(write_call("t1", command="git push -u origin refunds"), stop_reason="tool_use"), write_result("t1", write_denial(), is_error=True)]
+
+
+@pytest.mark.parametrize("turns", [
+    [[*REFUSED_PUSH, *write_reply(write_call("t2", command="git status"), message="m2", stop_reason="tool_use"), write_result("t2", "On branch refunds")]],
+    [REFUSED_PUSH, []],
+    [[*write_reply(write_call("t1", "Grep", pattern="auto mode classifier"), stop_reason="tool_use"), write_result("t1", f"hooks/notes.md:3: {write_denial()}")]],
+], ids=["another call follows it", "an earlier turn ended on it", "its last call's output quotes one"])
+def test_a_refused_call_that_is_not_its_turns_last_is_no_hail(fleet, turns):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    for number, records in enumerate(turns):
+        prompt, message = f"Refunds, part {number + 1}", f"Part {number + 1} of refunds is done."
+        path = prompt_ship(fleet, prompt)
+        fleet.write_transcript(write_prompt(prompt), *records, *write_reply(write_text(message), message=f"r{number}"))
+        assert fleet.end_turn(message, transcript_path=str(path)) is None
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert find_ship(state, "checkout")["state"] == "reporting"
+    assert [(entry["kind"], entry["text"]) for entry in state["messages"]] == [("report", message)]
+
+
+def test_a_turn_another_session_starts_leaves_the_refusal_before_it_as_it_was(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    assert refuse_push(fleet, "Pushing the branch needs your approval.") is None
+    with fleet.start_bridge() as bridge:
+        [refusal] = list_messages(bridge.read_fleet(), "refusal")
+        peer = 'Another Claude session sent a message:\n<cross-session-message from="search">Is the refunds API stable?</cross-session-message>'
+        reply = "The refunds API is stable.\n\nShould I tag a release for it?"
+        path = prompt_ship(fleet, peer)
+        fleet.write_transcript(
+            {"type": "system", "subtype": "turn_duration", "isSidechain": False},
+            {"type": "user", "message": {"role": "user", "content": peer}, "isMeta": True, "origin": {"kind": "peer"}, "isSidechain": False},
+            *write_reply(write_text(reply), message="m3"),
+        )
+        fleet.leave_question(reply, transcript_path=str(path))
+        state = bridge.read_fleet()
+        assert [(entry["id"], entry["created_at"]) for entry in list_messages(state, "refusal")] == [(refusal["id"], refusal["created_at"])]
+        assert [entry["text"] for entry in list_messages(state, "question", "report")] == ["Should I tag a release for it?", "Pushing the branch needs your approval."]
+
+
+
+@pytest.mark.parametrize("prompt", [
+    '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "Run the tests" completed (exit code 0)</summary>\n</task-notification>',
+    'Another Claude session sent a message:\n<cross-session-message from="search">Is the refunds API stable?</cross-session-message>',
+], ids=["a task notification", "another session's message"])
+def test_a_message_taken_in_after_a_refused_call_leaves_its_card(fleet, prompt):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    path = prompt_ship(fleet, "Open the pull request for refunds")
+    fleet.write_transcript(
+        write_prompt("Open the pull request for refunds"),
+        *write_reply(write_call("t1", command="git push -u origin refunds"), stop_reason="tool_use"),
+        write_result("t1", write_denial(), is_error=True),
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt}, "isSidechain": False},
+    )
+    fleet.send_hook(build_event("UserPromptSubmit", prompt=prompt, transcript_path=str(path)))
+    message = "The tests pass. Pushing the branch needs your approval."
+    fleet.write_transcript(*write_reply(write_text(message), message="m2"))
+    assert fleet.end_turn(message, transcript_path=str(path)) is None
+    with fleet.start_bridge() as bridge:
+        assert [entry["title"] for entry in list_messages(bridge.read_fleet(), "refusal")] == ["Auto mode refused Bash: git push -u origin refunds"]
+
 def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     questions = [{"question": "Which payment provider?", "header": "Provider", "multiSelect": False,
@@ -2666,6 +2782,37 @@ def test_a_turn_that_pushes_to_its_pull_requests_names_them_and_what_started_it(
         assert list_reports(bridge.read_fleet()) == []
 
 
+def test_a_refused_turn_that_pushed_to_its_pull_request_still_updates_it(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    with fleet.start_bridge() as bridge:
+        wait_for_pull_request_titles(bridge, "Refund part of an order")
+        path = prompt_ship(fleet, "Make refunds take a reason")
+        push_commit(fleet, api)
+        assert refuse_push(fleet, "Refunds take a reason now.", path=path) is None
+        assert read_report_options(bridge, "Refunds take a reason now.") == [{"pull_requests": ["https://github.com/acme/api/pull/42"], "after": "Make refunds take a reason"}]
+        assert [refusal["title"] for refusal in list_messages(bridge.read_fleet(), "refusal")] == ["Auto mode refused Bash: git push -u origin refunds"]
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Now add the changelog entry"))
+        assert [pull_request["text"] for pull_request in list_pull_requests(bridge.read_fleet())] == ["Refund part of an order"]
+
+
+
+def test_a_refused_call_opens_above_the_update_card_its_turn_made(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    path = prompt_ship(fleet, "Make refunds take a reason")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        push_commit(fleet, api)
+        assert refuse_push(fleet, "Refunds take a reason now.", path=path) is None
+        wait_for_titles(page, "Auto mode refused Bash: git push -u origin refunds", "Refunds take a reason now.", "PR 42: Refund part of an order")
+        expect_text(page.locator("#card .current"), "Refused by auto mode")
+
+
 def describe_review(fleet, review, **fields):
     fleet.describe_pull_request(42, "Refund part of an order", headRefName="feat/refunds", body=f"Staff can refund part of an order.\n\nReview: {review}", **fields)
 
@@ -4675,6 +4822,29 @@ def test_an_order_typed_on_a_pull_request_report_or_question_names_it(fleet, ope
         assert order.endswith("\n\nThanks\n") and "About" not in order
 
 
+def test_a_refused_call_opens_on_top_of_its_mission_until_an_order_answers_it(fleet, open_page):
+    start_two_ships(fleet)
+    fleet.run_command("mission", "Refunds")
+    fleet.run_command("mission", "join", "Refunds", session="s2")
+    fleet.leave_question("The search index is rebuilt.\n\nShould I drop the old index?", session="s2")
+    assert refuse_push(fleet, "Pushing the branch needs your approval.") is None
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        wait_for_titles(page, "Auto mode refused Bash: git push -u origin refunds", "Should I drop the old index?")
+        card = page.locator("#card .current")
+        for text in ("Refused by auto mode", "Bash: git push -u origin refunds", "Reason: Unauthorized Access", "Allow it with /permissions in its terminal, or send checkout an order below."):
+            expect_text(card, text)
+        assert "Pushing the branch needs your approval." not in card.inner_text()
+        page.locator("#strip").get_by_role("button", name="checkout, hailing you, waiting on you", exact=True).wait_for()
+        box = page.locator("#orders").get_by_role("textbox", name="Orders for checkout")
+        box.fill("Push it, the branch is mine")
+        box.press("Enter")
+        assert 'About the call auto mode refused, "Bash: git push -u origin refunds":\n\nPush it, the branch is mine\n' in fleet.read_order(waiting)
+        wait_for_titles(page, "Should I drop the old index?")
+        page.locator("#strip").get_by_role("button", name="checkout, under way", exact=True).wait_for()
+
+
 def test_a_reply_on_a_step_goes_to_the_ship_whose_mission_you_opened_it_from(fleet, open_page):
     start_two_ships(fleet)
     step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
@@ -5619,6 +5789,17 @@ def test_a_workers_reports_and_questions_go_to_its_lead_and_not_to_you(fleet):
         again = fleet.start_orders_hook(session="s1")
         time.sleep(6)
         assert again.poll() is None
+
+
+def test_a_workers_refused_turn_reports_to_its_lead_and_the_refusal_waits_on_you(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        assert refuse_push(fleet, "The button sits under the logo now.", session=worker, cwd=str(web)) is None
+        assert [(message["kind"], message["session_id"]) for message in bridge.read_fleet()["messages"]] == [("refusal", worker), ("report", worker)]
+        news = fleet.read_order(fleet.start_orders_hook(session="s1"))
+        assert "web-worker-1 reported:\n> The button sits under the logo now." in news and news.count("reported:") == 1
 
 
 def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lead(fleet):
