@@ -153,8 +153,8 @@ class Fleet:
             "additions": 12, "deletions": 3, "changedFiles": 2, "statusCheckRollup": [], **fields,
         }))
 
-    def write_transcript(self, *records, session="s1"):
-        folder = Path(self.env["CLAUDE_HOME"]) / "projects" / "-work-projects-api"
+    def write_transcript(self, *records, session="s1", project="/work/projects/api"):
+        folder = Path(self.env["CLAUDE_HOME"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(project))
         folder.mkdir(parents=True, exist_ok=True)
         with open(folder / f"{session}.jsonl", "a") as transcript:
             transcript.write("".join(record if isinstance(record, str) else json.dumps(record) + "\n" for record in records))
@@ -5410,7 +5410,13 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
         worker = start_worker(fleet, bridge)
-    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}}, session=worker)
+    footer = web.parent / "web-footer"
+    footer.mkdir()
+    # Claude Code moved the conversation to the worktree's project when the worker entered it.
+    fleet.write_transcript(
+        {"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Move the sign-in button."}},
+        {"type": "user", "cwd": str(footer), "message": {"role": "user", "content": "Push it."}}, session=worker, project=footer,
+    )
     for number in (42, 43):
         open_pull_request(fleet, number, session=worker, cwd=str(web))
     hook = wake_for_merge(fleet, 42, worker)
@@ -5436,7 +5442,7 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
         assert bridge.send_request("/api/ships/s1/resume", "POST", body={}) == 409
         ended.get_by_role("button", name="Resume web-worker-1").click()
         [call] = [call for call in fleet.read_background_calls(2) if "--resume" in call["args"]]
-        assert call["cwd"] == str(web) and call["args"][call["args"].index("--resume") + 1] == worker
+        assert call["cwd"] == str(footer) and call["args"][call["args"].index("--resume") + 1] == worker
         assert "where your part stands" in read_first_prompt(call)
         ended.wait_for(state="detached")
         expect_text(page.locator(f'[data-field="chip {worker}"]'), "web-worker-1")
@@ -5465,6 +5471,11 @@ def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open
         page.locator("#rows .row-title", has_text="PR 42").click()
         expect_text(page.locator("#card .current-source"), "web-worker-1 (Claude) at web")
         expect_text(page.locator("#card h2"), "Move the sign-in button")
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "web-worker-1's pull request merged" in notice and "The bridge stops" not in notice
 
 
 def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_a_terminal(fleet, open_page):

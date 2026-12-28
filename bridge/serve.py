@@ -351,12 +351,12 @@ def count_changed_files(folder):
 
 
 def resume_session(session_id):
-    """Start a session that ended again in the background, from the folder it first ran in; return why it can't, or None."""
+    """Start a session that ended again in the background, from the folder Claude Code keeps its conversation under; return why it can't, or None."""
     db = fleet_log.open_log()
     ship = db.execute("SELECT status FROM ships WHERE session_id = ?", (session_id,)).fetchone()
     db.close()
     path = transcript.find_transcript(session_id)
-    folder, sessions = path and transcript.read_start_folder(path), read_running_sessions()
+    folder, sessions = path and transcript.read_project_folder(path), read_running_sessions()
     # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
     if not ship or ship["status"] != "left" or sessions is None or any(session.get("sessionId") == session_id for session in sessions):
         return "It runs, or the bridge can't tell whether it does."
