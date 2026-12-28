@@ -273,8 +273,7 @@ def record_event(db, event):
         fleet_log.resolve_unkeyed_entries(db, session, ("permission",))
         if event.get("tool_name") == "Bash":
             record_pushes(db, session, event)
-        if not event.get("agent_id"):
-            fleet_log.note_pull_request_words(db, session, lambda: transcript.read_latest_text(event.get("transcript_path")))
+        fleet_log.note_pull_request_words(db, session, lambda: transcript.read_latest_text(event.get("transcript_path")))
         if name == "PostToolUse" and event.get("tool_name") == "Bash":
             record_pull_request(db, session, event)
         elif name == "PostToolUse":

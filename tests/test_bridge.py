@@ -796,8 +796,11 @@ def test_a_pull_request_quotes_the_first_message_its_ship_wrote_about_it(fleet):
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Is it done?"))
     fleet.end_turn(
         "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed.\n\n"
-        "**Receipts:**\n\n| Who | What they get |\n|---|---|\n| Staff | A copy of each receipt |"
+        "**Receipts:**\n\n| Who | What they get |\n|---|---|\n| Staff | A copy of each receipt |\n\n#42 is still waiting for review."
     )
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add receipts to the email"))
+    path = fleet.write_transcript(*write_reply(write_text("Receipts go on top of #43."), write_tool_call(), message="m4", stop_reason="tool_use"))
+    fleet.finish_tool(transcript_path=str(path))
     with fleet.start_bridge() as bridge:
         words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
     receipts = "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed."
