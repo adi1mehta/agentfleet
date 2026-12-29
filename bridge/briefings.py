@@ -23,8 +23,9 @@ BRIEFING_RULES = (
     "one starts. In 'directions', give one entry per direction: its status, one of "
     f"{', '.join(STATUSES)}, and what the person asked in a few words, with a Markdown link to its pull request when it has one. Fold "
     "follow-ups, repeats and small talk into the direction they belong to. Keep every direction of your last briefing and every new one, "
-    "except that when your last briefing was written on an earlier day, you leave out the ones it marks Done or Answered, since the page "
-    "keeps those. A direction in your last briefing stays until a report or the log says it's done. 'stands' says in at most four sentences "
+    "except that when your last briefing was written on an earlier day, you leave out the ones it marks Done or Answered, even though they "
+    "are still among the person's directions, unless something since reopened them: the page keeps those. A direction keeps its status from "
+    "your last briefing until a report or the log changes it. 'stands' says in at most four sentences "
     "what is done, what comes next in order, and what waits on the person. 'order' gives the numbers of the open pull requests and steps in the order the person should take them: a step after the pull "
     f"request it waits on, and what unblocks the most first. Plain American English, no greeting. {DATA_WARNING}"
 )
