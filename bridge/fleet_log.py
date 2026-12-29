@@ -797,7 +797,7 @@ def describe_ship(ship, messages, pages, mission_id, workers):
 
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
-    missions, ended_missions = list_shown_missions(db) + list_starting_missions(db), list_ended_missions(db)
+    missions, ended_missions = list_shown_missions(db) + list_starting_missions(db), list_ended_missions(db) + list_ended_lone_ships(db)
     messages, unlisted = list_messages(db, rows, {ship["session_id"] for mission in [*missions, *ended_missions] for ship in mission.get("ended", [])})
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
     workers = {row["session_id"] for row in db.execute("SELECT session_id FROM workers")}
@@ -1279,6 +1279,20 @@ def list_ended_missions(db):
         and (left := [member for member in mission["members"] if not member["running"]])
         and (last_left := max(member["left_at"] or 0 for member in left))
         and (mission["ended_at"] or (len(left) == len(mission["members"]) and last_left >= today))
+    ]
+
+
+def list_ended_lone_ships(db):
+    """Background sessions on no mission that stopped today, each as a mission of one: a terminal you closed stays unlisted."""
+    rows = db.execute(
+        "SELECT session_id, COALESCE(name, substr(session_id, 1, 8)) AS name, repo, changes_left, status_since FROM ships"
+        " WHERE status = 'left' AND session_kind = 'background' AND status_since >= ? AND session_id NOT IN (SELECT session_id FROM mission_members)"
+        " ORDER BY status_since", (find_day_start(time.time()),),
+    )
+    return [
+        {"id": f"s{row['session_id']}", "name": row["name"], "lead": None, "lone": True, "ended_at": row["status_since"],
+         "ended": [{"session_id": row["session_id"], "name": row["name"], "repo": row["repo"], "worker": False, "changes_left": row["changes_left"]}]}
+        for row in rows
     ]
 
 

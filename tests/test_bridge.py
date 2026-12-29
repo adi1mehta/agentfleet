@@ -6605,6 +6605,30 @@ def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended_t
         assert read_ended_missions(bridge) == []
 
 
+def test_a_background_ship_on_no_mission_that_stops_waits_under_ended_today_with_resume(fleet, open_page):
+    web = fleet.open_repo("web", "old1")
+    for session in ("bg1", "t1"):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Note the open bugs."}}, session="bg1", project=web)
+    fleet.set_running_sessions(("bg1", "web-notes", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("web-terminal")
+        assert bridge.send_request("/api/ships/bg1/stop", "POST", body={}) == 200
+        fleet.set_running_sessions()
+        wait_for_ship_left(bridge, "t1")
+        assert read_ended_missions(bridge) == [("web-notes", ["web-notes"])]
+        page.locator('[data-field="strip ended"]').click()
+        rows = page.locator("#rows")
+        rows.locator('[data-field="ended-mission sbg1"]').click()
+        expect_text(page.locator("#card .kicker"), "Mission of one, ended")
+        expect_text(page.locator('[data-field="ended bg1"]'), "Ship at web")
+        page.get_by_role("button", name="Resume web-notes").click()
+        bridge.wait_for_ship("web-notes")
+        assert read_ended_missions(bridge) == []
+        expect_text(page.locator('[data-field="strip sbg1"]'), "web-notes")
+
+
 def test_resuming_a_ship_opens_its_mission_again_or_joins_the_open_one_by_its_name(fleet):
     web = start_led_mission(fleet)
     fleet.set_running_sessions(

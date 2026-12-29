@@ -542,9 +542,10 @@ const listEndedReports = mission => fleet.messages.filter(message => message.kin
 
 function drawEndedMissionPage(entry, page) {
   const mission = entry.ended.find(({ id }) => id === view.ended) || entry.ended[0];
-  makeElement("p", { class: "kicker", text: "Mission, ended" }, page);
+  makeElement("p", { class: "kicker", text: mission.lone ? "Mission of one, ended" : "Mission, ended" }, page);
   makeElement("h2", { text: mission.name }, page);
-  makeElement("p", { class: "hint", text: `${describeEndedMission(mission)} Resume on a ship starts it again with its conversation, and opens the mission again.` }, page);
+  const resume = mission.lone ? "Resume starts it again with its conversation." : "Resume on a ship starts it again with its conversation, and opens the mission again.";
+  makeElement("p", { class: "hint", text: `${describeEndedMission(mission)} ${resume}` }, page);
   drawEndedShips({ lead: mission.lead, mission }, page);
   drawMissionReports({ messages: listEndedReports(mission) }, page);
 }
