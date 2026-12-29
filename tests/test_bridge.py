@@ -928,7 +928,7 @@ def test_a_pull_request_shows_what_its_ship_said_and_the_latest_word_of_each_oth
     ]
 
 
-def test_a_pull_request_quotes_the_first_message_its_ship_wrote_about_it(fleet):
+def test_a_pull_request_quotes_the_newest_message_its_ship_wrote_about_it(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "busy"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
     open_pull_request(fleet, 42)
@@ -953,15 +953,13 @@ def test_a_pull_request_quotes_the_first_message_its_ship_wrote_about_it(fleet):
     path = fleet.write_transcript(*write_reply(write_text("Receipts go on top of #43."), write_tool_call(), message="m4", stop_reason="tool_use"))
     fleet.finish_tool(transcript_path=str(path))
     with fleet.start_bridge() as bridge:
-        words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
-    receipts = "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed."
-    assert words == {"PR 42": [("checkout", "Draft PR 42 is up: staff can refund part of an order.")], "PR 43": [("checkout", receipts)]}
+        said = {pull_request["title"]: [(word["ship"], word["text"], word["created_at"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
+        time.sleep(1.1)
+        fleet.finish_tool(transcript_path=str(path))
+        assert {pull_request["title"]: [(word["ship"], word["text"], word["created_at"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())} == said
+    words = {title: [(ship, text) for ship, text, _ in quoted] for title, quoted in said.items()}
+    assert words == {"PR 42": [("checkout", "#42 is still waiting for review.")], "PR 43": [("checkout", "Receipts go on top of #43.")]}
 
-    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
-        log.execute("UPDATE entries SET own_words = NULL, own_words_at = NULL")
-    with fleet.start_bridge() as bridge:
-        words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
-    assert words == {"PR 42": [("checkout", "- #42 still waits for review.")], "PR 43": [("checkout", receipts)]}
 
 
 def test_a_ship_keeps_the_pages_it_made_with_the_newest_first(fleet):
@@ -4878,6 +4876,26 @@ def test_an_address_in_a_step_shows_the_site_it_opens(fleet, open_page, written,
         link.wait_for()
         assert (link.inner_text(), link.get_attribute("href")) == (shown, shown)
 
+
+def test_a_pull_request_card_its_ship_writes_about_again_ignores_the_next_click(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_review(fleet, "full at 3333333", isDraft=True)
+    open_pull_request(fleet, 42)
+    fleet.end_turn("Draft PR 42 is up.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card = page.locator("#card")
+        card.locator(".current").get_by_role("link", name="Open on GitHub").wait_for()
+        expect_text(card.locator(".current"), "Draft PR 42 is up.")
+        path = fleet.write_transcript(*write_reply(write_text("Now the shipping refunds."), write_tool_call(), message="m1", stop_reason="tool_use"))
+        fleet.finish_tool(transcript_path=str(path))
+        expect_text(page.locator(".mission-line"), "Under way")
+        page.locator("#card:not([data-paused])").wait_for()
+        note = "PR 42 refunds the shipping too.\n\n- PR 42 keeps the old receipts."
+        path = fleet.write_transcript(*write_reply(write_text(note), write_tool_call(), message="m2", stop_reason="tool_use"))
+        fleet.finish_tool(transcript_path=str(path))
+        expect_text(card.locator(".current"), "PR 42 keeps the old receipts.")
+        assert card.get_attribute("data-paused") is not None
 
 def test_a_step_that_changes_while_you_read_it_ignores_the_next_click(fleet, open_page):
     start_two_ships(fleet)
