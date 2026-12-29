@@ -53,7 +53,7 @@ function drawPullRequestDetails(pullRequest, parent) {
 
 // Above a message: what its ship made, each opening in a new tab
 
-function drawShipLinks(box, pullRequests, pages) {
+function drawShipLinks(box, pullRequests, pages, owner) {
   for (const pullRequest of pullRequests.filter(({ url }) => url.startsWith("https://github.com/"))) {
     const link = makeElement("a", { class: "ship-link", href: pullRequest.url, target: "_blank", rel: "noopener", title: pullRequest.title, "data-field": `link ${pullRequest.id}` }, box);
     makeElement("span", { class: "icon dock", "aria-hidden": "true" }, link);
@@ -61,7 +61,7 @@ function drawShipLinks(box, pullRequests, pages) {
     drawPullRequestState(pullRequest, link);
     makeElement("span", { text: "↗", "aria-hidden": "true" }, link);
   }
-  const showAll = view.allPagesOf === findReaderSession();
+  const showAll = view.allPagesOf === owner;
   for (const { url, title } of showAll ? pages : pages.slice(0, NEWEST_PAGES)) {
     const link = makeElement("a", { class: "ship-link", href: url, target: "_blank", rel: "noopener", title, "data-field": `page ${url}` }, box);
     makeElement("span", { class: "icon page", "aria-hidden": "true" }, link);
@@ -71,7 +71,7 @@ function drawShipLinks(box, pullRequests, pages) {
   const more = pages.length - NEWEST_PAGES;
   if (more > 0) {
     makeButton(showAll ? "Fewer pages" : `+${more} ${more === 1 ? "page" : "pages"}`, () => {
-      view.allPagesOf = showAll ? null : findReaderSession();
+      view.allPagesOf = showAll ? null : owner;
       drawBridge();
     }, { class: "more-pages", "data-field": "more-pages" }, box);
   }
@@ -79,9 +79,12 @@ function drawShipLinks(box, pullRequests, pages) {
 
 function drawLinks() {
   const session = findReaderSession(), openCard = view.talking ? null : view.open?.id;
-  if (view.allPagesOf !== session) view.allPagesOf = null;
-  const pullRequests = listPullRequests().filter(({ id, session_id: ship }) => ship === session && id !== openCard);
+  // A mission's Briefing page has the pages of all its ships, newest first.
+  const entry = view.day ? null : findShownMission(), owner = session || entry?.key;
+  if (view.allPagesOf !== owner) view.allPagesOf = null;
+  const pullRequests = session ? listPullRequests().filter(({ id, session_id: ship }) => ship === session && id !== openCard) : [];
+  const shipPages = (session ? [session] : entry?.ships || []).flatMap(ship => findShip(ship)?.pages || []).sort((a, b) => b.updated_at - a.updated_at);
   // Any local process can write the fleet log, so a page's title links only to where Claude's pages are.
-  const pages = (findShip(session)?.pages || []).filter(({ url }) => url.startsWith("https://claude.ai/"));
-  redrawElement("ship-links", [view.allPagesOf === session, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages));
+  const pages = shipPages.filter(({ url }, index) => url.startsWith("https://claude.ai/") && shipPages.findIndex(page => page.url === url) === index);
+  redrawElement("ship-links", [owner, view.allPagesOf === owner, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages, owner));
 }
