@@ -7135,6 +7135,19 @@ def test_today_takes_a_missions_briefing_once_and_each_ships_reports_from_before
     assert prompt.count("The old account page is gone.") == 1 and prompt.count("The infra secret is set.") == 1
 
 
+
+def test_today_leaves_out_a_briefing_from_an_earlier_day(fleet):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        age_fleet_log(fleet, 86400)
+        fleet.age_briefings(-86400)
+        fleet.end_turn("Old orders can be refunded too.")
+        fleet.answer_model("Old orders can be refunded now.")
+        assert bridge.read_day()["text"] == "Old orders can be refunded now."
+    prompt = fleet.read_model_calls()[-1]["prompt"]
+    assert BRIEFING not in prompt and "Old orders can be refunded too." in prompt and "Refunds are in." not in prompt
+
 def start_mission_pull_requests(fleet, lead_status="idle"):
     fleet.set_running_sessions(("s1", "lead", "/work/projects/web", lead_status), ("s2", "accounts-api", "/work/projects/api", "idle"))
     fleet.run_command("mission", "Account pages")
