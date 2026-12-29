@@ -680,7 +680,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
         orders += fleet_log.list_notices(db) + [describe_fix_order(session_id, fixes) for session_id, fixes in fleet_log.list_fix_notices(db).items()]
         orders += [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
-        state["briefings"] = briefings.list_briefings(db, time.time(), self.server.briefings.list_updating_briefings())
+        state["briefings"] = briefings.list_briefings(db, self.server.briefings.list_updating_briefings())
         db.close()
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
