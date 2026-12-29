@@ -6607,16 +6607,20 @@ def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended_t
 
 def test_a_background_ship_on_no_mission_that_stops_waits_under_ended_today_with_resume(fleet, open_page):
     web = fleet.open_repo("web", "old1")
-    for session in ("bg1", "t1"):
+    for session in ("bg0", "bg1", "t1"):
         fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
     fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Note the open bugs."}}, session="bg1", project=web)
-    fleet.set_running_sessions(("bg1", "web-notes", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"))
+    fleet.set_running_sessions(
+        ("bg0", "web-old", str(web), "idle", "background"), ("bg1", "web-notes", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"),
+    )
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         bridge.wait_for_ship("web-terminal")
         assert bridge.send_request("/api/ships/bg1/stop", "POST", body={}) == 200
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "t1")
+        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+            log.execute("UPDATE ships SET status_since = status_since - 86400 WHERE session_id = 'bg0'")
         assert read_ended_missions(bridge) == [("web-notes", ["web-notes"])]
         page.locator('[data-field="strip ended"]').click()
         rows = page.locator("#rows")
