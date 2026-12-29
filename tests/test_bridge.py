@@ -6055,6 +6055,20 @@ def test_try_again_starts_a_failed_missions_lead_with_what_you_typed(fleet):
         assert read_missions(bridge) == [("Account pages", lead, [lead])]
 
 
+def test_try_again_starts_nothing_once_dismissed_and_says_why_when_the_folder_is_gone(fleet):
+    web = fleet.open_repo("web", "old1")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")
+    with fleet.start_bridge() as bridge:
+        for name in ("Account pages", "Billing pages"):
+            assert bridge.start_mission(name, f"Move the {name.lower()}.", [repo_folder(fleet, "web")]) == 200
+        dismissed, moved = bridge.wait_for_mission("Account pages"), bridge.wait_for_mission("Billing pages")
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
+        assert bridge.end_mission(dismissed) == 200 and bridge.retry_mission(dismissed) == 409
+        web.rename(web.with_name("web-moved"))
+        assert bridge.retry_mission(moved) == 200
+        assert str(web) in bridge.wait_for_mission("Billing pages")["error"] and len(fleet.read_background_calls()) == 2
+
+
 def test_try_again_on_a_missions_page_starts_its_lead(fleet, open_page):
     web = fleet.open_repo("web", "old1")
     fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")

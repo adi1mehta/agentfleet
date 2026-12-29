@@ -920,16 +920,16 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(400, "text/plain", b"bad request")
             return
         name, folders = name.strip(), {known[repo]: repo for repo in dict.fromkeys(repos)}
-        prompt = write_lead_prompt(what.strip(), name, folders, attachments or [])
+        prompt, folder = write_lead_prompt(what.strip(), name, folders, attachments or []), next(iter(folders.values()))
         try:
             with db:
-                mission_id = fleet_log.add_mission(db, name, list(folders), prompt)
+                mission_id = fleet_log.add_mission(db, name, list(folders), folder, prompt)
         except sqlite3.IntegrityError:
             self.send_body(409, "text/plain", b"a mission by that name is open")
             return
         finally:
             db.close()
-        threading.Thread(target=start_lead, args=(mission_id, name, next(iter(folders.values())), prompt), daemon=True).start()
+        threading.Thread(target=start_lead, args=(mission_id, name, folder, prompt), daemon=True).start()
         self.send_json(200, {"id": mission_id})
 
     def change_mission(self, mission_id, change):
@@ -940,10 +940,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db = fleet_log.open_log()
         if change == "retry":
             with db:
-                mission = fleet_log.take_failed_start(db, int(mission_id), fleet_log.list_repo_folders(db))
+                mission = fleet_log.take_failed_start(db, int(mission_id))
             db.close()
             if mission:
-                threading.Thread(target=start_lead, args=(mission["id"], mission["name"], mission["folder"], mission["lead_prompt"]), daemon=True).start()
+                threading.Thread(target=start_lead, args=(mission["id"], mission["name"], mission["lead_folder"], mission["lead_prompt"]), daemon=True).start()
             self.send_body(200 if mission else 409, "text/plain", b"starting" if mission else b"not a mission whose lead didn't start")
             return
         with db:

@@ -30,7 +30,7 @@ ADDED_COLUMNS = (
     ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
-    ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"),
+    ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -1045,22 +1045,20 @@ def start_mission(db, session_id, name, leading=True):
     return find_open_mission(db, name)
 
 
-def add_mission(db, name, repos, lead_prompt):
+def add_mission(db, name, repos, lead_folder, lead_prompt):
     """A mission the bridge starts: it has no lead until its lead's session starts and claims it."""
     return db.execute(
-        "INSERT INTO missions (name, lead, repos, lead_prompt, started_at) VALUES (?, '', ?, ?, ?)", (name, json.dumps(repos), lead_prompt, time.time()),
+        "INSERT INTO missions (name, lead, repos, lead_folder, lead_prompt, started_at) VALUES (?, '', ?, ?, ?, ?)",
+        (name, json.dumps(repos), lead_folder, lead_prompt, time.time()),
     ).lastrowid
 
 
-def take_failed_start(db, mission_id, folders):
-    """A mission whose lead didn't start, with its first repo's folder, starting again; None for any other."""
-    row = db.execute(
-        "SELECT * FROM missions WHERE id = ? AND lead = '' AND ended_at IS NULL AND lead_prompt IS NOT NULL", (mission_id,),
-    ).fetchone()
-    folder = row and folders.get(json.loads(row["repos"] or "[null]")[0])
-    if folder and db.execute("UPDATE missions SET error = NULL WHERE id = ? AND error IS NOT NULL", (mission_id,)).rowcount:
-        return {**dict(row), "folder": folder}
-    return None
+def take_failed_start(db, mission_id):
+    """A mission whose lead didn't start, starting again; None for any other."""
+    cleared = db.execute(
+        "UPDATE missions SET error = NULL WHERE id = ? AND lead = '' AND ended_at IS NULL AND error IS NOT NULL AND lead_prompt IS NOT NULL", (mission_id,),
+    ).rowcount
+    return db.execute("SELECT * FROM missions WHERE id = ?", (mission_id,)).fetchone() if cleared else None
 
 
 def claim_mission(db, session_id, mission_id):
