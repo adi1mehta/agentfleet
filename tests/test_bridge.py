@@ -7451,7 +7451,7 @@ def test_a_missions_page_shows_its_briefing_ships_and_waits_and_ends_it(fleet, o
         page.locator("#rows .overview-title").click()
         expect_text(card, "refunds and their emails")
         assert card.locator(".ship-chip").all_inner_texts() == [
-            "lead\nLead at web, report in\nThe account page plan is ready.", "accounts-api\nShip at api, report in\nThe accounts endpoint is in.",
+            "lead\nLead at web, report in\nThe account page plan is ready.", "accounts-api\nShip at api, report in\nThe accounts endpoint is in.", "Add a ship",
         ]
         page.locator("#rows .row-title", has_text="Revoke the test API key").click()
         assert list_titles(page) == ["Revoke the test API key"]
@@ -7559,6 +7559,21 @@ def test_add_a_ship_starts_a_session_in_a_repo_that_answers_to_you(fleet):
         assert find_ship(bridge.read_fleet(), "api-1")["mission"] == find_open_mission(bridge, "Refunds")["id"]
 
 
+def test_a_ship_whose_mission_ends_while_it_starts_stops_with_it(fleet):
+    web = start_led_mission(fleet)
+    api = fleet.open_repo("api", "old2")
+    fleet.quiet_background_sessions()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        mission = find_open_mission(bridge, "Sign-in pages")
+        assert bridge.add_ship(mission, str(api), "Add the refunds endpoint.") == 200
+        [call] = fleet.read_background_calls()
+        assert bridge.end_mission(mission) == 200
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "api-1", str(api), "idle", "background"))
+        fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(api)), variables={"AGENTFLEET_SHIP": call["ship"]})
+        assert fleet.read_stopped_sessions() == ["bg1"]
+
+
 def test_bring_a_running_session_onto_a_mission_tells_it_at_its_next_tool_call_or_prompt(fleet):
     start_two_missions(fleet)
     with fleet.start_bridge() as bridge:
@@ -7569,9 +7584,9 @@ def test_bring_a_running_session_onto_a_mission_tells_it_at_its_next_tool_call_o
         assert bridge.bring_ship(sign_in, "s2") == 200
         fleet_now = bridge.read_fleet()
         assert find_ship(fleet_now, "accounts-api")["mission"] == sign_in["id"] and "s2" not in find_open_mission(bridge, "Billing")["ships"]
+        assert 'moved accounts-api (api) off your mission to the mission "Sign-in pages"' in fleet.finish_tool(session="s3")
         told = fleet.read_order(lead_hook)
         assert told.startswith(transcript.SHIP_NEWS_INTRODUCTION) and 'moved accounts-api (api) onto your mission from the mission "Billing"' in told
-        assert 'moved accounts-api (api) off your mission to the mission "Sign-in pages"' in fleet.finish_tool(session="s3")
         # The session you bring isn't woken: it hears at its next tool call.
         time.sleep(1.5)
         assert ship_hook.poll() is None
@@ -7608,13 +7623,24 @@ def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_mi
     # The lead's row is as a fleet log written before directions had their own start: it counts from when the lead joined.
     with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
         db.execute("UPDATE mission_members SET directions_from = NULL WHERE session_id = 's1'")
+    fleet.set_running_sessions(
+        ("s1", "sign-in lead", str(web), "idle"), ("s2", "accounts-api", str(api), "busy"), ("s3", "billing lead", repo_folder(fleet, "infra"), "idle"),
+        ("s4", "footer", str(web), "idle"),
+    )
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("footer")
+        ship_hook = fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship("accounts-api")
+        fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd=str(api), prompt="Carry on"))
         sign_in = find_open_mission(bridge, "Sign-in pages")
         assert bridge.bring_ship(sign_in, "s2") == 200 and bridge.bring_ship(sign_in, "s4") == 200
-        # An order and the line about the move, added after the same tool call.
-        added = f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\nAdd the refunds page\n\n{fleet.finish_tool(session='s2')}"
+        assert bridge.order("Add the refunds page", session="s2") == 200
+        assert fleet.finish_tool(session="s2", agent_id="a1") is None
+        # The order and the line about the move come after the same tool call, the order first.
+        added = fleet.finish_tool(session="s2")
+        assert added.startswith(transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION) and added.endswith("the lead may send you word through the bridge.")
         fleet.write_transcript({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [added]}, "timestamp": write_moment(1)}, session="s2")
+        ship_hook.terminate()
         fleet.answer_model(BRIEFING_ANSWER)
         fleet.end_turn("The refunds page has its route.", session="s2", cwd=str(api))
         fleet.end_turn("The plan is ready.", cwd=str(web))
