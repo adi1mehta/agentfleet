@@ -560,7 +560,10 @@ function drawReader(top) {
     return;
   }
   const above = !view.day && entry && [describeMissionLine(entry), entry.messages.map(({ id }) => id), entry.mission?.error];
-  const buttons = [card, above, open?.kind !== "pr" && open?.options, open?.request?.key, sentAnswers.get(open?.id), findElement("ship-links").offsetHeight];
+  const buttons = [
+    card, above, open?.kind === "pr" ? open.words?.map(({ text }) => text) : open?.options, open?.request?.key, sentAnswers.get(open?.id),
+    findElement("ship-links").offsetHeight,
+  ];
   pauseClicks("card", buttons);
   const briefing = findEntryBriefing(entry);
   const content = view.day ? [view.day, countKinds(fleet.messages)] : [
