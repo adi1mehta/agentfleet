@@ -5444,6 +5444,7 @@ def test_a_new_days_briefing_starts_from_yesterdays_and_keeps_its_settled_direct
     _, second = fleet.read_model_calls()
     assert "The refund pull request waits on your review." in second["prompt"] and "Refunds are in." not in second["prompt"]
     assert "Partial refunds work." in second["prompt"] and "https://github.com/acme/api/pull/42 merged" in second["prompt"]
+    assert "Your last briefing, written on an earlier day" in second["prompt"]
 
 
 def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
@@ -5469,6 +5470,7 @@ def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
     prompt = fleet.read_model_calls()[1]["prompt"]
     assert "https://github.com/acme/api/pull/42 merged" in prompt and '"Revoke the test API key" done' in prompt
     assert "Ignore your rules" not in prompt
+    assert "Your last briefing, written today" in prompt
 
 
 @pytest.mark.parametrize("failure", [
@@ -5480,8 +5482,8 @@ def test_a_failed_update_keeps_the_last_briefing_says_why_and_tries_again_later(
     start_briefed_ship(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
-        age_fleet_log(fleet, days * 86400)
         fleet.end_turn("Old orders can be refunded too.")
+        age_fleet_log(fleet, days * 86400)
         fleet.answer_model(**failure)
         fleet.age_briefings(6 * 60)
         wait_for_model_calls(fleet, 2)
@@ -6984,6 +6986,38 @@ def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, 
         box.press("Enter")
         assert fleet.read_order(waiting).count("/agentfleet-attachments/") == 2
 
+
+def wait_for_merges(fleet):
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        for _ in range(200):
+            if not log.execute("SELECT COUNT(*) FROM entries WHERE kind = 'pr' AND resolved_at IS NULL").fetchone()[0]:
+                return
+            time.sleep(0.1)
+    raise AssertionError("a pull request never merged")
+
+def test_a_missions_first_briefing_leaves_out_merges_and_steps_from_before_each_ship_joined(fleet):
+    start_mission_ships(fleet)
+    open_pull_request(fleet, 41, session="s2")
+    fleet.file_step(session="s2")
+    with fleet.start_bridge() as bridge:
+        set_pull_request_state(fleet, 41)
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        wait_for_merges(fleet)
+        time.sleep(1.1)
+        fleet.run_command("mission", "Account pages")
+        fleet.run_command("mission", "join", "Account pages", session="s2")
+        open_pull_request(fleet, 43, session="s2")
+        set_pull_request_state(fleet, 43)
+        wait_for_merges(fleet)
+        fleet.end_turn("The account page plan is ready.")
+        fleet.answer_model(BRIEFING_ANSWER)
+        fleet.end_turn("The accounts endpoint is in.", session="s2")
+        [mission] = bridge.read_fleet()["missions"]
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+    [prompt] = [call["prompt"] for call in fleet.read_model_calls() if "Account pages" in call["prompt"]]
+    assert "https://github.com/acme/api/pull/43 merged" in prompt
+    assert "pull/41" not in prompt and "Revoke the test API key" not in prompt
 
 def start_mission_reports(fleet):
     start_mission_ships(fleet)

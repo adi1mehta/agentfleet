@@ -105,15 +105,15 @@ After a Bash call that runs `git push`, whether it succeeded or not, `fleet-log.
 | `written_at`, `tried_at` | The last answer, and the last try, which the 5 minutes count from; `tried_at` is saved before each call, so an answer the log can't save still waits 5 minutes |
 | `error` | Why the last try failed, cleared by the next answer |
 
-Each call is `claude -p --tools "" --safe-mode --output-format json --no-session-persistence --json-schema <schema>` with the rules as its system prompt, on the user's sign-in and default model; the schema asks for the directions, each with a status from `STATUSES`, where the work stands and the item order, which come back as `structured_output`. The model keeps the directions still open from any day and those done or answered today; `list_briefings` adds the ones earlier days' rows mark `Done` or `Answered` that the newest row doesn't repeat, so `GET /api/fleet` lists every direction since the ship or mission started while each call writes only the open ones and the day's. It sends `report_count`, the reports the briefing covers, and in `reports` only those you haven't read or it hasn't taken in. A prompt holds:
+Each call is `claude -p --tools "" --safe-mode --output-format json --no-session-persistence --json-schema <schema>` with the rules as its system prompt, on the user's sign-in and default model; the schema asks for the directions, each with a status from `STATUSES`, where the work stands and the item order, which come back as `structured_output`. The model keeps the directions of its last briefing and the new ones, leaving out those a briefing from an earlier day marks `Done` or `Answered`; `list_briefings` adds the ones earlier days' rows mark `Done` or `Answered` that the newest row doesn't repeat, so `GET /api/fleet` lists every direction since the ship or mission started while each call writes only the open ones and the day's. It sends `report_count`, every report since the ship started or each ship joined the mission, and in `reports` only those you haven't read or the briefing hasn't taken in. A prompt holds:
 
 | Part | From |
 |---|---|
-| The last briefing, today's or an earlier day's | `briefings.text` |
+| The last briefing, and whether it was written today or on an earlier day: from an earlier day, the model leaves out the directions it marks `Done` or `Answered` | `briefings.text`, `briefings.day` |
 | The user's directions, newest last, each with its ship, time and source | `transcript.list_directions`: each ship's newest 100 prompts, bridge orders and picker answers since it joined, read back from the end of its transcript a page at a time; a worker's typed prompts are its lead's and are left out |
 | The reports newer than the last briefing's `covered_until`, or for the first briefing every report since each ship joined | `entries` |
 | The open pull requests and steps, each with its entry id as its number, and whether a pull request's review still runs (no `entries.reviewed_at`) | `entries` and `step_waiters` |
-| The pull requests that merged or closed and the steps that were done or closed since the last briefing's `written_at`, or ever for the first briefing | `entries` |
+| The pull requests that merged or closed and the steps that were done or closed since the last briefing's `written_at`, or ever for the first briefing, and for a mission since each ship joined | `entries` |
 
 A failed call sets only `error`. The page sorts a mission's pull requests and steps by `item_order`, after replies and hails, and puts ids it doesn't name after it; an id that isn't an open item matches nothing.
 

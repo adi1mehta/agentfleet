@@ -49,7 +49,7 @@ The reader shows one thing at a time: the item open as the card, with the ship a
 | Waits on you | How many hails, docking requests and steps wait, listed on the left |
 | Ships | A chip for each ship with its role and state, the first line of its latest message, and, once its turn ends, the background work it waits on, such as "Waiting on full test suite and Review the diff"; clicking one opens its conversation |
 | Ended | A dashed chip for each ship of the mission that stopped or exited, with "Left 2 changed files" when the bridge stopped it with uncommitted changes in its folder, and Resume |
-| Briefing | The mission's briefing, or for a mission of one its ship's, headed with how many reports it covers and how many you haven't read, with the reports it hasn't taken in yet folded under it, one click each, and any unread report it doesn't cover, such as an API error; with no briefing yet, the reports since you looked |
+| Briefing | The mission's briefing, or for a mission of one its ship's, headed with how many reports its ships sent since they joined and how many you haven't read, with the reports it hasn't taken in yet folded under it, one click each, and any unread report it doesn't cover, such as an API error; with no briefing yet, the reports since you looked |
 | End mission | Ends it; a mission of one has "Open the conversation" instead while nothing waits |
 
 The order box under the reader sends to the card's ship, or with no card to the lead, and says so.

@@ -22,10 +22,10 @@ BRIEFING_RULES = (
     "open now, each with its number; facts from the fleet log, which are always right; and your last briefing, if there is one, where this "
     "one starts. In 'directions', give one entry per direction: its status, one of "
     f"{', '.join(STATUSES)}, and what the person asked in a few words, with a Markdown link to its pull request when it has one. Fold "
-    "follow-ups, repeats and small talk into the direction they belong to. Keep every direction that isn't done or answered, from any day, "
-    "and the ones done or answered today; leave out ones done or answered before today, since the page keeps those. A direction in your last "
-    "briefing stays until a report or the log says it's done. 'stands' says in at most four sentences what is done, what comes next in order, and what waits on the "
-    "person. 'order' gives the numbers of the open pull requests and steps in the order the person should take them: a step after the pull "
+    "follow-ups, repeats and small talk into the direction they belong to. Keep every direction of your last briefing and every new one, "
+    "except that when your last briefing was written on an earlier day, you leave out the ones it marks Done or Answered, since the page "
+    "keeps those. A direction in your last briefing stays until a report or the log says it's done. 'stands' says in at most four sentences "
+    "what is done, what comes next in order, and what waits on the person. 'order' gives the numbers of the open pull requests and steps in the order the person should take them: a step after the pull "
     f"request it waits on, and what unblocks the most first. Plain American English, no greeting. {DATA_WARNING}"
 )
 BRIEFING_SCHEMA = {
@@ -111,7 +111,6 @@ def list_subject_sessions(db, subject):
 
 
 def read_briefing(db, subject):
-    """The newest briefing written for the ship or mission, from any day."""
     return db.execute("SELECT * FROM briefings WHERE session_id = ? AND sections IS NOT NULL ORDER BY day DESC LIMIT 1", (subject,)).fetchone()
 
 
@@ -222,19 +221,22 @@ def format_items(items):
 
 
 def list_log_facts(db, subject, since):
-    """The pull requests of the ship or its mission that merged or closed, and the steps they waited on that were done or closed, since then."""
-    sessions = list_subject_sessions(db, subject)
+    """The pull requests of the ship or its mission that merged or closed, and the steps they waited on that were done or closed, since then
+    and since each ship joined the mission."""
+    sessions, mission_id = list_subject_sessions(db, subject), find_mission_id(subject)
     marks = ", ".join("?" for _ in sessions)
+    joined = "COALESCE((SELECT joined_at FROM mission_members WHERE session_id = {} AND mission_id = ?), 0)"
     facts = [
         f"Pull request {row['url']} {'merged' if row['outcome'] == 'merged' else 'closed without merging'} at {format_moment(row['resolved_at'])}."
         for row in db.execute(
             f"SELECT url, outcome, resolved_at FROM entries WHERE session_id IN ({marks}) AND kind = 'pr' AND outcome IN ('merged', 'closed')"
-            " AND resolved_at > ? ORDER BY resolved_at", (*sessions, since),
+            f" AND resolved_at > MAX(?, {joined.format('entries.session_id')}) ORDER BY resolved_at", (*sessions, since, mission_id),
         )
     ]
     for row in db.execute(
         f"SELECT DISTINCT entries.id, text, outcome, resolved_at FROM entries JOIN step_waiters ON step_id = entries.id WHERE step_waiters.session_id IN ({marks})"
-        " AND kind = 'step' AND (outcome = 'done' OR outcome LIKE 'closed:%') AND resolved_at > ? ORDER BY resolved_at", (*sessions, since),
+        f" AND kind = 'step' AND (outcome = 'done' OR outcome LIKE 'closed:%') AND resolved_at > MAX(?, {joined.format('step_waiters.session_id')})"
+        " ORDER BY resolved_at", (*sessions, since, mission_id),
     ):
         settled = "done" if row["outcome"] == "done" else f"closed because {row['outcome'].removeprefix('closed: ')}"
         facts.append(f'Step "{row["text"]}" {settled} at {format_moment(row["resolved_at"])}.')
@@ -260,7 +262,8 @@ def write_briefing_prompt(db, subject, now):
     last = read_briefing(db, subject)
     named, parts = find_mission_id(subject) is not None, [describe_subject(db, subject)]
     if last:
-        parts.append(f"Your last briefing, written {format_moment(last['written_at'])}, is where this one starts:\n\n{last['text']}")
+        written = "today" if last["day"] == name_day(now) else "on an earlier day"
+        parts.append(f"Your last briefing, written {written} ({format_moment(last['written_at'])}), is where this one starts:\n\n{last['text']}")
         reports = [report for report in list_subject_reports(db, subject, last["covered_until"]) if report["created_at"] > last["covered_until"]]
         facts = list_log_facts(db, subject, last["written_at"])
     else:
@@ -340,7 +343,6 @@ def list_briefings(db, updating):
 
 
 def add_settled_directions(directions, earlier):
-    """The newest briefing's directions, then those done or answered in earlier days' briefings that it doesn't repeat, newest day first."""
     seen = {direction["text"] for direction in directions}
     for row in earlier:
         for direction in json.loads(row["sections"])["directions"]:
