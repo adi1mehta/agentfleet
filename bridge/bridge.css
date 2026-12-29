@@ -202,23 +202,28 @@ a.ship-link { color: var(--text); }
 .picture img { width: 104px; height: 64px; object-fit: cover; border: 2px solid var(--edge); }
 #order-box .picture button, .picture button { position: absolute; top: 2px; right: 2px; width: 28px; min-height: 28px; padding: 0; border: 0; background: var(--bg); color: var(--text); font-size: 18px; line-height: 1; }
 
-/* New mission */
-#mission-form { width: min(780px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 22px 26px; border: 3px solid var(--text); background: var(--panel); color: var(--text); }
-#mission-form::backdrop { background: rgba(5, 8, 18, .8); }
-#mission-form[open] { display: flex; flex-direction: column; gap: 8px; }
-#mission-form label, #mission-form .label { margin-top: 8px; font-weight: 700; }
+/* New mission and Add a ship */
+#mission-form, #ship-form { width: min(780px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 22px 26px; border: 3px solid var(--text); background: var(--panel); color: var(--text); }
+#mission-form::backdrop, #ship-form::backdrop { background: rgba(5, 8, 18, .8); }
+#mission-form[open], #ship-form[open] { display: flex; flex-direction: column; gap: 8px; }
+#mission-form label, #mission-form .label, #ship-form label, #ship-form .label { margin-top: 8px; font-weight: 700; }
 #mission-form input { min-height: 44px; padding: 0 12px; border: 3px solid var(--edge); border-radius: 0; background: var(--bg); }
-#mission-form .typed { min-height: 96px; max-height: 260px; border-color: var(--edge); }
+#mission-form .typed, #ship-form .typed { min-height: 96px; max-height: 260px; border-color: var(--edge); }
 .form-bar { display: flex; align-items: center; justify-content: space-between; }
 .form-bar h2 { font: 400 36px/1 var(--pixel); }
 .form-bar button { width: 44px; height: 44px; border: 2px solid var(--line); background: none; font-size: 20px; }
 .repo-choices { display: flex; flex-wrap: wrap; gap: 8px; }
 .repo-choices button { min-height: 44px; padding: 0 14px; border: 2px solid var(--line); background: var(--bg); font-weight: 700; }
 .repo-choices button[aria-pressed="true"] { border-color: var(--text); background: var(--open); }
+.repo-choices button:disabled { color: var(--muted); }
+.repo-choices button small { display: block; font-weight: 400; }
+.ship-modes { margin-top: 8px; }
+.add-ship { border-style: dashed; font-weight: 700; }
+.ship-start small { max-width: 48ch; }
 .picture-drop { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 12px; border: 2px dashed var(--edge); }
-#mission-form .actions { justify-content: flex-end; margin-top: 8px; }
+#mission-form .actions, #ship-form .actions { justify-content: flex-end; margin-top: 8px; }
 #mission-form .actions .hint { flex: 1; min-width: 220px; }
-#mission-form .actions .primary { border-color: var(--text); background: var(--text); color: var(--bg); }
+#mission-form .actions .primary, #ship-form .actions .primary { border-color: var(--text); background: var(--text); color: var(--bg); }
 
 /* Long text folds behind Show more */
 [data-folded] { max-height: 15em; overflow: hidden; mask-image: linear-gradient(to bottom, #000 70%, transparent); }

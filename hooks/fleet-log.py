@@ -244,6 +244,8 @@ def record_event(db, event):
             fleet_log.claim_mission(db, session, int(os.environ["AGENTFLEET_MISSION"]))
         if os.environ.get("AGENTFLEET_WORKER", "").isdigit():
             fleet_log.claim_worker(db, session, int(os.environ["AGENTFLEET_WORKER"]))
+        if os.environ.get("AGENTFLEET_SHIP", "").isdigit():
+            fleet_log.claim_ship_start(db, session, int(os.environ["AGENTFLEET_SHIP"]))
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
             fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None)
@@ -374,19 +376,26 @@ def main():
         event["session_id"], event["hook_event_name"]
     except (ValueError, KeyError, TypeError):
         return
+    # A subagent's tool call would hand what waits to the subagent, which the session never hears from.
+    name, moved = event["hook_event_name"], None
+    telling = name == "UserPromptSubmit" or name == "PostToolUse" and not event.get("agent_id")
     try:
         db = fleet_log.open_log()
         with db:
             reason = record_event(db, event)
+            # Moving a session wakes nothing, so it hears what the bridge did at its next tool call or prompt.
+            if telling and (moved := fleet_log.take_ship_notices(db, event["session_id"], wakes=False)):
+                moved = f"{transcript.MOVE_NOTICE_INTRODUCTION}\n\n{moved}"
         db.close()
     except Exception:
         fleet_log.log_error()
         return
     if reason:
         print(json.dumps({"decision": "block", "reason": reason}))
-    # A subagent's tool call would hand the order to the subagent, which the session never hears from.
-    elif event["hook_event_name"] == "PostToolUse" and not event.get("agent_id"):
-        hand_over_order(event["session_id"])
+        return
+    added = [hand_over_order(event["session_id"]) if name == "PostToolUse" and telling else None, moved]
+    if any(added):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": "\n\n".join(filter(None, added))}}))
 
 
 def hand_over_order(session_id):
@@ -394,10 +403,10 @@ def hand_over_order(session_id):
     try:
         reply = waiting.call_bridge("/api/orders/next", {"session_id": session_id, "between_tools": True}, timeout=3)
     except ConnectionRefusedError:
-        return
-    if reply.get("order"):
-        added = f"{transcript.NOTICE_INTRODUCTIONS.get(reply.get('notice'), transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION)}\n\n{reply['order']}"
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": added}}))
+        return None
+    if not reply.get("order"):
+        return None
+    return f"{transcript.NOTICE_INTRODUCTIONS.get(reply.get('notice'), transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION)}\n\n{reply['order']}"
 
 
 if __name__ == "__main__":

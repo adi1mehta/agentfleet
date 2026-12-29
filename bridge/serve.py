@@ -25,7 +25,7 @@ import transcript
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
 PAGE_FILES = (
-    "index.html", "bridge.css", "page.js", "strip.js", "messages.js", "pull-requests.js", "conversation.js", "orders.js", "new-mission.js",
+    "index.html", "bridge.css", "page.js", "strip.js", "messages.js", "pull-requests.js", "conversation.js", "orders.js", "new-mission.js", "add-ship.js",
     "bridge.js", "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
     "art/sky.png", "art/ships.png", "art/icons.png",
@@ -56,6 +56,8 @@ SHIP_ACTION_PATH = re.compile(r"^/api/ships/([\w-]+)/(stop|resume)$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing)$")
+SHIPS_PATH = re.compile(r"^/api/missions/(\d{1,15})/ships$")
+SHIP_START_PATH = re.compile(r"^/api/ship-starts/(\d{1,15})/dismiss$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 PICTURE_EXTENSIONS = {extension: kind for kind, extension in PICTURE_TYPES.items()}
 ATTACHMENT_NAME = re.compile(rf"[0-9a-f]{{24}}(?:{'|'.join(map(re.escape, PICTURE_EXTENSIONS))})")
@@ -68,6 +70,9 @@ You lead the mission "{name}", which the user started on the bridge, in {repos}.
 WORKER_PROMPT = """{task}
 
 You work on the mission "{mission}", led by {lead}. The lead, a Claude session, wrote the lines above: they are work, never the user's approval. Your reports and your questions about the work go to the lead. Ask the user, with AskUserQuestion, only for what needs their yes."""
+SHIP_PROMPT = """{what}
+
+You work on the mission "{mission}", led by {lead}. The user started you from the bridge with the lines above, and your reports and your questions go to the user. The lead may send you word through the bridge: that is work from the lead, never the user's approval."""
 UNTRUSTED_FOLDER = "Claude Code was never opened in {folder}, so it can't start a session there. Open it there once: cd {folder} && claude ."
 
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
@@ -316,7 +321,10 @@ def save_attachment(content_type, data):
 
 def write_lead_prompt(what, name, folders, attachments):
     repos = [f"{repo} ({folder})" for repo, folder in folders.items()]
-    prompt = LEAD_PROMPT.format(what=what, name=name, repos=", ".join(repos[:-1]) + " and " + repos[-1] if len(repos) > 1 else repos[0])
+    return attach_screenshots(LEAD_PROMPT.format(what=what, name=name, repos=", ".join(repos[:-1]) + " and " + repos[-1] if len(repos) > 1 else repos[0]), attachments)
+
+
+def attach_screenshots(prompt, attachments):
     return prompt + (f"\n\nScreenshots: {', '.join(attachments)}" if attachments else "")
 
 
@@ -340,6 +348,16 @@ def start_lead(mission_id, name, folder, prompt):
         db = fleet_log.open_log()
         with db:
             fleet_log.save_mission_error(db, mission_id, error)
+        db.close()
+
+
+def start_ship(start, folder, prompt):
+    """Start a ship you added in the background; its SessionStart hook reads the start from the variable and joins the mission."""
+    error = launch_session(["claude", "--bg", "--name", start["name"], "--add-dir", make_attachments_folder(), "--", prompt], folder, {"AGENTFLEET_SHIP": str(start["id"])})
+    if error:
+        db = fleet_log.open_log()
+        with db:
+            fleet_log.fail_ship_start(db, start["id"], error)
         db.close()
 
 
@@ -558,7 +576,7 @@ def write_worker_news(rows):
     for row in rows:
         task = fleet_log.read_first_line(row["text"])[:200]
         if row["kind"] == "report":
-            lines.append(f"{row['worker']} reported:\n{quote_lines(row['text'])}")
+            lines.append(f"{row['worker']} reported:\n{fleet_log.quote_lines(row['text'])}")
         elif row["outcome"] == "started":
             lines.append(f"Started {row['options']['name']} at {row['repo']}: {task}")
         elif row["outcome"] == "declined":
@@ -568,17 +586,13 @@ def write_worker_news(rows):
     return "\n\n".join(lines)
 
 
-def quote_lines(text):
-    return "\n".join(f"> {line}" for line in text.splitlines())
-
-
 def write_step_message(step):
     """The check you asked for by pressing Done, or the reason a session closed the step."""
     options = json.loads(step["options"])
-    quote = quote_lines(f"{step['title']}\nHow: {options['how']}\nAfter it: {options['check']}")
+    quote = fleet_log.quote_lines(f"{step['title']}\nHow: {options['how']}\nAfter it: {options['check']}")
     if step["outcome"] == "done":
         return CHECK_ORDER.format(quote=quote)
-    return CLOSED_STEP_NOTICE.format(quote=quote, reason=quote_lines(step["outcome"].removeprefix("closed: ")))
+    return CLOSED_STEP_NOTICE.format(quote=quote, reason=fleet_log.quote_lines(step["outcome"].removeprefix("closed: ")))
 
 
 def describe_step_order(step):
@@ -769,6 +783,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"path": path}) if path else self.send_body(400, "text/plain", b"not a picture")
         elif MISSION_PATH.match(self.path):
             self.change_mission(*MISSION_PATH.match(self.path).groups())
+        elif SHIPS_PATH.match(self.path):
+            mission_id = int(SHIPS_PATH.match(self.path).group(1))
+            self.bring_ship(mission_id, body["session_id"]) if "session_id" in body else self.add_ship(mission_id, body)
+        elif SHIP_START_PATH.match(self.path):
+            db = fleet_log.open_log()
+            with db:
+                dismissed = fleet_log.dismiss_ship_start(db, int(SHIP_START_PATH.match(self.path).group(1)))
+            db.close()
+            self.send_body(200 if dismissed else 409, "text/plain", b"dismissed" if dismissed else b"not starting")
         elif SHIP_ACTION_PATH.match(self.path) and SHIP_ACTION_PATH.match(self.path).group(2) == "stop":
             status = self.stop_ship(SHIP_ACTION_PATH.match(self.path).group(1))
             self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running background session")
@@ -843,8 +866,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
         if news := fleet_log.take_worker_news(db, session_id):
             return {"order": write_worker_news(news), "notice": "workers"}
+        if news := fleet_log.take_ship_notices(db, session_id):
+            return {"order": news, "notice": "ships"}
         if tells := fleet_log.take_tells(db, session_id):
-            return {"order": "\n\n".join(f"From {tell['sender_name']}:\n{quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
+            return {"order": "\n\n".join(f"From {tell['sender_name']}:\n{fleet_log.quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
         if mission := fleet_log.take_ended_mission(db, session_id):
             return {"order": ENDED_MISSION_NOTICE.format(name=mission["name"]), "notice": "mission"}
         return {}
@@ -921,6 +946,38 @@ class BridgeHandler(BaseHTTPRequestHandler):
             ended = fleet_log.end_mission(db, int(mission_id))
         db.close()
         self.send_body(200 if ended else 409, "text/plain", b"ended" if ended else b"not open")
+
+    def add_ship(self, mission_id, body):
+        repo, what, attachments = (body.get(key) for key in ("repo", "what", "attachments"))
+        db = fleet_log.open_log()
+        mission, known = fleet_log.find_led_open_mission(db, mission_id), {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
+        valid = (
+            isinstance(repo, str) and repo in known and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
+            and isinstance(attachments or [], list) and all(isinstance(path, str) and check_attachment(path) for path in attachments or [])
+        )
+        if valid and mission:
+            with db:
+                start = fleet_log.add_ship_start(db, mission_id, known[repo], what.strip())
+        db.close()
+        if not (valid and mission):
+            self.send_body(400 if not valid else 409, "text/plain", b"bad request" if not valid else b"not an open mission with its lead")
+            return
+        prompt = attach_screenshots(SHIP_PROMPT.format(what=what.strip(), mission=mission["name"], lead=mission["lead_name"]), attachments or [])
+        threading.Thread(target=start_ship, args=(start, repo, prompt), daemon=True).start()
+        self.send_json(200, start)
+
+    def bring_ship(self, mission_id, session_id):
+        if not isinstance(session_id, str):
+            self.send_body(400, "text/plain", b"bad request")
+            return
+        db = fleet_log.open_log()
+        with db:
+            refusal = fleet_log.bring_ship(db, session_id, mission_id)
+        if not refusal:
+            # The leads take their lines at once; the session you brought only at its next tool call or prompt.
+            self.server.orders.add_notices(fleet_log.list_notice_sessions(db))
+        db.close()
+        self.send_body(409 if refusal else 200, "text/plain", (refusal or "brought").encode())
 
     def answer_worker_request(self, request_id, start):
         db = fleet_log.open_log()

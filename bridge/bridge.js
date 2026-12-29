@@ -476,6 +476,7 @@ function drawMissionChips(entry, parent) {
     if (ship.working_on) makeElement("small", { class: "working-on", text: ship.working_on, title: ship.working_on }, text);
     if (ship.background.length) makeElement("small", { class: "waiting-on", text: `Waiting on ${listNames(ship.background)}` }, text);
   }
+  return chips;
 }
 
 function drawEndedShips(entry, parent) {
@@ -520,7 +521,9 @@ function drawMissionPage(card, entry) {
   else if (entry.mission?.starting) makeElement("p", { class: "hint", text: "The bridge is starting its lead in the background. It joins the strip within seconds." }, page);
   const counts = describeCounts(countKinds(listWaits(entry)));
   makeElement("h3", { text: counts ? `Waits on you: ${counts}, listed on the left` : "Nothing waits on you" }, page);
-  if (entry.ships.length) drawMissionChips(entry, page);
+  const chips = entry.ships.length && drawMissionChips(entry, page);
+  // Only an open mission with its lead lists ships you started; Add a ship goes there.
+  if (chips && entry.mission?.starting_ships) drawShipStarts(entry.mission, chips);
   if (entry.mission?.ended?.length) drawEndedShips(entry, page);
   drawMissionReports(entry, page);
   const actions = makeElement("div", { class: "actions" }, page);

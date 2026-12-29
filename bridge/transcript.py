@@ -46,22 +46,33 @@ ENDED_MISSION_INTRODUCTION = (
     "Notice from the bridge. Nobody typed this: the bridge sent it after the mission this session was on ended. "
     "It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
 )
+SHIP_NEWS_INTRODUCTION = (
+    "Notice from the bridge about the ships on the mission you lead. Nobody typed this: the bridge sent it after the user added or moved a ship "
+    "on the bridge. It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
+)
+MOVE_NOTICE_INTRODUCTION = (
+    "Notice from the bridge. Nobody typed this: the bridge sent it after the user moved this session onto a mission on the bridge. "
+    "It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
+)
 RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
 NOTICE_INTRODUCTIONS = {
     "pull_request": NOTICE_INTRODUCTION, "fix": FIX_NOTICE_INTRODUCTION, "step": STEP_NOTICE_INTRODUCTION, "workers": WORKER_NEWS_INTRODUCTION,
-    "tell": TELL_INTRODUCTION, "mission": ENDED_MISSION_INTRODUCTION,
+    "tell": TELL_INTRODUCTION, "mission": ENDED_MISSION_INTRODUCTION, "ships": SHIP_NEWS_INTRODUCTION,
 }
 NOTICE_LABELS = {
     NOTICE_INTRODUCTION: "The bridge said a pull request merged or closed", FIX_NOTICE_INTRODUCTION: "The bridge said a pull request's checks failed or it conflicts",
     STEP_NOTICE_INTRODUCTION: "The bridge said a step it waited on was closed",
     WORKER_NEWS_INTRODUCTION: "The bridge passed on news of the mission's workers", TELL_INTRODUCTION: "The mission's lead sent a message",
-    ENDED_MISSION_INTRODUCTION: "The bridge said the mission ended",
+    ENDED_MISSION_INTRODUCTION: "The bridge said the mission ended", SHIP_NEWS_INTRODUCTION: "The bridge said you added or moved a ship",
+    MOVE_NOTICE_INTRODUCTION: "The bridge said you moved it onto a mission",
 }
 ORDER = re.compile(
     rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
     r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
-ORDER_BETWEEN_TOOLS = re.compile(rf"({'|'.join(map(re.escape, (ORDER_BETWEEN_TOOLS_INTRODUCTION, *NOTICE_LABELS)))})\s*(.*?)\s*", re.S)
+BETWEEN_TOOLS_INTRODUCTIONS = "|".join(map(re.escape, (ORDER_BETWEEN_TOOLS_INTRODUCTION, *NOTICE_LABELS)))
+# One hook can add an order and a notice after the same tool call; the order comes first and reads as yours.
+ORDER_BETWEEN_TOOLS = re.compile(rf"({BETWEEN_TOOLS_INTRODUCTIONS})\s*(.*?)\s*(?=(?:{BETWEEN_TOOLS_INTRODUCTIONS})|\Z)", re.S)
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
 
 
@@ -226,7 +237,7 @@ def match_order(record):
     if queued and queued.get("type") == "hook_additional_context":
         added = queued.get("content")
         # One record can hold what several hooks added after the same tool call.
-        return next(filter(None, (ORDER_BETWEEN_TOOLS.fullmatch(str(part)) for part in ([added] if isinstance(added, str) else added or []))), None)
+        return next(filter(None, (ORDER_BETWEEN_TOOLS.match(str(part)) for part in ([added] if isinstance(added, str) else added or []))), None)
     source, content = (queued, queued.get("prompt")) if queued else (record, record["message"].get("content"))
     return (source.get("origin") or {}).get("kind") == "task-notification" and ORDER.fullmatch(join_text(content))
 
