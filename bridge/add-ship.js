@@ -16,7 +16,8 @@ function listShipRepos(mission) {
 function describeBringRefusal(ship, mission) {
   const led = fleet.missions.find(({ lead }) => lead === ship.session_id);
   if (led) return `leads ${led.name}`;
-  return ship.worker && mission ? `works for ${findShip(mission.lead)?.name ?? "its lead"}` : "";
+  if (!ship.worker) return "";
+  return mission ? `works for ${findShip(mission.lead)?.name ?? "its lead"}` : "a lead's worker";
 }
 
 async function sendShipForm() {
@@ -100,7 +101,7 @@ function drawShipStarts(mission, chips) {
     const text = makeElement("span", {}, chip);
     makeElement("b", { text: start.name }, text);
     makeElement("small", { text: start.error || `Starting in ${start.repo}` }, text);
-    if (start.error) makeButton("Dismiss", () => dismissShipStart(start), { "aria-label": `Dismiss ${start.name}` }, chip);
+    makeButton("Dismiss", () => dismissShipStart(start), { "aria-label": `Dismiss ${start.name}` }, chip);
   }
   makeButton("Add a ship", () => openShipForm(mission), { class: "ship-chip add-ship", "data-field": "add-ship" }, chips);
 }

@@ -1086,8 +1086,9 @@ def find_led_open_mission(db, mission_id):
 
 
 def add_ship_start(db, mission_id, repo, words):
-    # A start that failed gives its number back, so the next try in that repo takes the same name.
-    number = db.execute("SELECT COUNT(*) FROM ship_starts WHERE repo = ? AND error IS NULL", (repo,)).fetchone()[0] + 1
+    # A start that failed gives its number back unless a later start took a higher one, so no two ships share a name.
+    names = [row["name"] for row in db.execute("SELECT name FROM ship_starts WHERE repo = ? AND error IS NULL", (repo,))]
+    number = max((int(name.rsplit("-", 1)[1]) for name in names), default=0) + 1
     name = f"{repo}-{number}"
     start_id = db.execute(
         "INSERT INTO ship_starts (mission_id, repo, name, words, started_at) VALUES (?, ?, ?, ?, ?)", (mission_id, repo, name, words, time.time()),
@@ -1096,7 +1097,7 @@ def add_ship_start(db, mission_id, repo, words):
 
 
 def fail_ship_start(db, start_id, error):
-    db.execute("UPDATE ship_starts SET error = ? WHERE id = ?", (error, start_id))
+    db.execute("UPDATE ship_starts SET error = ? WHERE id = ? AND session_id IS NULL", (error, start_id))
 
 
 def dismiss_ship_start(db, start_id):
@@ -1113,6 +1114,8 @@ def claim_ship_start(db, session_id, start_id):
     # Joins once, so a ship moved off its mission stays where it is when it resumes or compacts.
     if not db.execute("UPDATE ship_starts SET session_id = ? WHERE id = ? AND session_id IS NULL", (session_id, start_id)).rowcount:
         return
+    # Only `claude --bg` sets the variable, and the session list may not name the session yet.
+    save_ship(db, session_id, session_kind="background")
     start = db.execute("SELECT * FROM ship_starts WHERE id = ?", (start_id,)).fetchone()
     mission = db.execute("SELECT * FROM missions WHERE id = ?", (start["mission_id"],)).fetchone()
     join_mission(db, session_id, mission["id"])
@@ -1132,14 +1135,15 @@ def bring_ship(db, session_id, mission_id):
         return "That mission isn't open with its lead."
     if not ship:
         return "That session isn't running."
+    name = ship["name"] or session_id[:8]
     if old and old["id"] == mission["id"]:
-        return f"{ship['name']} is on {mission['name']} already."
+        return f"{name} is on {mission['name']} already."
     if led:
-        return f"{ship['name']} leads {led['name']}, which would be left without its lead."
-    if old and check_worker(db, session_id):
-        return f"{ship['name']} works for {old['lead_name']}, who would lose a worker it reports to."
+        return f"{name} leads {led['name']}, which would be left without its lead."
+    if check_worker(db, session_id):
+        return f"{name} works for {old['lead_name']}, who would lose a worker it reports to." if old else f"{name} is a lead's worker, which reports to that lead."
     join_mission(db, session_id, mission["id"])
-    place = f"{ship['name']} ({ship['repo'] or 'unknown'})"
+    place = f"{name} ({ship['repo'] or 'unknown'})"
     left = f', and no longer on "{old["name"]}"' if old else ""
     add_ship_notice(db, session_id, f'You are on the mission "{mission["name"]}" now, led by {mission["lead_name"]}{left}.'
                     " Your reports and questions still go to the user, and the lead may send you word through the bridge.", wakes=False)
@@ -1212,6 +1216,8 @@ def take_ended_mission(db, session_id):
     # The notice says the session is on no mission now; a mission that opens again takes back only its lead.
     if rows:
         db.execute("DELETE FROM mission_members WHERE session_id = ?", (session_id,))
+        # A line about having joined that mission would come after this one, out of date.
+        db.execute("UPDATE ship_notices SET told_at = ? WHERE session_id = ? AND told_at IS NULL AND NOT wakes", (time.time(), session_id))
     return rows[0] if rows else None
 
 
