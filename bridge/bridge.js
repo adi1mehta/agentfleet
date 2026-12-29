@@ -10,6 +10,8 @@ const STEPS_KEY = "steps";
 const ENDED_KEY = "ended";
 const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null, ended: null };
 const openedReports = new Map();
+// The reports you opened while they were cards; the bridge can open the others you read again as update cards.
+const openedCards = new Set();
 const shownReports = new Set();
 let fleet = { paired: false, ships: [], messages: [], unlisted_pull_requests: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
 let lastClear = null;
@@ -39,8 +41,6 @@ const checkReply = message => message.kind === "report" && Boolean(message.optio
 // The bridge decides which reports that pushed open as an update: once the pull request's Review line fills in again, or at once for a reply.
 const checkUpdate = message => message.kind === "report" && Boolean(message.update);
 const checkCardReport = message => checkReply(message) || checkUpdate(message);
-// A report that pushed stays unread until its pull request's Review line changes and it opens as the update card.
-const checkPendingUpdate = message => message.kind === "report" && Boolean(message.options?.pull_requests?.length) && !message.update;
 // A call auto mode refused opens on top like a reply, but waits on you as a hail: leaving its mission doesn't read it.
 const checkTopCard = message => checkCardReport(message) || message.kind === "refusal";
 const checkPinned = (entry, { mission, session_id }) => (mission ? entry.mission?.id === mission : entry.ships.includes(session_id));
@@ -138,12 +138,18 @@ function showReport(report, shown) {
     return;
   }
   shownReports.add(report.id);
+  markReportOpened(report);
+}
+
+function markReportOpened(report) {
   openedReports.set(report.id, report);
+  if (checkCardReport(report)) openedCards.add(report.id);
 }
 
 function forgetReports(ids) {
   for (const id of ids) {
     openedReports.delete(id);
+    openedCards.delete(id);
     shownReports.delete(id);
   }
 }
@@ -151,11 +157,12 @@ function forgetReports(ids) {
 /** Marks the reports of the missions you opened as read once you go to another mission. */
 function leaveMission(nextKey) {
   const left = [...openedReports.values()].filter(report => findShipKey(report.session_id) !== nextKey);
-  const read = left.filter(report => checkWaiting(report) && !checkPendingUpdate(report)).map(report => report.id);
+  const read = left.filter(checkWaiting).map(report => report.id);
+  const plain = read.filter(id => !openedCards.has(id));
   forgetReports(left.map(report => report.id));
   if (!read.length) return;
   fleet.messages = fleet.messages.filter(({ id }) => !read.includes(id));
-  callBridge("/api/entries/resolve", { ids: read }).finally(refreshBridge);
+  callBridge("/api/entries/resolve", { ids: read, plain }).finally(refreshBridge);
 }
 
 /** Opens a mission on what waits longest. Its reports count as read once you leave, if nothing waited above them. */
@@ -195,7 +202,7 @@ function openShip(key, session) {
 function openMessage(message) {
   lastClear = null;
   Object.assign(view, { mission: findShownMission()?.key || null, open: message, picked: true, overview: false, talking: null, day: null });
-  if (checkCardReport(message)) openedReports.set(message.id, message);
+  if (checkCardReport(message)) markReportOpened(message);
   drawBridge();
   if (matchMedia("(max-width: 900px)").matches) findElement("reader").scrollIntoView();
 }
@@ -207,11 +214,11 @@ function chooseCard() {
   const onTop = checkTopCard(first || {}) && view.open?.id !== first.id && !view.picked;
   if (view.day || (view.open && !onTop) || view.overview || checkTyping()) return;
   Object.assign(view, { open: first || null, picked: false });
-  if (onTop && checkCardReport(first)) openedReports.set(first.id, first);
+  if (onTop && checkCardReport(first)) markReportOpened(first);
 }
 
 function markReportsOpened(entry) {
-  for (const report of (entry?.messages || []).filter(message => message.kind === "report")) openedReports.set(report.id, report);
+  for (const report of (entry?.messages || []).filter(message => message.kind === "report")) markReportOpened(report);
 }
 
 /** After a card, the reader stays on its mission while anything there waits on you, then goes on to the next mission that does, or stays on the reports, read if you answered here. */

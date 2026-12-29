@@ -10,6 +10,8 @@ import traceback
 
 BLOCKING_KINDS = ("question", "refusal", "picker", "permission")
 FIX_LIMIT = 3
+# The outcome of a report read before the update it waits for; the pull request's next Review line opens it again as the card.
+UPDATE_AWAITED = "update awaited"
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
 # The patterns that clean up a line slow down with the square of its length.
 SUMMARY_SOURCE_LIMIT = 2000
@@ -297,8 +299,11 @@ def add_report(db, session_id, text, options):
 
 
 def drop_update(db, session_id, url):
-    """Take the pull request off the ship's open reports; one left updating none stays as a plain report."""
-    rows = db.execute("SELECT id, options FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL AND options IS NOT NULL", (session_id,))
+    """Take the pull request off the ship's open reports and those read before their update; one left updating none stays a plain report."""
+    rows = db.execute(
+        "SELECT id, options FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?) AND options IS NOT NULL",
+        (session_id, UPDATE_AWAITED),
+    )
     for row in rows.fetchall():
         options = json.loads(row["options"])
         if url not in options.get("pull_requests", []):
@@ -406,6 +411,16 @@ def save_last_order(db, session_id, order):
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'refusal', 'report') AND created_at < ? AND resolved_at IS NULL",
         (time.time(), session_id, order["sent_at"]),
     )
+    forget_awaited_updates(db, session_id, before=order["sent_at"])
+
+
+def forget_awaited_updates(db, session_id, ids=None, before=None):
+    # A report you read before its line changed comes back as its card unless you have since prompted the ship, or a merge named it.
+    db.execute(
+        "UPDATE entries SET outcome = NULL WHERE session_id = ? AND kind = 'report' AND outcome = ?"
+        " AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) AND (? IS NULL OR created_at < ?)",
+        (session_id, UPDATE_AWAITED, None if ids is None else 1, json.dumps(ids or []), before, before),
+    )
 
 
 def return_orders(db, session_id):
@@ -438,11 +453,28 @@ def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
 
-def clear_messages(db, ids):
+def clear_messages(db, ids, plain=()):
     now = time.time()
     db.executemany(
         "UPDATE entries SET resolved_at = ?, outcome = CASE kind WHEN 'step' THEN 'dismissed' END WHERE id = ? AND resolved_at IS NULL",
         [(now, entry_id) for entry_id in ids],
+    )
+    # The page read these as plain reports, so one that pushed can still open as its update card; one may be an update already.
+    db.executemany(
+        "UPDATE entries SET outcome = ? WHERE id = ? AND kind = 'report' AND resolved_at = ? AND json_array_length(options, '$.pull_requests') > 0"
+        " AND json_type(options, '$.order') IS NULL AND json_type(options, '$.fix') IS NULL",
+        [(UPDATE_AWAITED, entry_id, now) for entry_id in plain],
+    )
+    if plain:
+        reopen_updates(db)
+
+
+def reopen_updates(db):
+    db.execute(
+        "UPDATE entries SET resolved_at = NULL, outcome = NULL WHERE kind = 'report' AND outcome = ? AND EXISTS (SELECT 1 FROM entries AS pr,"
+        " json_each(entries.options, '$.pull_requests') AS pushed WHERE pr.kind = 'pr' AND pr.resolved_at IS NULL AND pr.url = pushed.value"
+        " AND pr.reviewed_at > COALESCE(entries.turn_started_at, 0))",
+        (UPDATE_AWAITED,),
     )
 
 
@@ -476,6 +508,7 @@ def save_review(db, entry_id, review):
         " review = ? WHERE id = ?",
         (check_review_filled(review), review, time.time(), review, entry_id),
     )
+    reopen_updates(db)
 
 
 def save_pull_request(db, entry_id, title, details):
@@ -535,13 +568,15 @@ def close_pull_request(db, pull_request, state):
     """Clear a pull request that merged or closed, with the reports that name it. Its ship is told, and so is its mission's lead,
     unless no hook of theirs waits for orders."""
     session_id = pull_request["session_id"]
-    reports = db.execute("SELECT id, text, options FROM entries WHERE session_id = ? AND kind = 'report' AND resolved_at IS NULL", (session_id,)).fetchall()
-    mentions = [
-        report["id"] for report in reports
-        if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])
-        or pull_request["url"] in json.loads(report["options"] or "{}").get("pull_requests", [])
-    ]
-    clear_messages(db, mentions)
+    reports = db.execute(
+        "SELECT id, text, options FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?)", (session_id, UPDATE_AWAITED),
+    ).fetchall()
+    named = [report["id"] for report in reports if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])]
+    listed = [report["id"] for report in reports if pull_request["url"] in json.loads(report["options"] or "{}").get("pull_requests", [])]
+    clear_messages(db, named + listed)
+    # One that only lists it may still wait on another pull request's line; drop_update takes this one off it.
+    forget_awaited_updates(db, session_id, named)
+    drop_update(db, session_id, pull_request["url"])
     ship, now = read_ship(db, session_id), time.time()
     # You may have dismissed it while GitHub was asked, and then its ship isn't told.
     closed = db.execute(
@@ -691,7 +726,8 @@ def list_messages(db, ships, ended=()):
     """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first; and apart from
     them the pull requests that don't wait on you yet: their Review line isn't filled in, or their ship is still in the turn that opened them.
 
-    A ship that ended on a mission still shown keeps its pull requests there until they merge or close, and its reports until you read them."""
+    A ship that ended on a mission still shown keeps its pull requests there, whatever their Review line, until they merge or close, and its
+    reports until you read them."""
     rows = db.execute(
         "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
         " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
@@ -707,7 +743,7 @@ def list_messages(db, ships, ended=()):
             reports.insert(0, {**describe_message(row), "update": check_update(row, reviewed)})
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
-        elif row["reviewed_at"] and (row["turn_ended"] or not ship or not check_in_turn(ship)):
+        elif not ship or row["reviewed_at"] and (row["turn_ended"] or not check_in_turn(ship)):
             pull_requests.append({**describe_message(row), "words": list_words(db, row)})
         else:
             unlisted.append(describe_message(row))
@@ -717,7 +753,9 @@ def list_messages(db, ships, ended=()):
 def check_update(report, reviewed):
     options = json.loads(report["options"] or "{}")
     started = report["turn_started_at"] or 0
-    return bool(options.get("pull_requests")) and ("order" in options or any((reviewed.get(url) or 0) > started for url in options["pull_requests"]))
+    if not options.get("pull_requests"):
+        return False
+    return "order" in options or "fix" in options or any((reviewed.get(url) or 0) > started for url in options["pull_requests"])
 
 
 def list_pages(db, session_id):

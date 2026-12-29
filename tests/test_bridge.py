@@ -334,8 +334,9 @@ class Bridge:
             self.key = json.loads(self.last_body)["key"]
         return status
 
-    def resolve(self, *entries, **headers):
-        return self.send_request("/api/entries/resolve", "POST", {"Origin": self.base, **headers}, {"ids": [entry["id"] for entry in entries]})
+    def resolve(self, *entries, plain=False, **headers):
+        ids = [entry["id"] for entry in entries]
+        return self.send_request("/api/entries/resolve", "POST", {"Origin": self.base, **headers}, {"ids": ids, "plain": ids if plain else []})
 
     def restore(self, *entries):
         return self.send_request("/api/entries/restore", "POST", body={"ids": [entry["id"] for entry in entries]})
@@ -1140,10 +1141,10 @@ def test_a_picker_row_leads_with_its_label_and_question(fleet, questions, title)
     assert hail["title"] == title
 
 
-@pytest.mark.parametrize("ids", [None, "1", ["1"], [True], [10 ** 30]])
-def test_clearing_takes_a_list_of_message_numbers(fleet, ids):
+@pytest.mark.parametrize("body", [*({"ids": ids} for ids in (None, "1", ["1"], [True], [10 ** 30])), {"ids": [1], "plain": "1"}, {"ids": [1], "plain": [10 ** 30]}])
+def test_clearing_takes_a_list_of_message_numbers(fleet, body):
     with fleet.start_bridge() as bridge:
-        assert bridge.send_request("/api/entries/resolve", "POST", body={"ids": ids}) == 400
+        assert bridge.send_request("/api/entries/resolve", "POST", body=body) == 400
 
 
 def test_a_ship_stays_at_its_repo_in_every_folder_of_the_repo(fleet):
@@ -3001,23 +3002,14 @@ def test_a_fix_the_ship_pushes_opens_as_an_update_naming_what_failed(fleet, open
         told = fleet.read_order(waiting)
         assert told.startswith(transcript.FIX_NOTICE_INTRODUCTION) and "lint" in told and "conflicts with main" in told
         expect_text(page.locator("#rows .row", has_text="PR 42").locator(".pr-fix"), "Sent to the ship")
-    fleet.describe_pull_request(
-        42, "Refund part of an order", headRefName="feat/refunds", headRefOid="1" * 40, baseRefName="main", mergeable="CONFLICTING",
-        statusCheckRollup=[write_check("lint", "FAILURE")], body="Review: full at 2222222",
-    )
-    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
-        pair_api(bridge, page)
-        page.locator("#rows .row", has_text="PR 42").wait_for()
         push_commit(fleet, api)
         fleet.end_turn("Merged main, kept both refund columns, and removed the unused import lint flagged.")
         expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint, and it conflicted with main")
 
 
-def test_a_fix_the_bridge_hands_over_waits_as_a_report_until_the_review_line_changes(fleet, open_page):
+def test_a_fix_the_ship_answers_without_pushing_opens_as_its_update_card(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-    failing = {"headRefOid": "1" * 40, "baseRefName": "main", "statusCheckRollup": [write_check("lint", "FAILURE")]}
-    describe_review(fleet, "full at 1111111", **failing)
-    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    describe_review(fleet, "full at 1111111", headRefOid="1" * 40, baseRefName="main", statusCheckRollup=[write_check("lint", "FAILURE")])
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
     open_pull_request(fleet, 42)
     fleet.end_turn("PR 42 is up.")
@@ -3025,19 +3017,232 @@ def test_a_fix_the_bridge_hands_over_waits_as_a_report_until_the_review_line_cha
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         assert fleet.read_order(waiting).startswith(transcript.FIX_NOTICE_INTRODUCTION)
-        push_commit(fleet, api)
-        fleet.end_turn("Removed the unused import lint flagged. The reviewer runs again.")
-        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock, 2 reports.")
-        page.locator("#rows").get_by_role("button", name="Briefing").click()
-        expect_text(page.locator("#card .reports"), "Removed the unused import lint flagged.")
-        assert list_titles(page) == ["PR 42: Refund part of an order"]
-        assert page.title() == "Bridge"
-        page.locator("#today").click()
-        save_review_seen(fleet, "full at 2222222")
-        open_mission(page)
+        fleet.end_turn("The lint failure comes from the runner image, not the code. Please rerun CI.")
         expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after its checks failed: lint")
         assert page.title() == "(1) Bridge"
-        wait_for_titles(page, "Removed the unused import lint flagged.", "PR 42: Refund part of an order")
+
+
+def test_a_background_task_the_turn_takes_in_keeps_its_update_card(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    describe_review(fleet, "full at 1111111")
+    open_pull_request(fleet, 42)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    with fleet.start_bridge():
+        pass
+    path = fleet.write_transcript(write_prompt("Round refunds to the cent"), *write_reply(write_tool_call(command="make test"), stop_reason="tool_use"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent", transcript_path=str(path)))
+    push_commit(fleet, api)
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>\n<task-id>b1</task-id>", transcript_path=str(path)))
+        fleet.end_turn("Refunds round to the cent, and the review passed.", transcript_path=str(path))
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42")
+        assert page.title() == "(1) Bridge"
+
+
+def test_a_push_after_a_merge_notice_waits_for_a_review_line_seen_after_the_notice(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_review(fleet, "full at 1111111")
+    fleet.describe_pull_request(43, "Email the refund", body=REVIEW_LINE)
+    api = make_checkout(fleet, "api", "acme/api", "feat/refunds")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+    open_pull_request(fleet, 42)
+    open_pull_request(fleet, 43)
+    fleet.end_turn("Both pull requests are up.")
+    with fleet.start_bridge():
+        pass
+    set_pull_request_state(fleet, 43)
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge() as bridge:
+        assert transcript.NOTICE_INTRODUCTION in fleet.read_order(waiting)
+        push_commit(fleet, api)
+        fleet.end_turn("Cleaned up after the merge and pushed the refund rounding.")
+        reports = {report["text"]: report["update"] for report in list_reports(bridge.read_fleet())}
+    assert reports["Cleaned up after the merge and pushed the refund rounding."] is False
+
+def test_a_pull_request_a_ship_left_open_stays_on_its_missions_list_whatever_its_review_line(fleet):
+    fleet.describe_pull_request(42, "Refund part of an order", body="Review: pending")
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/web", "idle"), ("s2", "accounts-api", "/work/projects/api", "idle"))
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd="/work/projects/api", prompt="Add refunds"))
+    open_pull_request(fleet, 42, session="s2", cwd="/work/projects/api")
+    fleet.end_turn("PR 42 is up. Its review runs.", session="s2", cwd="/work/projects/api")
+    fleet.send_hook(build_event("SessionEnd", session="s2", cwd="/work/projects/api"))
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/web", "idle"))
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    [mission] = state["missions"]
+    assert [ship["session_id"] for ship in mission["ended"]] == ["s2"]
+    assert [pull_request["title"] for pull_request in list_pull_requests(state)] == ["PR 42: Refund part of an order"]
+    assert state["unlisted_pull_requests"] == []
+
+
+def push_waiting_report(fleet, page, api):
+    wait_for_titles(page, "PR 42: Refund part of an order")
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+    push_commit(fleet, api)
+    fleet.end_turn("Pushed the rounding fix. The reviewer runs again.")
+    expect_text(page.locator("#summary"), "Waiting on you: 1 to dock, 1 report.")
+    page.locator("#rows").get_by_role("button", name="Briefing").click()
+    expect_text(page.locator("#card .reports"), "Pushed the rounding fix.")
+
+
+def start_waiting_report(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    describe_review(fleet, "full at 1111111")
+    open_pull_request(fleet, 42)
+    return make_checkout(fleet, "api", "acme/api", "feat/refunds")
+
+
+def test_a_report_waiting_on_its_review_line_is_read_when_you_leave_its_mission(fleet, open_page):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        push_waiting_report(fleet, page, api)
+        page.locator("#today").click()
+        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
+    with fleet.start_bridge() as bridge:
+        assert list_reports(bridge.read_fleet()) == []
+
+
+def test_a_report_you_read_opens_as_the_update_card_once_its_review_line_changes(fleet, open_page):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        push_waiting_report(fleet, page, api)
+        page.locator("#today").click()
+        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after: Round refunds to the cent")
+        assert page.title() == "(1) Bridge"
+        page.locator("#today").click()
+        expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
+    with fleet.start_bridge() as bridge:
+        assert list_reports(bridge.read_fleet()) == []
+
+
+@pytest.mark.parametrize("polled", [True, False])
+def test_a_review_line_that_changes_while_you_read_the_briefing_keeps_the_update_card(fleet, open_page, polled):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        push_waiting_report(fleet, page, api)
+        save_review_seen(fleet, "full at 2222222")
+        if polled:
+            wait_for_titles(page, "Pushed the rounding fix.", "PR 42: Refund part of an order")
+        page.locator("#today").click()
+        open_mission(page)
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after: Round refunds to the cent")
+        assert page.title() == "(1) Bridge"
+
+
+def test_a_newer_update_takes_the_pull_request_off_a_report_you_read_before_its_review_line_changed(fleet):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding fix.")
+        assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Email the refund"))
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the refund email.")
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge() as bridge:
+        assert [(report["text"], report["update"]) for report in list_reports(bridge.read_fleet())] == [("Pushed the refund email.", True)]
+
+
+
+@pytest.mark.parametrize("how", ["a prompt", "an order"])
+def test_a_report_you_read_stays_read_after_a_prompt_or_order_when_its_review_line_changes(fleet, how):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding fix.")
+        assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
+        if how == "a prompt":
+            fleet.send_hook(build_event("UserPromptSubmit", prompt="Run the review now"))
+        else:
+            orders_hook = fleet.start_orders_hook()
+            bridge.wait_for_listening_ship()
+            assert bridge.order("Run the review now") == 200
+            assert "Run the review now" in fleet.read_order(orders_hook)
+        fleet.end_turn("The review found nothing.")
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge() as bridge:
+        assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The review found nothing."]
+
+
+def test_an_order_sent_before_a_report_leaves_it_waiting_for_its_review_line(fleet):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge() as bridge:
+        orders_hook = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        assert bridge.order("Run the review now") == 200
+        assert bridge.order("Then update the docs") == 200
+        time.sleep(0.05)
+        fleet.end_turn("Pushed the rounding fix.")
+        assert "Run the review now" in fleet.read_order(orders_hook)
+        assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
+        assert fleet.finish_tool().endswith("Then update the docs")
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge() as bridge:
+        assert [(report["text"], report["update"]) for report in list_reports(bridge.read_fleet())] == [("Pushed the rounding fix.", True)]
+
+def start_two_pull_requests(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(41, "Email the refund", headRefName="feat/email", body=REVIEW_LINE)
+    describe_review(fleet, "full at 1111111")
+    open_pull_request(fleet, 41)
+    open_pull_request(fleet, 42)
+    return make_checkout(fleet, "email", "acme/api", "feat/email"), make_checkout(fleet, "api", "acme/api", "feat/refunds")
+
+
+def test_a_pull_request_that_merges_comes_off_a_report_you_read_before_its_update(fleet, open_page):
+    email, api = start_two_pull_requests(fleet)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        wait_for_titles(page, "PR 41: Email the refund", "PR 42: Refund part of an order")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, email)
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding to both.")
+        expect_text(page.locator("#summary"), "Waiting on you: 2 to dock, 1 report.")
+        page.locator("#rows").get_by_role("button", name="Briefing").click()
+        expect_text(page.locator("#card .reports"), "Pushed the rounding to both.")
+        page.locator("#today").click()
+        expect_text(page.locator("#summary"), "Waiting on you: 2 to dock.")
+    set_pull_request_state(fleet, 41)
+    with fleet.start_bridge():
+        pass
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current .kicker"), "Update to PR 42 after: Round refunds to the cent")
+        assert page.locator("#card .current").get_by_role("link", name=re.compile("^Open")).all_inner_texts() == ["Open on GitHub"]
+
+
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read when you left"])
+def test_a_report_a_merge_reads_stays_read_when_another_review_line_changes(fleet, read_first):
+    _, api = start_two_pull_requests(fleet)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding. It goes out after #41 merges.")
+        if read_first:
+            assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
+    set_pull_request_state(fleet, 41)
+    with fleet.start_bridge() as bridge:
+        assert list_reports(bridge.read_fleet()) == []
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge() as bridge:
+        assert list_reports(bridge.read_fleet()) == []
 
 
 def save_review_seen(fleet, review):

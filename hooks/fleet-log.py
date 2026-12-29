@@ -197,9 +197,9 @@ def record_pushes(db, session, event):
     fleet_log.note_pushed_branches(db, session, branches - {None})
 
 
-def start_turn(db, session, cwd, turn_offset):
+def start_turn(db, session, cwd, turn_offset, started_at):
     fleet_log.save_ship(
-        db, session, cwd, status="working", in_turn=True, turn_started_at=time.time(), sent_back=None, used_steps=None, queue_offset=None, background=None,
+        db, session, cwd, status="working", in_turn=True, turn_started_at=started_at, sent_back=None, used_steps=None, queue_offset=None, background=None,
         turn_offset=turn_offset,
     )
     fleet_log.clear_prompts(db, session)
@@ -215,7 +215,7 @@ def settle_typed_prompt(db, session, path, cwd):
     for record in records:
         operation, text = record.get("operation"), str(record.get("content"))
         if operation == "dequeue":
-            return start_turn(db, session, cwd, ship["queue_offset"])
+            return start_turn(db, session, cwd, ship["queue_offset"], time.time())
         if operation == "enqueue":
             queued[text] += 1
         elif operation == "remove" and queued[text]:
@@ -259,13 +259,17 @@ def record_event(db, event):
             if ship["queue_offset"] is None:
                 fleet_log.save_ship(db, session, cwd, queue_offset=os.path.getsize(event["transcript_path"]))
         else:
-            # A waking message comes here as Claude Code takes it into a running turn, which still started where it did.
-            start_turn(db, session, cwd, ship["turn_offset"] if running else transcript.read_size(event.get("transcript_path")))
+            # A waking message comes here as Claude Code takes it into a running turn, which still started where and when it did.
+            if running:
+                start_turn(db, session, cwd, ship["turn_offset"], ship["turn_started_at"])
+            else:
+                start_turn(db, session, cwd, transcript.read_size(event.get("transcript_path")), time.time())
         typed_order = fleet_log.read_first_line(event.get("prompt", ""))[:200] if typed else None
         fleet_log.save_ship(db, session, typed_order=typed_order)
         if typed:
             fleet_log.save_ship(db, session, last_order=typed_order, bridge_order=None)
             fleet_log.resolve_entries(db, session, ("question", "refusal", "report"))
+            fleet_log.forget_awaited_updates(db, session)
     elif name == "PreToolUse" and event.get("tool_name") == "AskUserQuestion":
         questions = event.get("tool_input", {}).get("questions", [])
         options = [
