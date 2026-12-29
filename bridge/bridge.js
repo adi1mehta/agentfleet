@@ -251,6 +251,12 @@ async function endMission(mission) {
   await refreshBridge();
 }
 
+async function retryMission(mission) {
+  const response = await callBridge(`/api/missions/${mission.id}/retry`, {}).catch(() => null);
+  if (response && !response.ok && response.status !== 409) findElement("trouble").textContent = "The bridge refused that. Reload the page and try again.";
+  await refreshBridge();
+}
+
 async function changeMessages(action, ids) {
   const response = await callBridge(`/api/entries/${action}`, { ids }).catch(() => null);
   if (response && !response.ok) findElement("trouble").textContent = "The bridge refused that. Reload the page and try again.";
@@ -527,6 +533,7 @@ function drawMissionPage(card, entry) {
   if (entry.mission?.ended?.length) drawEndedShips(entry, page);
   drawMissionReports(entry, page);
   const actions = makeElement("div", { class: "actions" }, page);
+  if (entry.mission?.error && entry.mission.prompt_saved) makeButton("Try again", () => retryMission(entry.mission), { "data-field": "retry-mission" }, actions);
   if (entry.mission) makeButton(entry.mission.error ? "Dismiss" : "End mission", () => endMission(entry.mission), { "data-field": "end-mission" }, actions);
   else if (entry.lead && !view.open) makeButton("Open the conversation", () => openConversation(entry.lead), { "data-field": "talk" }, actions);
 }
