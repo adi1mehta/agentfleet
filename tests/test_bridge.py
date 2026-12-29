@@ -5317,6 +5317,31 @@ def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
         assert links.get_by_role("link").count() == 2
 
 
+def test_a_missions_briefing_page_has_its_ships_newest_pages_above_it(fleet, open_page):
+    web = start_led_mission(fleet)
+    for session in ("s2", "s3"):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("s2", "web-footer", str(web), "idle"), ("s3", "web-billing", str(web), "idle"))
+    assert fleet.run_command("mission", "join", "Sign-in pages", session="s2")[0] == 0
+    for title, session in (("Old sign-in", "s1"), ("Sign-in flow map", "s1"), ("Footer screens", "s2"), ("Billing notes", "s3")):
+        make_page(fleet, title, session=session)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("web-billing")
+        links = page.locator("#ship-links")
+        page.locator('[data-field="strip m1"]').click()
+        page.locator("#rows .overview-title").click()
+        expect_text(page.locator("#card .kicker"), "Mission")
+        links.get_by_role("button", name="+1 page").wait_for()
+        assert links.locator("b").all_inner_texts() == ["Footer screens", "Sign-in flow map"]
+        links.get_by_role("button", name="+1 page").click()
+        assert links.locator("b").all_inner_texts() == ["Footer screens", "Sign-in flow map", "Old sign-in"]
+        page.locator('[data-field="strip ss3"]').click()
+        page.locator("#rows .overview-title").click()
+        expect_text(links, "Billing notes")
+        assert links.locator("b").all_inner_texts() == ["Billing notes"]
+
+
 # Briefings
 
 BRIEFING_ANSWER = {"directions": [{"status": "In review", "text": "refunds and their emails"}], "stands": "The refund pull request waits on your review."}
