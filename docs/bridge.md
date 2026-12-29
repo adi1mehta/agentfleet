@@ -121,7 +121,7 @@ New mission at the top opens a form: what the mission is for, its repos, its nam
 | A mission by that name is open, or something is missing | The form | It says so and starts nothing |
 | Claude Code was never opened in the first repo, or `claude --bg` fails | The reader | The mission says "Its lead didn't start" with why, such as `cd ~/projects/web && claude .` to open the folder once; Dismiss drops it |
 
-A screenshot pasted or dropped on a ship's order box, or on the box under a picker's question, goes with it the same way: a thumbnail by the box until you send, and the order, or that question's answer after the option you picked, ends with the screenshots' paths. Send and Enter wait while one is saving, and a refused one is left out with a note by the box. The ship opens it without asking you, since `setup` lets every session read that folder and the bridge adds it to the leads and workers it starts.
+A screenshot pasted or dropped on a ship's order box, or on the box under a picker's question, goes with it the same way: a thumbnail by the box until you send, and the order, or that question's answer after the option you picked, ends with the screenshots' paths. Send and Enter wait while one is saving, and a refused one is left out with a note by the box. The ship opens it without asking you, since `setup` lets every session read that folder, the ones the bridge starts included.
 
 ## Add a ship puts another session on a running mission
 

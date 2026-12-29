@@ -335,14 +335,14 @@ def launch_session(command, folder, variables):
         error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
     except (OSError, subprocess.TimeoutExpired) as failure:
         error = str(failure)
-    if error and "not trusted" in error.lower():
+    if error and "workspace not trusted" in error.lower():
         return UNTRUSTED_FOLDER.format(folder=shlex.quote(folder))
     return error and error[-2000:]
 
 
 def start_lead(mission_id, name, folder, prompt):
     """Start the lead in the background; its SessionStart hook reads the mission from the variable and claims it."""
-    command = ["claude", "--bg", "--name", f"{name} lead", "--add-dir", make_attachments_folder(), "--", prompt]
+    command = ["claude", "--bg", "--name", f"{name} lead", "--", prompt]
     error = launch_session(command, folder, {"AGENTFLEET_MISSION": str(mission_id)})
     if error:
         db = fleet_log.open_log()
@@ -353,7 +353,7 @@ def start_lead(mission_id, name, folder, prompt):
 
 def start_ship(start, folder, prompt):
     """Start a ship you added in the background; its SessionStart hook reads the start from the variable and joins the mission."""
-    error = launch_session(["claude", "--bg", "--name", start["name"], "--add-dir", make_attachments_folder(), "--", prompt], folder, {"AGENTFLEET_SHIP": str(start["id"])})
+    error = launch_session(["claude", "--bg", "--name", start["name"], "--", prompt], folder, {"AGENTFLEET_SHIP": str(start["id"])})
     if error:
         db = fleet_log.open_log()
         with db:
@@ -364,7 +364,7 @@ def start_ship(start, folder, prompt):
 def start_worker(worker):
     # The worker's SessionStart hook reads the request id from the variable and joins the mission.
     prompt = WORKER_PROMPT.format(task=worker["task"], mission=worker["mission"], lead=worker["lead"])
-    error = launch_session(["claude", "--bg", "--name", worker["name"], "--add-dir", make_attachments_folder(), "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
+    error = launch_session(["claude", "--bg", "--name", worker["name"], "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
     if error:
         db = fleet_log.open_log()
         with db:
@@ -420,7 +420,7 @@ def resume_session(session_id):
             return "It runs, or the bridge can't tell whether it does."
         if not (folder and os.path.isdir(folder)):
             return "The folder it ran in is gone, so Claude Code can't find its conversation."
-        error = launch_session(["claude", "--bg", "--resume", session_id, "--add-dir", make_attachments_folder(), "--", transcript.RESUME_PROMPT], folder, {})
+        error = launch_session(["claude", "--bg", "--resume", session_id, "--", transcript.RESUME_PROMPT], folder, {})
         if not error:
             db = fleet_log.open_log()
             with db:
