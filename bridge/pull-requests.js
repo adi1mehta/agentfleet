@@ -80,7 +80,7 @@ function drawShipLinks(box, pullRequests, pages, owner) {
 function drawLinks() {
   const session = findReaderSession(), openCard = view.talking ? null : view.open?.id;
   // A mission's Briefing page has the pages of all its ships, newest first.
-  const entry = !session && !view.day ? findShownMission() : null, owner = session || entry?.key;
+  const entry = view.day ? null : findShownMission(), owner = session || entry?.key;
   if (view.allPagesOf !== owner) view.allPagesOf = null;
   const pullRequests = session ? listPullRequests().filter(({ id, session_id: ship }) => ship === session && id !== openCard) : [];
   const shipPages = (session ? [session] : entry?.ships || []).flatMap(ship => findShip(ship)?.pages || []).sort((a, b) => b.updated_at - a.updated_at);
