@@ -80,7 +80,7 @@ if answer.get("error"):
     sys.exit(answer["error"])
 reply = {{"type": "result", "is_error": answer.get("is_error", False), "result": answer["result"], "session_id": "one-off"}}
 if "--json-schema" in args and not reply["is_error"]:
-    briefing = answer["result"] if isinstance(answer["result"], dict) else {{"directions": [], "done_before_today": 0, "stands": answer["result"]}}
+    briefing = answer["result"] if isinstance(answer["result"], dict) else {{"directions": [], "stands": answer["result"]}}
     reply["structured_output"] = {{**briefing, "order": answer.get("order", [])}}
     reply["result"] = json.dumps(reply["structured_output"])
 print(json.dumps(reply))
@@ -2130,7 +2130,7 @@ def test_an_unpaired_page_sees_names_and_states_only(fleet):
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     make_page(fleet, "Where the token goes")
     assert fleet.run_command("checklist", "https://github.com/acme/api/issues/9#rotate-the-token")[0] == 0
-    fleet.answer_model({"directions": [{"status": "Done", "text": "set the staging token"}], "done_before_today": 0, "stands": "The staging token is set."})
+    fleet.answer_model({"directions": [{"status": "Done", "text": "set the staging token"}], "stands": "The staging token is set."})
     with fleet.start_bridge(paired=False) as bridge:
         paired = Bridge(bridge.base, bridge.pairing_code)
         assert paired.pair(bridge.pairing_code) == 200
@@ -5271,9 +5271,9 @@ def test_a_question_has_its_ships_pages_right_above_it(fleet, open_page):
 
 # Briefings
 
-BRIEFING_ANSWER = {"directions": [{"status": "In review", "text": "refunds and their emails"}], "done_before_today": 0, "stands": "The refund pull request waits on your review."}
+BRIEFING_ANSWER = {"directions": [{"status": "In review", "text": "refunds and their emails"}], "stands": "The refund pull request waits on your review."}
 BRIEFING = "Your directions\n- **In review**: refunds and their emails\n\nWhere it stands\nThe refund pull request waits on your review."
-UPDATED_ANSWER = {"directions": [{"status": "In progress", "text": "refunds for old orders"}], "done_before_today": 0, "stands": "Old orders come next."}
+UPDATED_ANSWER = {"directions": [{"status": "In progress", "text": "refunds for old orders"}], "stands": "Old orders come next."}
 UPDATED = "Your directions\n- **In progress**: refunds for old orders\n\nWhere it stands\nOld orders come next."
 
 
@@ -5309,13 +5309,14 @@ def age_fleet_log(fleet, seconds):
         log.execute("UPDATE entries SET created_at = created_at - ?, resolved_at = resolved_at - ?", (seconds, seconds))
 
 
-def test_a_ships_second_report_of_the_day_starts_its_briefing(fleet):
+def test_a_ships_second_report_starts_its_briefing_also_on_the_next_day(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.answer_model(BRIEFING_ANSWER)
     with fleet.start_bridge() as bridge:
         fleet.end_turn("Refunds are in.")
         time.sleep(3)
         assert (fleet.read_model_calls(), bridge.read_fleet()["briefings"]) == ([], [])
+        age_fleet_log(fleet, 86400)
         fleet.end_turn("The refund emails go out.")
         briefing = bridge.wait_for_briefing(BRIEFING)
     [call] = fleet.read_model_calls()
@@ -5392,33 +5393,51 @@ def test_a_prompt_marks_reports_seen_and_keeps_its_briefing(fleet):
         bridge.wait_for_briefing(UPDATED)
     [briefing] = state["briefings"]
     assert list_reports(state) == []
-    assert (briefing["text"], [report["read"] for report in briefing["reports"]]) == (BRIEFING, [True, True])
+    assert (briefing["text"], briefing["reports"], briefing["report_count"]) == (BRIEFING, [], 2)
 
 
-def test_a_new_days_briefing_starts_from_yesterdays_last_briefing(fleet):
+SETTLED_ANSWER = {
+    "directions": [{"status": "In review", "text": "refunds"}, {"status": "Done", "text": "the refund emails"}, {"status": "Answered", "text": "which refund API to use"}],
+    "stands": "The refund pull request waits on your review.",
+}
+SETTLED = (
+    "Your directions\n- **In review**: refunds\n- **Done**: the refund emails\n- **Answered**: which refund API to use\n\n"
+    "Where it stands\nThe refund pull request waits on your review."
+)
+
+
+def test_a_new_days_briefing_starts_from_yesterdays_and_keeps_its_settled_directions(fleet, open_page):
     open_pull_request(fleet, 42)
-    start_briefed_ship(fleet)
-    today = "Your directions\n- **In progress**: partial refunds\n\nWhere it stands\nPartial refund emails go out next."
-    today_answer = {"directions": [{"status": "In progress", "text": "partial refunds"}], "done_before_today": 0, "stands": "Partial refund emails go out next."}
-    with fleet.start_bridge() as bridge:
-        bridge.wait_for_briefing(BRIEFING)
-        fleet.end_turn("The late refund fix is in.")
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.end_turn("Refunds are in.")
+    fleet.end_turn("The refund emails go out.")
+    fleet.answer_model(SETTLED_ANSWER)
+    today = "Your directions\n- **In progress**: partial refunds\n- **Done**: refunds\n\nWhere it stands\nPartial refund emails go out next."
+    today_answer = {"directions": [{"status": "In progress", "text": "partial refunds"}, {"status": "Done", "text": "refunds"}], "stands": "Partial refund emails go out next."}
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_briefing(SETTLED)
         set_pull_request_state(fleet, 42)
         for _ in range(100):
             if not list_pull_requests(bridge.read_fleet()):
                 break
             time.sleep(0.1)
         age_fleet_log(fleet, 86400)
+        open_mission(page, "checkout")
+        card = page.locator("#card")
+        expect_text(card, "Briefing of 2 reports, 2 since you looked")
+        assert "not in the briefing" not in card.inner_text()
         fleet.answer_model(today_answer)
         fleet.end_turn("Partial refunds work.")
-        time.sleep(3)
-        assert len(fleet.read_model_calls()) == 1
-        fleet.end_turn("Partial refund emails go out next.")
-        bridge.wait_for_briefing(today)
+        briefing = bridge.wait_for_briefing(today)
+        expect_text(card, "Partial refund emails go out next.")
+        assert read_direction_groups(page) == [("In progress (1)", True), ("Done (2)", False), ("Answered (1)", False)]
+    assert [(direction["status"], direction["text"]) for direction in briefing["directions"]] == [
+        ("In progress", "partial refunds"), ("Done", "refunds"), ("Done", "the refund emails"), ("Answered", "which refund API to use"),
+    ]
     _, second = fleet.read_model_calls()
     assert "The refund pull request waits on your review." in second["prompt"] and "Refunds are in." not in second["prompt"]
-    assert "The late refund fix is in." in second["prompt"] and "https://github.com/acme/api/pull/42 merged" in second["prompt"]
-    assert "Partial refunds work." in second["prompt"]
+    assert "Partial refunds work." in second["prompt"] and "https://github.com/acme/api/pull/42 merged" in second["prompt"]
 
 
 def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
@@ -5450,10 +5469,12 @@ def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
     {"error": "API Error: Unable to connect to the API"},
     {"result": "Claude usage limit reached, resets at 3pm", "is_error": True},
 ])
-def test_a_failed_update_keeps_the_last_briefing_says_why_and_tries_again_later(fleet, failure):
+@pytest.mark.parametrize("days", [0, 1], ids=["same day", "next day"])
+def test_a_failed_update_keeps_the_last_briefing_says_why_and_tries_again_later(fleet, failure, days):
     start_briefed_ship(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
+        age_fleet_log(fleet, days * 86400)
         fleet.end_turn("Old orders can be refunded too.")
         fleet.answer_model(**failure)
         fleet.age_briefings(6 * 60)
@@ -5488,10 +5509,10 @@ def test_a_briefing_lists_directions_by_status_and_previews_where_it_stands(flee
     start_briefed_ship(fleet)
     fleet.answer_model({
         "directions": [{"status": "Done", "text": "the refund emails"}, {"status": "Waiting on you", "text": "revoke the test key"}, {"status": "In review", "text": "refunds"}],
-        "done_before_today": 2, "stands": "The refund pull request waits on your review. Then emails.",
+        "stands": "The refund pull request waits on your review. Then emails.",
     })
     text = (
-        "Your directions\n- **Waiting on you**: revoke the test key\n- **In review**: refunds\n- **Done**: the refund emails\n2 done before today.\n\n"
+        "Your directions\n- **Waiting on you**: revoke the test key\n- **In review**: refunds\n- **Done**: the refund emails\n\n"
         "Where it stands\nThe refund pull request waits on your review. Then emails."
     )
     with fleet.start_bridge() as bridge:
@@ -5618,7 +5639,7 @@ def test_reports_count_as_read_once_you_leave_a_mission_with_nothing_waiting_abo
         assert read_report_texts(bridge) == []
 
         open_mission(page)
-        expect_text(card, "Briefing of 3 reports today")
+        expect_text(card, "Briefing of 3 reports")
         assert "since you looked" not in card.inner_text()
         fleet.end_turn("Partial refunds work.")
         expect_text(card, "It takes in 1 new report at the next update.")
@@ -7008,12 +7029,12 @@ GROUPED_BRIEFING_ANSWER = {
         {"status": "In review", "text": "build the account pages"},
         {"status": "Waiting on you", "text": "merge the account pages"},
     ],
-    "done_before_today": 2, "stands": "The account pages wait on your review.",
+    "stands": "The account pages wait on your review.",
 }
 GROUPED_BRIEFING = (
     "Your directions\n- **Waiting on you**: set the accounts secret\n- **Waiting on you**: merge the account pages\n- **In review**: build the account pages\n"
     "- **In progress**: split the settings page out\n- **Agreed, not built**: keep the old endpoint\n"
-    "- **Done**: fix the footer ([PR 5](https://github.com/acme/web/pull/5))\n- **Answered**: which files to create\n2 done before today.\n\n"
+    "- **Done**: fix the footer ([PR 5](https://github.com/acme/web/pull/5))\n- **Answered**: which files to create\n\n"
     "Where it stands\nThe account pages wait on your review."
 )
 
@@ -7055,12 +7076,11 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
             ("Waiting on you (2)", True), ("In review (1)", True), ("In progress (1)", True), ("Agreed, not built (1)", True), ("Done (1)", False), ("Answered (1)", False),
         ]
         assert briefing.locator("details").first.locator("li").all_inner_texts() == ["set the accounts secret", "merge the account pages"]
-        assert "2 done before today." in briefing.inner_text()
         briefing.get_by_text("Done (1)").click()
         briefing.get_by_text("Waiting on you (2)").click()
         assert briefing.get_by_role("link", name="PR 5").get_attribute("href") == "https://github.com/acme/web/pull/5"
         fleet.end_turn("The settings page is split.", cwd="/work/projects/web")
-        expect_text(briefing, "Briefing of 3 reports today")
+        expect_text(briefing, "Briefing of 3 reports")
         page.reload()
         page.locator("#rows").get_by_role("button", name="Briefing").click()
         expect_text(briefing, "Where it stands")
