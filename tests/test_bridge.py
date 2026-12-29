@@ -7621,7 +7621,7 @@ def test_bring_refuses_a_lead_a_worker_and_a_session_on_the_mission_already(flee
         assert bridge.bring_ship(billing, worker) == 409 and b"works for sign-in lead" in bridge.last_body
         fleet.finish_tool(session=worker)
         assert bridge.end_mission(find_open_mission(bridge, "Sign-in pages")) == 200
-        assert bridge.bring_ship(billing, worker) == 409 and b"web-worker-1 is a lead's worker" in bridge.last_body
+        assert bridge.bring_ship(billing, worker) == 409 and b"web-worker-1 is a worker a lead started" in bridge.last_body
         assert bridge.bring_ship(billing, "s2") == 409 and b"on Billing already" in bridge.last_body
         assert bridge.bring_ship(billing, "nobody") == 409
         assert bridge.add_ship(billing, repo_folder(fleet, "nowhere"), "Add the refunds page.") == 400
@@ -7630,16 +7630,15 @@ def test_bring_refuses_a_lead_a_worker_and_a_session_on_the_mission_already(flee
         assert find_ship(bridge.read_fleet(), "footer")["mission"] is None
 
 
-def test_a_brought_session_whose_mission_ends_first_hears_only_that_it_ended(fleet):
+def test_a_brought_session_whose_mission_ends_first_never_hears_it_joined(fleet):
     start_two_missions(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("footer")
-        waiting = fleet.start_orders_hook(session="s4")
-        bridge.wait_for_listening_ship("footer")
         sign_in = find_open_mission(bridge, "Sign-in pages")
         assert bridge.bring_ship(sign_in, "s4") == 200 and bridge.end_mission(sign_in) == 200
-        assert fleet.read_order(waiting).startswith(transcript.ENDED_MISSION_INTRODUCTION)
-        assert fleet.finish_tool(session="s4") is None
+        assert "You are on the mission" not in (fleet.finish_tool(session="s4") or "")
+        assert fleet.run_command("mission", "join", "Billing", session="s4")[0] == 0
+        assert "You are on the mission" not in (fleet.finish_tool(session="s4") or "")
 
 
 def test_ship_names_stay_unique_when_an_earlier_start_fails_late(fleet):

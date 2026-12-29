@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS ship_notices (
     session_id TEXT NOT NULL,
     text TEXT NOT NULL,
     wakes INTEGER NOT NULL,
+    mission_id INTEGER,
     created_at REAL NOT NULL,
     told_at REAL
 );
@@ -1141,12 +1142,12 @@ def bring_ship(db, session_id, mission_id):
     if led:
         return f"{name} leads {led['name']}, which would be left without its lead."
     if check_worker(db, session_id):
-        return f"{name} works for {old['lead_name']}, who would lose a worker it reports to." if old else f"{name} is a lead's worker, which reports to that lead."
+        return f"{name} works for {old['lead_name']}, who would lose a worker it reports to." if old else f"{name} is a worker a lead started, so it stays with that lead."
     join_mission(db, session_id, mission["id"])
     place = f"{name} ({ship['repo'] or 'unknown'})"
     left = f', and no longer on "{old["name"]}"' if old else ""
     add_ship_notice(db, session_id, f'You are on the mission "{mission["name"]}" now, led by {mission["lead_name"]}{left}.'
-                    " Your reports and questions still go to the user, and the lead may send you word through the bridge.", wakes=False)
+                    " Your reports and questions still go to the user, and the lead may send you word through the bridge.", wakes=False, mission_id=mission["id"])
     came = f' from the mission "{old["name"]}"' if old else ""
     add_ship_notice(db, mission["lead"], f"The user moved {place} onto your mission{came} on the bridge. It reports to the user, and you can send it word with agentfleet tell.")
     if old and old["lead"]:
@@ -1154,13 +1155,18 @@ def bring_ship(db, session_id, mission_id):
     return None
 
 
-def add_ship_notice(db, session_id, text, wakes=True):
-    db.execute("INSERT INTO ship_notices (session_id, text, wakes, created_at) VALUES (?, ?, ?, ?)", (session_id, text, wakes, time.time()))
+def add_ship_notice(db, session_id, text, wakes=True, mission_id=None):
+    db.execute(
+        "INSERT INTO ship_notices (session_id, text, wakes, mission_id, created_at) VALUES (?, ?, ?, ?, ?)", (session_id, text, wakes, mission_id, time.time()),
+    )
 
 
 def list_ship_notices(db, session_id=None, wakes=True):
     return db.execute(
         "SELECT ship_notices.* FROM ship_notices JOIN ships USING (session_id) WHERE told_at IS NULL AND wakes = ? AND status != 'left'"
+        # A line about joining a mission is out of date once the session is no longer on it open.
+        " AND (ship_notices.mission_id IS NULL OR EXISTS (SELECT 1 FROM mission_members AS members JOIN missions ON missions.id = members.mission_id"
+        " WHERE members.session_id = ship_notices.session_id AND members.mission_id = ship_notices.mission_id AND ended_at IS NULL))"
         " AND (? IS NULL OR session_id = ?) ORDER BY ship_notices.id", (wakes, session_id, session_id),
     ).fetchall()
 
@@ -1216,8 +1222,6 @@ def take_ended_mission(db, session_id):
     # The notice says the session is on no mission now; a mission that opens again takes back only its lead.
     if rows:
         db.execute("DELETE FROM mission_members WHERE session_id = ?", (session_id,))
-        # A line about having joined that mission would come after this one, out of date.
-        db.execute("UPDATE ship_notices SET told_at = ? WHERE session_id = ? AND told_at IS NULL AND NOT wakes", (time.time(), session_id))
     return rows[0] if rows else None
 
 
