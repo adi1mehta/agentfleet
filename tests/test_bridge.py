@@ -6613,6 +6613,7 @@ def test_a_background_ship_on_no_mission_that_stops_waits_under_ended_today_with
     fleet.set_running_sessions(
         ("bg0", "web-old", str(web), "idle", "background"), ("bg1", "web-notes", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"),
     )
+    fleet.end_turn("Three bugs are open.", session="bg1", cwd=str(web))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         bridge.wait_for_ship("web-terminal")
@@ -6622,6 +6623,7 @@ def test_a_background_ship_on_no_mission_that_stops_waits_under_ended_today_with
         with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
             log.execute("UPDATE ships SET status_since = status_since - 86400 WHERE session_id = 'bg0'")
         assert read_ended_missions(bridge) == [("web-notes", ["web-notes"])]
+        assert [message["text"] for message in bridge.read_fleet()["messages"]] == ["Three bugs are open."]
         page.locator('[data-field="strip ended"]').click()
         rows = page.locator("#rows")
         rows.locator('[data-field="ended-mission sbg1"]').click()
