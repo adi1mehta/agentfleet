@@ -423,6 +423,9 @@ class Bridge:
     def end_mission(self, mission):
         return self.send_request(f"/api/missions/{mission['id']}/end", "POST", body={})
 
+    def retry_mission(self, mission):
+        return self.send_request(f"/api/missions/{mission['id']}/retry", "POST", body={})
+
     def read_day(self):
         assert self.send_request("/api/today", "POST", body={}) == 200
         return json.loads(self.last_body)
@@ -6030,6 +6033,59 @@ def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(flee
         wait_for_missions(page, "checkout")
         pair_api(bridge, page)
         assert bridge.read_fleet()["missions"] == [] and bridge.read_fleet()["ended_missions"] == []
+
+
+def test_try_again_starts_a_failed_missions_lead_with_what_you_typed(fleet):
+    web, _ = fleet.open_repo("web", "old1"), fleet.open_repo("api", "old2")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")
+    with fleet.start_bridge() as bridge:
+        assert bridge.attach("image/png", ONE_PIXEL_PNG) == 200
+        screenshot = json.loads(bridge.last_body)["path"]
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web"), repo_folder(fleet, "api")], [screenshot]) == 200
+        mission = bridge.wait_for_mission("Account pages")
+        assert mission["error"] and bridge.retry_mission({"id": mission["id"] + 1}) == 409
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
+        assert bridge.retry_mission(mission) == 200 and bridge.retry_mission(mission) == 409
+        bridge.wait_for_ship("Account pages lead")
+        first, again = fleet.read_background_calls()
+        assert (again["cwd"], again["args"], again["mission"]) == (first["cwd"], first["args"], first["mission"])
+        prompt = read_first_prompt(again)
+        assert prompt.startswith("Move the account pages to the new API.") and f"Screenshots: {screenshot}" in prompt
+        lead = next(ship["session_id"] for ship in bridge.read_fleet()["ships"] if ship["name"] == "Account pages lead")
+        assert read_missions(bridge) == [("Account pages", lead, [lead])]
+
+
+def test_try_again_starts_nothing_once_dismissed_and_says_why_when_the_folder_is_gone(fleet):
+    web = fleet.open_repo("web", "old1")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")
+    with fleet.start_bridge() as bridge:
+        for name in ("Account pages", "Billing pages"):
+            assert bridge.start_mission(name, f"Move the {name.lower()}.", [repo_folder(fleet, "web")]) == 200
+        dismissed, moved = bridge.wait_for_mission("Account pages"), bridge.wait_for_mission("Billing pages")
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
+        assert bridge.end_mission(dismissed) == 200 and bridge.retry_mission(dismissed) == 409
+        web.rename(web.with_name("web-moved"))
+        assert bridge.retry_mission(moved) == 200
+        assert str(web) in bridge.wait_for_mission("Billing pages")["error"] and len(fleet.read_background_calls()) == 2
+
+
+def test_try_again_on_a_missions_page_starts_its_lead(fleet, open_page):
+    web = fleet.open_repo("web", "old1")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        form, card = page.get_by_role("dialog", name="New mission"), page.locator("#card")
+        page.get_by_role("button", name="New mission").click()
+        form.get_by_label("What it's for").fill("Move the account pages to the new API")
+        form.get_by_role("button", name="web").click()
+        form.get_by_role("button", name="Start mission").click()
+        expect_text(card.get_by_role("alert"), f"Run `claude` in {web} once")
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
+        card.get_by_role("button", name="Try again").click()
+        card.get_by_role("alert").wait_for(state="detached")
+        page.locator(".mission-head[data-failed]").wait_for(state="detached")
+        pair_api(bridge, page)
+        bridge.wait_for_ship("Move the account pages to the new API lead")
+        assert [mission["lead"] is not None for mission in bridge.read_fleet()["missions"]] == [True]
 
 
 def start_led_mission(fleet, name="Sign-in pages"):
