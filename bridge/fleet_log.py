@@ -1055,7 +1055,7 @@ def add_mission(db, name, repos, lead_prompt):
 def take_failed_start(db, mission_id, folders):
     """A mission whose lead didn't start, with its first repo's folder, starting again; None for any other."""
     row = db.execute(
-        "SELECT * FROM missions WHERE id = ? AND lead = '' AND ended_at IS NULL AND error IS NOT NULL AND lead_prompt IS NOT NULL", (mission_id,),
+        "SELECT * FROM missions WHERE id = ? AND lead = '' AND ended_at IS NULL AND lead_prompt IS NOT NULL", (mission_id,),
     ).fetchone()
     folder = row and folders.get(json.loads(row["repos"] or "[null]")[0])
     if folder and db.execute("UPDATE missions SET error = NULL WHERE id = ? AND error IS NOT NULL", (mission_id,)).rowcount:
