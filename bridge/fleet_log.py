@@ -411,14 +411,15 @@ def save_last_order(db, session_id, order):
         "UPDATE entries SET resolved_at = ? WHERE session_id = ? AND kind IN ('question', 'refusal', 'report') AND created_at < ? AND resolved_at IS NULL",
         (time.time(), session_id, order["sent_at"]),
     )
-    forget_awaited_updates(db, session_id)
+    forget_awaited_updates(db, session_id, before=order["sent_at"])
 
 
-def forget_awaited_updates(db, session_id, ids=None):
+def forget_awaited_updates(db, session_id, ids=None, before=None):
     # A report you read before its line changed comes back as its card unless you have since prompted the ship, or a merge named it.
     db.execute(
-        f"UPDATE entries SET outcome = NULL WHERE session_id = ? AND kind = 'report' AND outcome = ?{'' if ids is None else ' AND id IN (SELECT value FROM json_each(?))'}",
-        (session_id, UPDATE_AWAITED, *([] if ids is None else [json.dumps(ids)])),
+        "UPDATE entries SET outcome = NULL WHERE session_id = ? AND kind = 'report' AND outcome = ?"
+        " AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) AND (? IS NULL OR created_at < ?)",
+        (session_id, UPDATE_AWAITED, None if ids is None else 1, json.dumps(ids or []), before, before),
     )
 
 
@@ -570,13 +571,11 @@ def close_pull_request(db, pull_request, state):
     reports = db.execute(
         "SELECT id, text, options FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?)", (session_id, UPDATE_AWAITED),
     ).fetchall()
-    mentions = [
-        report["id"] for report in reports
-        if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])
-        or pull_request["url"] in json.loads(report["options"] or "{}").get("pull_requests", [])
-    ]
-    clear_messages(db, mentions)
-    forget_awaited_updates(db, session_id, mentions)
+    named = [report["id"] for report in reports if find_pull_request_mention(pull_request["url"], report["text"]) or find_bare_mention(pull_request["url"], report["text"])]
+    listed = [report["id"] for report in reports if pull_request["url"] in json.loads(report["options"] or "{}").get("pull_requests", [])]
+    clear_messages(db, named + listed)
+    # One that only lists it may still wait on another pull request's line; drop_update takes this one off it.
+    forget_awaited_updates(db, session_id, named)
     drop_update(db, session_id, pull_request["url"])
     ship, now = read_ship(db, session_id), time.time()
     # You may have dismissed it while GitHub was asked, and then its ship isn't told.

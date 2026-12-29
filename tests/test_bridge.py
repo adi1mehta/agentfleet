@@ -3176,6 +3176,25 @@ def test_a_report_you_read_stays_read_after_a_prompt_or_order_when_its_review_li
     with fleet.start_bridge() as bridge:
         assert [report["text"] for report in list_reports(bridge.read_fleet())] == ["The review found nothing."]
 
+
+def test_an_order_sent_before_a_report_leaves_it_waiting_for_its_review_line(fleet):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge() as bridge:
+        orders_hook = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        assert bridge.order("Run the review now") == 200
+        assert bridge.order("Then update the docs") == 200
+        time.sleep(0.05)
+        fleet.end_turn("Pushed the rounding fix.")
+        assert "Run the review now" in fleet.read_order(orders_hook)
+        assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
+        assert fleet.finish_tool().endswith("Then update the docs")
+    describe_review(fleet, "full at 2222222")
+    with fleet.start_bridge() as bridge:
+        assert [(report["text"], report["update"]) for report in list_reports(bridge.read_fleet())] == [("Pushed the rounding fix.", True)]
+
 def start_two_pull_requests(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.describe_pull_request(41, "Email the refund", headRefName="feat/email", body=REVIEW_LINE)
