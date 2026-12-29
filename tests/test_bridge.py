@@ -57,6 +57,8 @@ if args[:1] == ["stop"]:
 if "--bg" in args:
     with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
         calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION"), "worker": os.environ.get("AGENTFLEET_WORKER"), "ship": os.environ.get("AGENTFLEET_SHIP")}}) + "\\n")
+    if "--add-dir" in args:
+        sys.exit(f"Added folder not trusted: {{args[args.index('--add-dir') + 1]}}. Leave out its --add-dir or, if you trust it and everything in its repository or below it, start `claude` there once and accept the trust prompt.")
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"] + ".later"):
         error = open(os.environ["FAKE_BACKGROUND_ERROR"] + ".later").read()
         os.unlink(os.environ["FAKE_BACKGROUND_ERROR"] + ".later")
@@ -5846,7 +5848,7 @@ def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
         mission = bridge.wait_for_mission("Account pages")
         [call] = fleet.read_background_calls()
         assert call["cwd"] == str(web) and call["mission"] == str(mission["id"])
-        assert call["args"][:4] == ["--bg", "--name", "Account pages lead", "--add-dir"]
+        assert call["args"][:3] == ["--bg", "--name", "Account pages lead"]
         prompt = read_first_prompt(call)
         assert prompt.startswith("Move the account pages to the new API.\n\nYou lead the mission \"Account pages\"") and f"api ({api})" in prompt
         bridge.wait_for_ship("Account pages lead")
@@ -5856,11 +5858,12 @@ def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
 
 def test_a_folder_never_opened_in_claude_code_shows_how_to_open_it_once(fleet):
     web = fleet.open_repo("web", "old1")
-    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    refusal = f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry."
+    fleet.refuse_background_sessions(refusal)
     with fleet.start_bridge() as bridge:
         assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web")]) == 200
         mission = bridge.wait_for_mission("Account pages")
-        assert mission["starting"] and f"cd {web} && claude ." in mission["error"]
+        assert mission["starting"] and mission["error"] == refusal
         assert bridge.end_mission(mission) == 200 and bridge.read_fleet()["missions"] == []
 
 
@@ -5947,7 +5950,7 @@ def test_a_screenshot_is_saved_for_you_alone_and_named_in_the_leads_first_prompt
         assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", [repo_folder(fleet, "web")], [str(fleet.tmp_path / "pr.json")]) == 400
         assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", [repo_folder(fleet, "web")], [str(path)]) == 200
         [call] = fleet.read_background_calls()
-        assert call["args"][3:5] == ["--add-dir", str(path.parent)] and f"Screenshots: {path}" in read_first_prompt(call)
+        assert f"Screenshots: {path}" in read_first_prompt(call)
 
 
 ONE_PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -6004,7 +6007,7 @@ def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page)
 
 def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(fleet, open_page):
     web = fleet.open_repo("web", "old1")
-    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
@@ -6013,7 +6016,7 @@ def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(flee
         form.get_by_label("What it's for").fill("Move the account pages to the new API")
         form.get_by_role("button", name="web").click()
         form.get_by_role("button", name="Start mission").click()
-        expect_text(card.get_by_role("alert"), f"cd {web} && claude .")
+        expect_text(card.get_by_role("alert"), f"Run `claude` in {web} once")
         expect_text(page.locator(".mission-head[data-failed] .mission-line"), "Its lead didn't start.")
         expect_text(page.locator("#strip"), "Didn't start")
         page.reload()
@@ -6047,7 +6050,6 @@ def test_a_lead_starts_a_worker_in_its_missions_repo_and_the_worker_joins_the_mi
         [call] = fleet.read_background_calls()
         prompt = read_first_prompt(call)
         assert call["cwd"] == str(web) and call["args"][call["args"].index("--name") + 1] == "web-worker-1" and call["mission"] is None
-        assert call["args"][call["args"].index("--add-dir") + 1] == str(fleet.tmp_path / "temp" / "agentfleet-attachments")
         assert prompt.startswith("Move the sign-in button under the logo.") and 'You work on the mission "Sign-in pages", led by sign-in lead.' in prompt and "never the user's approval" in prompt
         bridge.wait_for_ship("web-worker-1")
         fleet_now = bridge.read_fleet()
@@ -7695,7 +7697,7 @@ def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_mi
 
 def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
     _, api = start_two_missions(fleet)
-    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {api} once and accept the trust prompt, then retry.")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         card, form = page.locator("#card"), page.locator("#ship-form")
@@ -7715,7 +7717,7 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
         form.get_by_role("button", name="Start", exact=True).click()
         start = card.locator(".ship-start")
-        expect_text(start, f"cd {api} && claude .")
+        expect_text(start, f"Run `claude` in {api} once")
         start.get_by_role("button", name="Dismiss").click()
         start.wait_for(state="detached")
         Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
