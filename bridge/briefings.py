@@ -164,10 +164,12 @@ def format_reports(reports, named=False):
 
 
 def list_directions(db, subject):
-    """The newest of what the person told the ship, or each mission ship since it joined; a worker's typed prompts come from its lead."""
+    """The newest of what the person told the ship, or each mission ship from where its directions start; a worker's typed prompts come from its lead."""
     mission_id = find_mission_id(subject)
+    # A member that joined before directions had their own start counts them from when it joined.
     ships = db.execute(
-        "SELECT ships.session_id, COALESCE(ships.name, substr(ships.session_id, 1, 8)) AS ship, members.joined_at, workers.session_id IS NOT NULL AS worker"
+        "SELECT ships.session_id, COALESCE(ships.name, substr(ships.session_id, 1, 8)) AS ship, COALESCE(members.directions_from, members.joined_at) AS since,"
+        " workers.session_id IS NOT NULL AS worker"
         " FROM ships LEFT JOIN mission_members AS members ON members.session_id = ships.session_id AND members.mission_id = ?"
         " LEFT JOIN workers ON workers.session_id = ships.session_id WHERE CASE WHEN ? IS NULL THEN ships.session_id = ? ELSE members.mission_id IS NOT NULL END",
         (mission_id, mission_id, subject),
@@ -176,7 +178,7 @@ def list_directions(db, subject):
     for ship in ships:
         path = transcript.find_transcript(ship["session_id"])
         try:
-            found = transcript.list_directions(path, ship["joined_at"] or 0, DIRECTION_LIMIT) if path else []
+            found = transcript.list_directions(path, ship["since"] or 0, DIRECTION_LIMIT) if path else []
         except OSError:
             continue
         directions += [

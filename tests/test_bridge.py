@@ -56,7 +56,12 @@ if args[:1] == ["stop"]:
     sys.exit()
 if "--bg" in args:
     with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
-        calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION"), "worker": os.environ.get("AGENTFLEET_WORKER")}}) + "\\n")
+        calls.write(json.dumps({{"args": args, "cwd": os.getcwd(), "mission": os.environ.get("AGENTFLEET_MISSION"), "worker": os.environ.get("AGENTFLEET_WORKER"), "ship": os.environ.get("AGENTFLEET_SHIP")}}) + "\\n")
+    if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"] + ".later"):
+        error = open(os.environ["FAKE_BACKGROUND_ERROR"] + ".later").read()
+        os.unlink(os.environ["FAKE_BACKGROUND_ERROR"] + ".later")
+        time.sleep(1.5)
+        sys.exit(error)
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"]):
         sys.exit(open(os.environ["FAKE_BACKGROUND_ERROR"]).read())
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"] + ".quiet"):
@@ -184,6 +189,11 @@ class Fleet:
     def refuse_background_sessions(self, error):
         Path(self.env["FAKE_BACKGROUND_ERROR"]).write_text(error)
 
+    def refuse_next_session_later(self, error):
+        """The next `claude --bg` fails a moment after it starts, so a start after it can finish first."""
+        Path(self.env["FAKE_BACKGROUND_ERROR"] + ".later").write_text(error)
+        return Path(self.env["FAKE_BACKGROUND_ERROR"] + ".later")
+
     def quiet_background_sessions(self):
         """`claude --bg` succeeds, but no session of it reaches the hooks yet."""
         Path(self.env["FAKE_BACKGROUND_ERROR"] + ".quiet").write_text("")
@@ -208,10 +218,10 @@ class Fleet:
         with sqlite3.connect(Path(self.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
             log.execute("UPDATE briefings SET tried_at = tried_at - ?, written_at = written_at - ?", (seconds, seconds))
 
-    def send_hook(self, payload):
+    def send_hook(self, payload, variables=None):
         result = subprocess.run(
             [sys.executable, str(HOOK)], input=json.dumps(payload) if isinstance(payload, dict) else payload,
-            capture_output=True, text=True, env=self.env, timeout=10,
+            capture_output=True, text=True, env={**self.env, **(variables or {})}, timeout=10,
         )
         assert result.returncode == 0, result.stderr
         assert result.stdout == "", "the hook must print nothing: stdout becomes session context"
@@ -256,6 +266,13 @@ class Fleet:
 
     def finish_tool(self, session="s1", **fields):
         event = build_event("PostToolUse", session=session, **{"tool_name": "Read", "tool_input": {"file_path": "/work/projects/api/README.md"}, **fields})
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=self.env, timeout=10)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"] if result.stdout else None
+
+    def submit_prompt(self, prompt, session="s1"):
+        """Send a prompt the way Claude Code does; return what the hook adds to it."""
+        event = build_event("UserPromptSubmit", session=session, prompt=prompt)
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=self.env, timeout=10)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"] if result.stdout else None
@@ -322,6 +339,7 @@ class Bridge:
                 self.last_body = response.read()
                 return response.status
         except urllib.error.HTTPError as error:
+            self.last_body = error.read()
             return error.code
 
     def read_fleet(self):
@@ -409,6 +427,12 @@ class Bridge:
 
     def start_mission(self, name, what, repos, attachments=()):
         return self.send_request("/api/missions", "POST", body={"name": name, "what": what, "repos": repos, "attachments": list(attachments)})
+
+    def add_ship(self, mission, repo, what, attachments=()):
+        return self.send_request(f"/api/missions/{mission['id']}/ships", "POST", body={"repo": repo, "what": what, "attachments": list(attachments)})
+
+    def bring_ship(self, mission, session_id):
+        return self.send_request(f"/api/missions/{mission['id']}/ships", "POST", body={"session_id": session_id})
 
     def attach(self, content_type, data):
         return self.send_request("/api/attachments", "POST", body={"type": content_type, "data": data})
@@ -7147,7 +7171,7 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
     [call] = fleet.read_model_calls()
     assert "--json-schema" in call["args"] and "--no-session-persistence" in call["args"] and "--resume" not in call["args"]
     prompt = call["prompt"]
-    assert "Build the account pages" in prompt and "Keep the old endpoint" in prompt and "Fix the footer first" not in prompt
+    assert "Build the account pages" in prompt and "Keep the old endpoint" in prompt and "Fix the footer first" in prompt
     assert "Split the settings page out" in prompt and "Which files should I create?" in prompt and "a.txt" in prompt
     assert re.search(r'<direction [^>]*ship="lead"[^>]*terminal[^>]*>\s*Build the account pages', prompt)
     assert re.search(r'<direction [^>]*ship="lead"[^>]*bridge[^>]*>\s*Split the settings page out', prompt)
@@ -7437,7 +7461,7 @@ def test_a_missions_page_shows_its_briefing_ships_and_waits_and_ends_it(fleet, o
         page.locator("#rows .overview-title").click()
         expect_text(card, "refunds and their emails")
         assert card.locator(".ship-chip").all_inner_texts() == [
-            "lead\nLead at web, report in\nThe account page plan is ready.", "accounts-api\nShip at api, report in\nThe accounts endpoint is in.",
+            "lead\nLead at web, report in\nThe account page plan is ready.", "accounts-api\nShip at api, report in\nThe accounts endpoint is in.", "Add a ship",
         ]
         page.locator("#rows .row-title", has_text="Revoke the test API key").click()
         assert list_titles(page) == ["Revoke the test API key"]
@@ -7503,3 +7527,217 @@ def test_a_missions_page_keeps_the_reports_of_a_ship_that_exited(fleet, open_pag
         card = page.locator("#card")
         expect_text(card, "2 reports not in the briefing")
         assert card.locator("[data-report] .report-title").all_inner_texts() == ["The accounts endpoint has tests.", "The old account page is gone."]
+
+
+def start_two_missions(fleet):
+    """sign-in lead (s1) leads Sign-in pages at web; billing lead (s3) leads Billing at infra, with accounts-api (s2) at api on it."""
+    web = start_led_mission(fleet)
+    api, infra = fleet.open_repo("api", "old2"), fleet.open_repo("infra", "old3")
+    for session, folder in (("s2", api), ("s3", infra), ("s4", web)):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(folder)))
+    fleet.set_running_sessions(
+        ("s1", "sign-in lead", str(web), "idle"), ("s2", "accounts-api", str(api), "idle"), ("s3", "billing lead", str(infra), "idle"), ("s4", "footer", str(web), "idle"),
+    )
+    assert fleet.run_command("mission", "Billing", session="s3")[0] == 0
+    assert fleet.run_command("mission", "join", "Billing", session="s2")[0] == 0
+    return web, api
+
+
+def find_open_mission(bridge, name):
+    return next(mission for mission in bridge.read_fleet()["missions"] if mission["name"] == name)
+
+
+def test_add_a_ship_starts_a_session_in_a_repo_that_answers_to_you(fleet):
+    start_led_mission(fleet)
+    api = fleet.open_repo("api", "old2")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        lead_hook, mission = fleet.start_orders_hook(), find_open_mission(bridge, "Sign-in pages")
+        assert bridge.add_ship(mission, str(api), "Add the refunds endpoint.") == 200
+        bridge.wait_for_ship("api-1")
+        [call] = fleet.read_background_calls()
+        assert call["cwd"] == str(api) and call["args"][:3] == ["--bg", "--name", "api-1"] and call["mission"] is None and call["worker"] is None
+        prompt = read_first_prompt(call)
+        assert prompt.startswith('Add the refunds endpoint.\n\nYou work on the mission "Sign-in pages", led by sign-in lead.') and "go to the user" in prompt
+        ship = find_ship(bridge.read_fleet(), "api-1")
+        assert ship["mission"] == mission["id"] and not ship["worker"] and find_open_mission(bridge, "Sign-in pages")["starting_ships"] == []
+        told = fleet.read_order(lead_hook)
+        assert told.startswith(transcript.SHIP_NEWS_INTRODUCTION) and "api-1 in api" in told and "> Add the refunds endpoint." in told
+        # It joins once: a ship moved off the mission stays there when its session starts again with the same variable.
+        assert fleet.run_command("mission", "Refunds", session=ship["session_id"])[0] == 0
+        fleet.send_hook(build_event("SessionStart", session=ship["session_id"], cwd=str(api), source="compact"), variables={"AGENTFLEET_SHIP": call["ship"]})
+        assert find_ship(bridge.read_fleet(), "api-1")["mission"] == find_open_mission(bridge, "Refunds")["id"]
+
+
+def test_a_ship_whose_mission_ends_while_it_starts_stops_with_it(fleet):
+    web = start_led_mission(fleet)
+    api = fleet.open_repo("api", "old2")
+    fleet.quiet_background_sessions()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        mission = find_open_mission(bridge, "Sign-in pages")
+        assert bridge.add_ship(mission, str(api), "Add the refunds endpoint.") == 200
+        [call] = fleet.read_background_calls()
+        assert bridge.end_mission(mission) == 200
+        fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(api)), variables={"AGENTFLEET_SHIP": call["ship"]})
+        # Before the session list names it, the bridge would take an unknown kind for a terminal's and hand it the ended mission's notice instead.
+        assert next(ship for ship in bridge.read_fleet()["ships"] if ship["session_id"] == "bg1")["session_kind"] == "background"
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "api-1", str(api), "idle", "background"))
+        assert fleet.read_stopped_sessions() == ["bg1"]
+
+
+def test_bring_a_running_session_onto_a_mission_tells_it_at_its_next_tool_call_or_prompt(fleet):
+    start_two_missions(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        lead_hook, ship_hook = fleet.start_orders_hook(), fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship("accounts-api")
+        sign_in = find_open_mission(bridge, "Sign-in pages")
+        assert bridge.bring_ship(sign_in, "s2") == 200
+        fleet_now = bridge.read_fleet()
+        assert find_ship(fleet_now, "accounts-api")["mission"] == sign_in["id"] and "s2" not in find_open_mission(bridge, "Billing")["ships"]
+        assert 'moved accounts-api (api) off your mission to the mission "Sign-in pages"' in fleet.finish_tool(session="s3")
+        told = fleet.read_order(lead_hook)
+        assert told.startswith(transcript.SHIP_NEWS_INTRODUCTION) and 'moved accounts-api (api) onto your mission from the mission "Billing"' in told
+        # The session you bring isn't woken: it hears at its next tool call.
+        time.sleep(1.5)
+        assert ship_hook.poll() is None
+        moved = fleet.finish_tool(session="s2")
+        assert moved.startswith(transcript.MOVE_NOTICE_INTRODUCTION) and 'on the mission "Sign-in pages" now, led by sign-in lead, and no longer on "Billing"' in moved
+        assert fleet.finish_tool(session="s2") is None
+        ship_hook.terminate()
+        assert bridge.bring_ship(sign_in, "s4") == 200
+        assert 'on the mission "Sign-in pages" now, led by sign-in lead.' in fleet.submit_prompt("Carry on", session="s4")
+        assert fleet.submit_prompt("Carry on", session="s4") is None
+
+
+def test_bring_refuses_a_lead_a_worker_and_a_session_on_the_mission_already(fleet):
+    start_two_missions(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        worker = start_worker(fleet, bridge)
+        billing = find_open_mission(bridge, "Billing")
+        assert bridge.bring_ship(billing, "s1") == 409 and b"leads Sign-in pages" in bridge.last_body
+        assert bridge.bring_ship(billing, worker) == 409 and b"works for sign-in lead" in bridge.last_body
+        fleet.finish_tool(session=worker)
+        assert bridge.end_mission(find_open_mission(bridge, "Sign-in pages")) == 200
+        assert bridge.bring_ship(billing, worker) == 409 and b"web-worker-1 is a worker a lead started" in bridge.last_body
+        assert bridge.bring_ship(billing, "s2") == 409 and b"on Billing already" in bridge.last_body
+        assert bridge.bring_ship(billing, "nobody") == 409
+        assert bridge.add_ship(billing, repo_folder(fleet, "nowhere"), "Add the refunds page.") == 400
+        assert bridge.end_mission(billing) == 200
+        assert bridge.bring_ship(billing, "s4") == 409 and bridge.add_ship(billing, repo_folder(fleet, "web"), "Add the refunds page.") == 409
+        assert find_ship(bridge.read_fleet(), "footer")["mission"] is None
+
+
+def test_a_brought_session_whose_mission_ends_first_never_hears_it_joined(fleet):
+    start_two_missions(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        sign_in = find_open_mission(bridge, "Sign-in pages")
+        assert bridge.bring_ship(sign_in, "s4") == 200 and bridge.end_mission(sign_in) == 200
+        assert "You are on the mission" not in (fleet.finish_tool(session="s4") or "")
+        assert fleet.run_command("mission", "join", "Billing", session="s4")[0] == 0
+        assert "You are on the mission" not in (fleet.finish_tool(session="s4") or "")
+
+
+def test_ship_names_stay_unique_when_an_earlier_start_fails_late(fleet):
+    start_two_missions(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        billing, api = find_open_mission(bridge, "Billing"), repo_folder(fleet, "api")
+        later = fleet.refuse_next_session_later("Error: Workspace not trusted.")
+        assert bridge.add_ship(billing, api, "Add the refunds endpoint.") == 200
+        while later.exists():
+            time.sleep(0.05)
+        assert bridge.add_ship(billing, api, "Add the invoices endpoint.") == 200
+        while not any(start["error"] for start in find_open_mission(bridge, "Billing")["starting_ships"]):
+            time.sleep(0.1)
+        assert bridge.add_ship(billing, api, "Add the receipts endpoint.") == 200
+        names = [call["args"][call["args"].index("--name") + 1] for call in fleet.read_background_calls(3)]
+        assert names == ["api-1", "api-2", "api-3"]
+
+
+def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_missions(fleet):
+    web, api = start_two_missions(fleet)
+    fleet.write_transcript(write_prompt("Plan the sign-in pages", timestamp=write_moment(-7200)))
+    fleet.write_transcript(write_prompt("Keep the old endpoint", timestamp=write_moment(-3600)), session="s2")
+    fleet.write_transcript(write_prompt("Fix the footer first", timestamp=write_moment(-3600)), session="s4")
+    # The lead's row is as a fleet log written before directions had their own start: it counts from when the lead joined.
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
+        db.execute("UPDATE mission_members SET directions_from = NULL WHERE session_id = 's1'")
+    fleet.set_running_sessions(
+        ("s1", "sign-in lead", str(web), "idle"), ("s2", "accounts-api", str(api), "busy"), ("s3", "billing lead", repo_folder(fleet, "infra"), "idle"),
+        ("s4", "footer", str(web), "idle"),
+    )
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        ship_hook = fleet.start_orders_hook(session="s2")
+        bridge.wait_for_listening_ship("accounts-api")
+        fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd=str(api), prompt="Carry on"))
+        sign_in = find_open_mission(bridge, "Sign-in pages")
+        assert bridge.bring_ship(sign_in, "s2") == 200 and bridge.bring_ship(sign_in, "s4") == 200
+        assert bridge.order("Add the refunds page", session="s2") == 200
+        assert fleet.finish_tool(session="s2", agent_id="a1") is None
+        # The order and the line about the move come after the same tool call, the order first.
+        added = fleet.finish_tool(session="s2")
+        assert added.startswith(transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION) and added.endswith("the lead may send you word through the bridge.")
+        fleet.write_transcript({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [added]}, "timestamp": write_moment(1)}, session="s2")
+        ship_hook.terminate()
+        fleet.answer_model(BRIEFING_ANSWER)
+        fleet.end_turn("The refunds page has its route.", session="s2", cwd=str(api))
+        fleet.end_turn("The plan is ready.", cwd=str(web))
+        bridge.wait_for_briefing(BRIEFING, mission=sign_in["id"])
+    prompt = fleet.read_model_calls()[-1]["prompt"]
+    assert "Fix the footer first" in prompt and "Add the refunds page" in prompt
+    assert "Keep the old endpoint" not in prompt and "Plan the sign-in pages" not in prompt and "now, led by" not in prompt
+
+
+def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
+    _, api = start_two_missions(fleet)
+    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card, form = page.locator("#card"), page.locator("#ship-form")
+        open_mission(page, "footer")
+        expect_text(card, "Mission of one")
+        assert card.get_by_role("button", name="Add a ship").count() == 0
+        open_mission(page, "Billing")
+        card.get_by_role("button", name="Add a ship").click()
+        repos = form.get_by_role("group", name="Repo").get_by_role("button").all_inner_texts()
+        assert sorted(repos[:2]) == ["api", "infra"] and repos[2:] == ["web"]
+        form.get_by_role("button", name="Cancel").click()
+        open_mission(page, "Sign-in pages")
+        card.get_by_role("button", name="Add a ship").click()
+        assert form.get_by_role("button", name="web", exact=True).get_attribute("aria-pressed") == "false"
+        assert form.get_by_role("group", name="Repo").get_by_role("button").first.inner_text() == "web"
+        form.get_by_role("button", name="api", exact=True).click()
+        form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
+        form.get_by_role("button", name="Start", exact=True).click()
+        start = card.locator(".ship-start")
+        expect_text(start, f"cd {api} && claude .")
+        start.get_by_role("button", name="Dismiss").click()
+        start.wait_for(state="detached")
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
+        card.get_by_role("button", name="Add a ship").click()
+        form.get_by_role("button", name="api", exact=True).click()
+        form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
+        form.get_by_role("button", name="Start", exact=True).click()
+        expect_text(card.locator(".ship-chips"), "api-1")
+        fleet.quiet_background_sessions()
+        card.get_by_role("button", name="Add a ship").click()
+        form.get_by_role("button", name="infra", exact=True).click()
+        form.locator("[data-field=ship-what]").fill("Add the deploy job.")
+        form.get_by_role("button", name="Start", exact=True).click()
+        start = card.locator(".ship-start")
+        expect_text(start, "Starting in infra")
+        start.get_by_role("button", name="Dismiss").click()
+        start.wait_for(state="detached")
+        card.get_by_role("button", name="Add a ship").click()
+        form.get_by_role("button", name="Bring a running session").click()
+        assert form.get_by_role("button", name=re.compile("^billing lead")).is_disabled()
+        expect_text(form, "leads Billing")
+        form.get_by_role("button", name="accounts-api, on Billing").click()
+        form.get_by_role("button", name="Bring", exact=True).click()
+        expect_text(card.locator(".ship-chips"), "accounts-api")
+    assert [call["args"][2] for call in fleet.read_background_calls(count=3)] == ["api-1", "api-1", "infra-1"]

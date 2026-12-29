@@ -30,6 +30,7 @@ ADDED_COLUMNS = (
     ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
+    ("mission_members", "directions_from", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -125,6 +126,26 @@ CREATE TABLE IF NOT EXISTS tells (
     created_at REAL NOT NULL,
     told_at REAL
 );
+CREATE TABLE IF NOT EXISTS ship_starts (
+    id INTEGER PRIMARY KEY,
+    mission_id INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    name TEXT NOT NULL,
+    words TEXT NOT NULL,
+    session_id TEXT,
+    error TEXT,
+    started_at REAL NOT NULL,
+    dismissed_at REAL
+);
+CREATE TABLE IF NOT EXISTS ship_notices (
+    id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    wakes INTEGER NOT NULL,
+    mission_id INTEGER,
+    created_at REAL NOT NULL,
+    told_at REAL
+);
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
     url TEXT NOT NULL,
@@ -133,6 +154,10 @@ CREATE TABLE IF NOT EXISTS pages (
     PRIMARY KEY (session_id, url)
 );
 """
+
+
+def quote_lines(text):
+    return "\n".join(f"> {line}" for line in text.splitlines())
 
 
 def find_fleet_home():
@@ -982,7 +1007,7 @@ def take_step_message(db, session_id):
 def list_notice_sessions(db):
     """The ships with a notice or a check waiting in the fleet log, so a waiting hook opens the log only for them."""
     return {row["session_id"] for row in [*list_untold_pull_requests(db), *list_untold_steps(db)] if not row["returned"]} | {
-        row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db), *list_ended_mission_members(db)]
+        row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db), *list_ended_mission_members(db), *list_ship_notices(db)]
     } | set(list_fix_notices(db))
 
 
@@ -1045,12 +1070,111 @@ def list_starting_missions(db):
 
 
 def join_mission(db, session_id, mission_id):
-    """A session is on one mission at a time, and its reports count toward it from when it joined."""
+    """A session is on one mission at a time, and its reports count toward it from when it joined.
+
+    Your directions to it count from its start, unless it moved from another mission: those stay with that one.
+    """
     db.execute(
-        "INSERT INTO mission_members (session_id, mission_id, joined_at) VALUES (?, ?, ?)"
-        " ON CONFLICT (session_id) DO UPDATE SET mission_id = excluded.mission_id, joined_at = excluded.joined_at, ending_at = NULL WHERE mission_id != excluded.mission_id",
+        "INSERT INTO mission_members (session_id, mission_id, joined_at, directions_from) VALUES (?, ?, ?, 0)"
+        " ON CONFLICT (session_id) DO UPDATE SET mission_id = excluded.mission_id, joined_at = excluded.joined_at, directions_from = excluded.joined_at,"
+        " ending_at = NULL WHERE mission_id != excluded.mission_id",
         (session_id, mission_id, time.time()),
     )
+
+
+def find_led_open_mission(db, mission_id):
+    return db.execute(MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL AND lead != ''", (mission_id,)).fetchone()
+
+
+def add_ship_start(db, mission_id, repo, words):
+    # A start that failed gives its number back unless a later start took a higher one, so no two ships share a name.
+    names = [row["name"] for row in db.execute("SELECT name FROM ship_starts WHERE repo = ? AND error IS NULL", (repo,))]
+    number = max((int(name.rsplit("-", 1)[1]) for name in names), default=0) + 1
+    name = f"{repo}-{number}"
+    start_id = db.execute(
+        "INSERT INTO ship_starts (mission_id, repo, name, words, started_at) VALUES (?, ?, ?, ?, ?)", (mission_id, repo, name, words, time.time()),
+    ).lastrowid
+    return {"id": start_id, "name": name}
+
+
+def fail_ship_start(db, start_id, error):
+    db.execute("UPDATE ship_starts SET error = ? WHERE id = ? AND session_id IS NULL", (error, start_id))
+
+
+def dismiss_ship_start(db, start_id):
+    return db.execute("UPDATE ship_starts SET dismissed_at = ? WHERE id = ? AND session_id IS NULL AND dismissed_at IS NULL", (time.time(), start_id)).rowcount
+
+
+def list_ship_starts(db, mission_id):
+    return [dict(row) for row in db.execute(
+        "SELECT id, name, repo, error FROM ship_starts WHERE mission_id = ? AND session_id IS NULL AND dismissed_at IS NULL ORDER BY id", (mission_id,),
+    )]
+
+
+def claim_ship_start(db, session_id, start_id):
+    # Joins once, so a ship moved off its mission stays where it is when it resumes or compacts.
+    if not db.execute("UPDATE ship_starts SET session_id = ? WHERE id = ? AND session_id IS NULL", (session_id, start_id)).rowcount:
+        return
+    # Only `claude --bg` sets the variable, and the session list may not name the session yet.
+    save_ship(db, session_id, session_kind="background")
+    start = db.execute("SELECT * FROM ship_starts WHERE id = ?", (start_id,)).fetchone()
+    mission = db.execute("SELECT * FROM missions WHERE id = ?", (start["mission_id"],)).fetchone()
+    join_mission(db, session_id, mission["id"])
+    if mission["ended_at"]:
+        # The mission ended while the session started, so it ends with it as the mission's other sessions did.
+        db.execute("UPDATE mission_members SET ending_at = ? WHERE session_id = ?", (time.time(), session_id))
+    else:
+        add_ship_notice(db, mission["lead"], f"The user started {start['name']} in {start['repo']} on your mission from the bridge. It reports to the user,"
+                        f" and you can send it word with agentfleet tell. The user's words to it:\n{quote_lines(start['words'])}")
+
+
+def bring_ship(db, session_id, mission_id):
+    """Move a running session onto a mission, telling it, the lead and its old lead; return why not, or None."""
+    mission, ship, old = find_led_open_mission(db, mission_id), read_ship(db, session_id), find_ship_mission(db, session_id)
+    led = find_led_mission(db, session_id)
+    if not mission:
+        return "That mission isn't open with its lead."
+    if not ship:
+        return "That session isn't running."
+    name = ship["name"] or session_id[:8]
+    if old and old["id"] == mission["id"]:
+        return f"{name} is on {mission['name']} already."
+    if led:
+        return f"{name} leads {led['name']}, which would be left without its lead."
+    if check_worker(db, session_id):
+        return f"{name} works for {old['lead_name']}, who would lose a worker it reports to." if old else f"{name} is a worker a lead started, so it stays with that lead."
+    join_mission(db, session_id, mission["id"])
+    place = f"{name} ({ship['repo'] or 'unknown'})"
+    left = f', and no longer on "{old["name"]}"' if old else ""
+    add_ship_notice(db, session_id, f'You are on the mission "{mission["name"]}" now, led by {mission["lead_name"]}{left}.'
+                    " Your reports and questions still go to the user, and the lead may send you word through the bridge.", wakes=False, mission_id=mission["id"])
+    came = f' from the mission "{old["name"]}"' if old else ""
+    add_ship_notice(db, mission["lead"], f"The user moved {place} onto your mission{came} on the bridge. It reports to the user, and you can send it word with agentfleet tell.")
+    if old and old["lead"]:
+        add_ship_notice(db, old["lead"], f'The user moved {place} off your mission to the mission "{mission["name"]}" on the bridge.')
+    return None
+
+
+def add_ship_notice(db, session_id, text, wakes=True, mission_id=None):
+    db.execute(
+        "INSERT INTO ship_notices (session_id, text, wakes, mission_id, created_at) VALUES (?, ?, ?, ?, ?)", (session_id, text, wakes, mission_id, time.time()),
+    )
+
+
+def list_ship_notices(db, session_id=None, wakes=True):
+    return db.execute(
+        "SELECT ship_notices.* FROM ship_notices JOIN ships USING (session_id) WHERE told_at IS NULL AND wakes = ? AND status != 'left'"
+        # A line about joining a mission is out of date once the session is no longer on it open.
+        " AND (ship_notices.mission_id IS NULL OR EXISTS (SELECT 1 FROM mission_members AS members JOIN missions ON missions.id = members.mission_id"
+        " WHERE members.session_id = ship_notices.session_id AND members.mission_id = ship_notices.mission_id AND ended_at IS NULL))"
+        " AND (? IS NULL OR session_id = ?) ORDER BY ship_notices.id", (wakes, session_id, session_id),
+    ).fetchall()
+
+
+def take_ship_notices(db, session_id, wakes=True):
+    rows = list_ship_notices(db, session_id, wakes)
+    db.executemany("UPDATE ship_notices SET told_at = ? WHERE id = ?", [(time.time(), row["id"]) for row in rows])
+    return "\n\n".join(row["text"] for row in rows)
 
 
 def end_mission(db, mission_id, ender=None):
@@ -1128,7 +1252,7 @@ def list_shown_missions(db):
     """The open missions with a running session, and the sessions of each that ended; one whose sessions all left shows again when one resumes."""
     return [
         {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None,
-         "ended": [describe_left_member(member) for member in mission["members"] if not member["running"]]}
+         "ended": [describe_left_member(member) for member in mission["members"] if not member["running"]], "starting_ships": list_ship_starts(db, mission["id"])}
         for mission in list_missions(db) if mission["lead"] and (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]
 
