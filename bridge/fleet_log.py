@@ -333,7 +333,6 @@ def quote_mention(url, text, find=find_pull_request_mention):
 def note_pull_request_words(db, session_id, text):
     rows = db.execute("SELECT id, url, own_words FROM entries WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL", (session_id,)).fetchall()
     for row in rows:
-        # The hook reads the newest message again at each tool call; the same words keep the time they were first seen.
         if find_own_mention(row["url"], text) and (words := quote_mention(row["url"], text, find_own_mention)) != row["own_words"]:
             db.execute("UPDATE entries SET own_words = ?, own_words_at = ? WHERE id = ?", (words, time.time(), row["id"]))
 
