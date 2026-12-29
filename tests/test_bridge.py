@@ -7652,7 +7652,6 @@ def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_mi
 
 def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
     _, api = start_two_missions(fleet)
-    fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd=str(api), prompt="Carry on"))
     fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
@@ -7660,11 +7659,15 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         open_mission(page, "footer")
         expect_text(card, "Mission of one")
         assert card.get_by_role("button", name="Add a ship").count() == 0
+        open_mission(page, "Billing")
+        card.get_by_role("button", name="Add a ship").click()
+        repos = form.get_by_role("group", name="Repo").get_by_role("button").all_inner_texts()
+        assert sorted(repos[:2]) == ["api", "infra"] and repos[2:] == ["web"]
+        form.get_by_role("button", name="Cancel").click()
         open_mission(page, "Sign-in pages")
         card.get_by_role("button", name="Add a ship").click()
         assert form.get_by_role("button", name="web", exact=True).get_attribute("aria-pressed") == "false"
-        repos = form.get_by_role("group", name="Repo").get_by_role("button").all_inner_texts()
-        assert repos[0] == "web" and sorted(repos) == ["api", "infra", "web"]
+        assert form.get_by_role("group", name="Repo").get_by_role("button").first.inner_text() == "web"
         form.get_by_role("button", name="api", exact=True).click()
         form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
         form.get_by_role("button", name="Start", exact=True).click()
