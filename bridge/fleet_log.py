@@ -1285,13 +1285,12 @@ def list_ended_missions(db):
 def list_ended_lone_ships(db):
     """Background sessions on no mission that stopped today, each as a mission of one: a terminal you closed stays unlisted."""
     rows = db.execute(
-        "SELECT session_id, COALESCE(name, substr(session_id, 1, 8)) AS name, repo, changes_left, status_since FROM ships"
+        "SELECT session_id, COALESCE(name, substr(session_id, 1, 8)) AS ship, COALESCE(repo, 'unknown') AS repo, 0 AS worker, changes_left, status_since FROM ships"
         " WHERE status = 'left' AND session_kind = 'background' AND status_since >= ? AND session_id NOT IN (SELECT session_id FROM mission_members)"
         " ORDER BY status_since", (find_day_start(time.time()),),
     )
     return [
-        {"id": f"s{row['session_id']}", "name": row["name"], "lead": None, "lone": True, "ended_at": row["status_since"],
-         "ended": [{"session_id": row["session_id"], "name": row["name"], "repo": row["repo"], "worker": False, "changes_left": row["changes_left"]}]}
+        {"id": f"s{row['session_id']}", "name": row["ship"], "lead": None, "lone": True, "ended_at": row["status_since"], "ended": [describe_left_member(row)]}
         for row in rows
     ]
 
