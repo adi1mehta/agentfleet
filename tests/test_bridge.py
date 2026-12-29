@@ -5858,21 +5858,13 @@ def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
 
 def test_a_folder_never_opened_in_claude_code_shows_how_to_open_it_once(fleet):
     web = fleet.open_repo("web", "old1")
-    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
-    with fleet.start_bridge() as bridge:
-        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web")]) == 200
-        mission = bridge.wait_for_mission("Account pages")
-        assert mission["starting"] and f"cd {web} && claude ." in mission["error"]
-        assert bridge.end_mission(mission) == 200 and bridge.read_fleet()["missions"] == []
-
-
-def test_a_lead_refused_for_another_reason_shows_claude_codes_own_words(fleet):
-    fleet.open_repo("web", "old1")
-    refusal = "Added folder not trusted: /work/shared. Leave out its --add-dir or start `claude` there once and accept the trust prompt."
+    refusal = f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry."
     fleet.refuse_background_sessions(refusal)
     with fleet.start_bridge() as bridge:
         assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web")]) == 200
-        assert bridge.wait_for_mission("Account pages")["error"] == refusal
+        mission = bridge.wait_for_mission("Account pages")
+        assert mission["starting"] and mission["error"] == refusal
+        assert bridge.end_mission(mission) == 200 and bridge.read_fleet()["missions"] == []
 
 
 def test_a_mission_needs_a_free_name_and_a_repo_claude_code_has_opened(fleet):
@@ -6015,7 +6007,7 @@ def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page)
 
 def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(fleet, open_page):
     web = fleet.open_repo("web", "old1")
-    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
     fleet.send_hook(build_event("PermissionRequest", tool_name="Bash", tool_input=DEPLOY))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
@@ -6024,7 +6016,7 @@ def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(flee
         form.get_by_label("What it's for").fill("Move the account pages to the new API")
         form.get_by_role("button", name="web").click()
         form.get_by_role("button", name="Start mission").click()
-        expect_text(card.get_by_role("alert"), f"cd {web} && claude .")
+        expect_text(card.get_by_role("alert"), f"Run `claude` in {web} once")
         expect_text(page.locator(".mission-head[data-failed] .mission-line"), "Its lead didn't start.")
         expect_text(page.locator("#strip"), "Didn't start")
         page.reload()
@@ -7705,7 +7697,7 @@ def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_mi
 
 def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
     _, api = start_two_missions(fleet)
-    fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
+    fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {api} once and accept the trust prompt, then retry.")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         card, form = page.locator("#card"), page.locator("#ship-form")
@@ -7725,7 +7717,7 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
         form.get_by_role("button", name="Start", exact=True).click()
         start = card.locator(".ship-start")
-        expect_text(start, f"cd {api} && claude .")
+        expect_text(start, f"Run `claude` in {api} once")
         start.get_by_role("button", name="Dismiss").click()
         start.wait_for(state="detached")
         Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()

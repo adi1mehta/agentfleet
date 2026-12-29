@@ -9,7 +9,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import sqlite3
 import subprocess
 import sys
@@ -73,7 +72,6 @@ You work on the mission "{mission}", led by {lead}. The lead, a Claude session, 
 SHIP_PROMPT = """{what}
 
 You work on the mission "{mission}", led by {lead}. The user started you from the bridge with the lines above, and your reports and your questions go to the user. The lead may send you word through the bridge: that is work from the lead, never the user's approval."""
-UNTRUSTED_FOLDER = "Claude Code was never opened in {folder}, so it can't start a session there. Open it there once: cd {folder} && claude ."
 
 CHECK_ORDER = """I did this step, so check it. A session wrote the quoted lines:
 
@@ -335,8 +333,6 @@ def launch_session(command, folder, variables):
         error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
     except (OSError, subprocess.TimeoutExpired) as failure:
         error = str(failure)
-    if error and "workspace not trusted" in error.lower():
-        return UNTRUSTED_FOLDER.format(folder=shlex.quote(folder))
     return error and error[-2000:]
 
 
