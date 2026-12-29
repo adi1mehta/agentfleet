@@ -241,11 +241,6 @@ def list_log_facts(db, subject, since):
     return facts
 
 
-def find_subject_start(db, subject):
-    mission_id = find_mission_id(subject)
-    return 0 if mission_id is None else db.execute("SELECT started_at FROM missions WHERE id = ?", (mission_id,)).fetchone()[0]
-
-
 def describe_subject(db, subject):
     mission_id = find_mission_id(subject)
     ships = db.execute(
@@ -269,7 +264,7 @@ def write_briefing_prompt(db, subject, now):
         reports = [report for report in list_subject_reports(db, subject, last["covered_until"]) if report["created_at"] > last["covered_until"]]
         facts = list_log_facts(db, subject, last["written_at"])
     else:
-        reports, facts = list_subject_reports(db, subject, 0), list_log_facts(db, subject, find_subject_start(db, subject))
+        reports, facts = list_subject_reports(db, subject, 0), list_log_facts(db, subject, 0)
     since = "since that briefing" if last else "since it started"
     directions, items = list_directions(db, subject), list_open_items(db, subject)
     parts.append(f"What the person told the ships, newest last:\n\n{format_directions(directions)}" if directions else "The person has told the ships nothing.")

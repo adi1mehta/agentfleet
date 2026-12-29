@@ -5412,8 +5412,14 @@ def test_a_new_days_briefing_starts_from_yesterdays_and_keeps_its_settled_direct
     fleet.end_turn("Refunds are in.")
     fleet.end_turn("The refund emails go out.")
     fleet.answer_model(SETTLED_ANSWER)
-    today = "Your directions\n- **In progress**: partial refunds\n- **Done**: refunds\n\nWhere it stands\nPartial refund emails go out next."
-    today_answer = {"directions": [{"status": "In progress", "text": "partial refunds"}, {"status": "Done", "text": "refunds"}], "stands": "Partial refund emails go out next."}
+    today = (
+        "Your directions\n- **In progress**: partial refunds\n- **Done**: the refund pull request\n- **Done**: the refund emails\n\n"
+        "Where it stands\nPartial refund emails go out next."
+    )
+    today_answer = {
+        "directions": [{"status": "In progress", "text": "partial refunds"}, {"status": "Done", "text": "the refund pull request"}, {"status": "Done", "text": "the refund emails"}],
+        "stands": "Partial refund emails go out next.",
+    }
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         bridge.wait_for_briefing(SETTLED)
@@ -5433,7 +5439,7 @@ def test_a_new_days_briefing_starts_from_yesterdays_and_keeps_its_settled_direct
         expect_text(card, "Partial refund emails go out next.")
         assert read_direction_groups(page) == [("In progress (1)", True), ("Done (2)", False), ("Answered (1)", False)]
     assert [(direction["status"], direction["text"]) for direction in briefing["directions"]] == [
-        ("In progress", "partial refunds"), ("Done", "refunds"), ("Done", "the refund emails"), ("Answered", "which refund API to use"),
+        ("In progress", "partial refunds"), ("Done", "the refund pull request"), ("Done", "the refund emails"), ("Answered", "which refund API to use"),
     ]
     _, second = fleet.read_model_calls()
     assert "The refund pull request waits on your review." in second["prompt"] and "Refunds are in." not in second["prompt"]
