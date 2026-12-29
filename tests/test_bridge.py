@@ -3214,7 +3214,8 @@ def test_a_pull_request_that_merges_comes_off_a_report_you_read_before_its_updat
         expect_text(page.locator("#summary"), "Waiting on you: 2 to dock, 1 report.")
         page.locator("#rows").get_by_role("button", name="Briefing").click()
         expect_text(page.locator("#card .reports"), "Pushed the rounding to both.")
-        page.locator("#today").click()
+        with page.expect_response(lambda response: response.url.endswith("/api/entries/resolve")):
+            page.locator("#today").click()
         expect_text(page.locator("#summary"), "Waiting on you: 2 to dock.")
     set_pull_request_state(fleet, 41)
     with fleet.start_bridge():
