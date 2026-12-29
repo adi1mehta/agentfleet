@@ -2305,7 +2305,7 @@ def test_the_channel_falls_back_to_the_last_message_without_a_transcript(fleet):
 def open_page(fleet):
     playwright = pytest.importorskip("playwright.sync_api", reason="run with: uvx --with playwright pytest tests -q")
     with playwright.sync_playwright() as driver:
-        browser = driver.chromium.launch(channel="chrome")
+        browser = driver.chromium.launch()
         errors = []
 
         @contextmanager
