@@ -7652,6 +7652,7 @@ def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_mi
 
 def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
     _, api = start_two_missions(fleet)
+    fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd=str(api), prompt="Carry on"))
     fleet.refuse_background_sessions("Error: Workspace not trusted. Run claude in this folder to trust it.")
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
