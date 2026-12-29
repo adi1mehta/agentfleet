@@ -86,5 +86,5 @@ function drawLinks() {
   const shipPages = (session ? [session] : entry?.ships || []).flatMap(ship => findShip(ship)?.pages || []).sort((a, b) => b.updated_at - a.updated_at);
   // Any local process can write the fleet log, so a page's title links only to where Claude's pages are.
   const pages = shipPages.filter(({ url }, index) => url.startsWith("https://claude.ai/") && shipPages.findIndex(page => page.url === url) === index);
-  redrawElement("ship-links", [view.allPagesOf === owner, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages, owner));
+  redrawElement("ship-links", [owner, view.allPagesOf === owner, pullRequests, pages], box => drawShipLinks(box, pullRequests, pages, owner));
 }
