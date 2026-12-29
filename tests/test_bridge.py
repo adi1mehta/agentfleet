@@ -928,7 +928,7 @@ def test_a_pull_request_shows_what_its_ship_said_and_the_latest_word_of_each_oth
     ]
 
 
-def test_a_pull_request_quotes_the_first_message_its_ship_wrote_about_it(fleet):
+def test_a_pull_request_quotes_the_newest_message_its_ship_wrote_about_it(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/web", "busy"))
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
     open_pull_request(fleet, 42)
@@ -953,15 +953,19 @@ def test_a_pull_request_quotes_the_first_message_its_ship_wrote_about_it(fleet):
     path = fleet.write_transcript(*write_reply(write_text("Receipts go on top of #43."), write_tool_call(), message="m4", stop_reason="tool_use"))
     fleet.finish_tool(transcript_path=str(path))
     with fleet.start_bridge() as bridge:
-        words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
+        said = {pull_request["title"]: [(word["ship"], word["text"], word["created_at"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
+        time.sleep(1.1)
+        fleet.finish_tool(transcript_path=str(path))
+        assert {pull_request["title"]: [(word["ship"], word["text"], word["created_at"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())} == said
     receipts = "The refund email ([#43](https://github.com/acme/api/pull/43)) is a draft with its review done. The receipts change is built and pushed."
-    assert words == {"PR 42": [("checkout", "Draft PR 42 is up: staff can refund part of an order.")], "PR 43": [("checkout", receipts)]}
+    words = {title: [(ship, text) for ship, text, _ in quoted] for title, quoted in said.items()}
+    assert words == {"PR 42": [("checkout", "#42 is still waiting for review.")], "PR 43": [("checkout", "Receipts go on top of #43.")]}
 
     with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
         log.execute("UPDATE entries SET own_words = NULL, own_words_at = NULL")
     with fleet.start_bridge() as bridge:
         words = {pull_request["title"]: [(word["ship"], word["text"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
-    assert words == {"PR 42": [("checkout", "- #42 still waits for review.")], "PR 43": [("checkout", receipts)]}
+    assert words == {"PR 42": [("checkout", "#42 is still waiting for review.")], "PR 43": [("checkout", receipts)]}
 
 
 def test_a_ship_keeps_the_pages_it_made_with_the_newest_first(fleet):
