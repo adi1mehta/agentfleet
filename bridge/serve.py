@@ -52,7 +52,7 @@ MESSAGES_PATH = re.compile(r"^/api/ships/([\w-]+)/messages(?:\?(before|after)=(\
 ANSWER_PATH = re.compile(r"^/api/answers/(\w+)$")
 ORDERS_PATH = re.compile(r"^/api/ships/([\w-]+)/orders(/cancel)?$")
 BRIEFING_PATH = re.compile(r"^/api/ships/([\w-]+)/briefing$")
-SHIP_ACTION_PATH = re.compile(r"^/api/ships/([\w-]+)/(stop|resume)$")
+SHIP_ACTION_PATH = re.compile(r"^/api/ships/([\w-]+)/(stop|resume|dismiss)$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing|retry)$")
@@ -381,7 +381,7 @@ def stop_session(session_id):
         db = fleet_log.open_log()
         ship = db.execute("SELECT cwd FROM ships WHERE session_id = ?", (session_id,)).fetchone()
         with db:
-            fleet_log.save_ship(db, session_id, changes_left=count_changed_files(ship and ship["cwd"]))
+            fleet_log.save_ship(db, session_id, changes_left=count_changed_files(ship and ship["cwd"]), bridge_stopped_at=time.time())
             # Left at once, so its orders hook takes nothing between the stop and the next read of the sessions.
             fleet_log.mark_ship_left(db, session_id)
             fleet_log.clear_stop_marks(db, session_id)
@@ -794,6 +794,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         elif SHIP_ACTION_PATH.match(self.path) and SHIP_ACTION_PATH.match(self.path).group(2) == "stop":
             status = self.stop_ship(SHIP_ACTION_PATH.match(self.path).group(1))
             self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running background session")
+        elif SHIP_ACTION_PATH.match(self.path) and SHIP_ACTION_PATH.match(self.path).group(2) == "dismiss":
+            db = fleet_log.open_log()
+            with db:
+                dismissed = fleet_log.dismiss_ship(db, SHIP_ACTION_PATH.match(self.path).group(1))
+            db.close()
+            self.send_body(200 if dismissed else 409, "text/plain", b"dismissed" if dismissed else b"not a session that stopped")
         elif SHIP_ACTION_PATH.match(self.path):
             error = resume_session(SHIP_ACTION_PATH.match(self.path).group(1))
             self.send_body(409 if error else 200, "text/plain", (error or "resumed").encode())

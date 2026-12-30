@@ -242,7 +242,7 @@ def record_event(db, event):
         fleet_log.save_ship(db, session, cwd)
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
-            fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None)
+            fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None, bridge_stopped_at=None, dismissed_at=None)
             fleet_log.clear_stop_marks(db, session)
             fleet_log.return_orders(db, session)
         # After the marks clear, so a ship that joins a mission ended meanwhile keeps the mark that stops it.
