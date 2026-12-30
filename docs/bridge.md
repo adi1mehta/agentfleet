@@ -1,6 +1,6 @@
 # The bridge
 
-The bridge is a local page for the missions your Claude Code sessions work on: a strip of every mission with its ships and a count of what waits on you, the open mission's items on the left in the order to take them, and a reader with the item you opened and a box to send orders. Each session is a ship, at the repo it works in. New mission starts a lead session in the background, without a terminal. Start it yourself with `python3 bridge/serve.py` (`--port` to move it off 1701); it opens its page in your default browser. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
+The bridge is a local page for the missions your Claude Code sessions work on: a strip of every mission with its ships and a count of what waits on you, the open mission's items on the left in the order to take them, and a reader with the item you opened and a box to send orders. Each session is a ship, at the repo it works in. New mission starts a lead session in the background, without a terminal. Start it with `agentfleet bridge start` from any terminal or session: it runs on its own, so closing that terminal or ending that session leaves it running, and it opens its page in your default browser. `agentfleet bridge stop` stops it, `agentfleet bridge restart` runs the code you pulled, and `AGENTFLEET_BRIDGE_PORT` moves it off 1701. Nothing starts it at login or after a crash. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
 
 ## The bridge pairs your default browser each time it starts
 
@@ -286,7 +286,7 @@ The box at the bottom of the reader sends orders to the ship you are looking at:
 
 ## Restarting the bridge keeps ships in reach
 
-The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once the tab it opens has paired your browser. Reload a tab that was open before the restart: it keeps running the page it loaded, which can be older than the bridge now serving it. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone. Notices are kept in the fleet log, so they wait for their ships; a pull request that merged while the bridge was off is noticed at the next start.
+The hooks keep asking while the bridge is down, so a picker, a permission prompt and the order box work again within seconds of the next start, once the tab it opens has paired your browser. Reload a tab that was open before the restart: it keeps running the page it loaded, which can be older than the bridge now serving it. Orders the bridge still held go back in their ships' boxes on a page that is open at the restart, with a note that the ship may have taken one just before; without an open page they are gone. Notices are kept in the fleet log, so they wait for their ships; a pull request that merged while the bridge was off is noticed at the next start. A computer restart ends every session as well: after `agentfleet bridge start`, Resume brings back the ones listed under Ended today, and `claude --resume` in its folder any other.
 
 ## Known limits
 

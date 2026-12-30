@@ -26,10 +26,10 @@ To update, `git pull` in the clone; Codex also needs `./setup --host codex` agai
 ## Bridge
 
 ```
-python3 bridge/serve.py
+agentfleet bridge start
 ```
 
-Start it yourself, in your own terminal: it opens its page in your default browser, which lets that browser answer, and each restart pairs that browser again. After pulling a change to the bridge, run `./setup --host claude` again and restart the bridge. Each Claude Code session is a ship, and the ships on one piece of work are a mission. The list holds the missions by what waits on you: questions, the steps only you can do, pull requests and reports; open one to read its briefing and answer what waits. New mission starts a lead session in the background, with screenshots if you paste them. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
+It runs on its own, so closing the terminal or ending the session that started it leaves it running; nothing starts it at login or after a crash. It opens its page in your default browser, which lets that browser answer, and each restart pairs that browser again. A session that starts it sees the pairing link too, which `docs/architecture.md` covers. After pulling a change to the bridge, run `./setup --host claude` again and `agentfleet bridge restart`; `agentfleet bridge stop` stops it. Each Claude Code session is a ship, and the ships on one piece of work are a mission. The list holds the missions by what waits on you: questions, the steps only you can do, pull requests and reports; open one to read its briefing and answer what waits. New mission starts a lead session in the background, with screenshots if you paste them. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
 
 ## Prime directives
 
