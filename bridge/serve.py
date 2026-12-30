@@ -124,7 +124,7 @@ def list_parked_sessions():
         sessions = json.loads(result.stdout) if result.returncode == 0 else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return set()
-    return {session["sessionId"] for session in sessions if session.get("state") == "done" and not session.get("pid")}
+    return {session["sessionId"] for session in sessions if session.get("state") == "done"}
 
 
 def refresh_ships(db):

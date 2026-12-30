@@ -161,13 +161,13 @@ class Fleet:
             for sid, name, cwd, status, *kind in sessions
         ]))
 
-    def park_sessions(self, *session_ids):
-        """Have Claude Code stop idle sessions' processes, as it does after an hour, listing them only with --all."""
-        agents = json.loads(self.agents_file.read_text())
+    def finish_sessions(self, state, *session_ids):
+        """End sessions' processes, which Claude Code then lists only with --all: "done" for one it parked after an hour idle, "stopped" after `claude stop`."""
+        agents, finished = json.loads(self.agents_file.read_text()), Path(f"{self.agents_file}.finished")
         self.agents_file.write_text(json.dumps([agent for agent in agents if agent["sessionId"] not in session_ids]))
-        Path(f"{self.agents_file}.finished").write_text(json.dumps([
-            {**agent, "status": None, "state": "done", "pid": None} for agent in agents if agent["sessionId"] in session_ids
-        ]))
+        finished.write_text(json.dumps([*(json.loads(finished.read_text()) if finished.exists() else []), *(
+            {**agent, "status": None, "state": state, "pid": None} for agent in agents if agent["sessionId"] in session_ids
+        )]))
 
     def describe_pull_request(self, number, title, **fields):
         """What GitHub says about one pull request from now on."""
@@ -6683,7 +6683,7 @@ def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_s
         fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
     fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Note the open bugs."}}, session="bg1", project=web)
     fleet.set_running_sessions(
-        ("bg0", "web-crashed", str(web), "idle", "background"), ("bg1", "web-notes", str(web), "idle", "background"),
+        ("bg0", "web-stopped", str(web), "idle", "background"), ("bg1", "web-notes", str(web), "idle", "background"),
         ("bg2", "web-old", str(web), "idle", "background"), ("bg3", "web-parked", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"),
     )
     fleet.end_turn("Three bugs are open.", session="bg1", cwd=str(web))
@@ -6693,14 +6693,15 @@ def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_s
         assert bridge.send_request("/api/ships/bg0/dismiss", "POST", body={}) == 409
         for session in ("bg1", "bg2"):
             assert bridge.send_request(f"/api/ships/{session}/stop", "POST", body={}) == 200
-        fleet.park_sessions("bg3")
+        fleet.finish_sessions("done", "bg3")
         wait_for_ship_left(bridge, "bg3")
+        fleet.finish_sessions("stopped", "bg0")
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "bg0")
         wait_for_ship_left(bridge, "t1")
-        assert read_ended_missions(bridge) == [(name, [name]) for name in ("web-notes", "web-old", "web-parked", "web-crashed")]
+        assert read_ended_missions(bridge) == [(name, [name]) for name in ("web-notes", "web-old", "web-parked", "web-stopped")]
         age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id IN ('bg0', 'bg2', 'bg3')", 86400)
-        assert read_ended_missions(bridge) == [("web-crashed", ["web-crashed"]), ("web-notes", ["web-notes"])]
+        assert read_ended_missions(bridge) == [("web-stopped", ["web-stopped"]), ("web-notes", ["web-notes"])]
         assert [message["text"] for message in bridge.read_fleet()["messages"]] == ["Three bugs are open."]
         ended = page.locator('[data-field="strip ended"]')
         expect_text(ended, "Ended")
@@ -6711,24 +6712,24 @@ def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_s
         expect_text(page.locator("#card .kicker"), "Mission of one, ended")
         yesterday = datetime.fromtimestamp(time.time() - 86400)
         expect_text(page.locator("#card .hint"), f"quiet since {yesterday:%b} {yesterday.day},")
-        page.get_by_role("button", name="Dismiss web-crashed").click()
+        page.get_by_role("button", name="Dismiss web-stopped").click()
         wait_for_ended_missions(bridge, [("web-notes", ["web-notes"])])
         fleet.send_hook(build_event("SessionStart", session="bg0", cwd=str(web)))
-        fleet.set_running_sessions(("bg0", "web-crashed", str(web), "idle", "background"))
-        bridge.wait_for_ship("web-crashed")
+        fleet.set_running_sessions(("bg0", "web-stopped", str(web), "idle", "background"))
+        bridge.wait_for_ship("web-stopped")
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "bg0")
-        assert read_ended_missions(bridge) == [("web-notes", ["web-notes"]), ("web-crashed", ["web-crashed"])]
+        assert read_ended_missions(bridge) == [("web-notes", ["web-notes"]), ("web-stopped", ["web-stopped"])]
         rows.locator('[data-field="ended-mission sbg1"]').click()
         expect_text(page.locator('[data-field="ended bg1"]'), "Ship at web")
         page.get_by_role("button", name="Resume web-notes").click()
         bridge.wait_for_ship("web-notes")
-        wait_for_ended_missions(bridge, [("web-crashed", ["web-crashed"])])
+        wait_for_ended_missions(bridge, [("web-stopped", ["web-stopped"])])
         fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web), source="resume"))
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "bg1")
         age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id = 'bg1'", 86400)
-        assert read_ended_missions(bridge) == [("web-notes", ["web-notes"]), ("web-crashed", ["web-crashed"])]
+        assert read_ended_missions(bridge) == [("web-notes", ["web-notes"]), ("web-stopped", ["web-stopped"])]
 
 
 def test_an_open_mission_whose_ships_all_stopped_unexpectedly_waits_under_ended_until_you_end_it(fleet, open_page):
