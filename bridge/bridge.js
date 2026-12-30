@@ -70,13 +70,15 @@ const describeCounts = counts => counts.map(([kind, count]) => KINDS[kind].descr
 
 /** The list: the steps no running ship waits on, the missions starting, then the missions with what waits longest first. */
 function listMissions() {
+  // A session still open in its terminal after its mission ended shows under Ended, and on its own only while something of it waits on you.
+  const underEnded = new Set(fleet.ended_missions.flatMap(mission => mission.ended.filter(ship => ship.terminal === "open").map(ship => ship.session_id)));
   const missions = [
     ...fleet.missions.map(mission => ({ key: `m${mission.id}`, name: mission.name, lead: mission.lead, ships: mission.ships, mission })),
     ...fleet.ships.filter(ship => !ship.mission).map(ship => ({ key: `s${ship.session_id}`, name: ship.name, lead: ship.session_id, ships: [ship.session_id] })),
   ].map(entry => {
     const sessions = [...entry.ships, ...(entry.mission?.ended || []).map(ship => ship.session_id)];
     return { ...entry, messages: fleet.messages.filter(message => sessions.some(session => checkShipMessage(message, session))) };
-  });
+  }).filter(entry => entry.mission || !underEnded.has(entry.lead) || listWaits(entry).length);
   // The page's messages come hails first, then steps, pull requests and reports, so a mission's first one places it.
   const place = entry => entry.mission?.starting ? -1 : entry.messages.length ? fleet.messages.indexOf(entry.messages[0]) : fleet.messages.length;
   missions.sort((a, b) => place(a) - place(b));
@@ -505,6 +507,10 @@ function drawEndedShips(entry, parent) {
     makeElement("b", { text: ship.name }, text);
     makeElement("small", { text: `${ship.worker ? "Claude worker" : ship.session_id === entry.lead ? "Lead" : "Ship"} at ${ship.repo}` }, text);
     if (ship.changes_left) makeElement("small", { class: "changes-left", text: `Left ${ship.changes_left} changed ${ship.changes_left === 1 ? "file" : "files"}` }, text);
+    if (ship.terminal) {
+      makeElement("small", { text: ship.terminal === "open" ? "Open in its terminal" : "Closed" }, text);
+      continue;
+    }
     const note = makeElement("small", { role: "status" }, text);
     const button = makeButton("Resume", () => resumeShip(ship, note, button), { "aria-label": `Resume ${ship.name}` }, chip);
     if (entry.mission.lone) makeButton("Dismiss", () => dismissShip(ship, note), { "aria-label": `Dismiss ${ship.name}` }, chip);
@@ -558,8 +564,10 @@ function drawEndedMissionPage(entry, page) {
   makeElement("h2", { text: mission.name }, page);
   const resume = mission.lone ? "Resume starts it again with its conversation, and Dismiss takes it off this list."
     : mission.open ? "Resume on a ship starts it again with its conversation, and End mission ends the mission."
-    : "Resume on a ship starts it again with its conversation, and opens the mission again.";
-  makeElement("p", { class: "hint", text: `${describeEndedMission(mission)} ${resume}` }, page);
+    : mission.ended.some(ship => !ship.terminal) ? "Resume on a ship starts it again with its conversation, and opens the mission again." : "";
+  const terminals = mission.ended.some(ship => ship.terminal === "open")
+    ? "Read where each session still open in a terminal says its part stands, then close its terminal with /exit; claude --resume in its folder brings it back." : "";
+  makeElement("p", { class: "hint", text: [describeEndedMission(mission), resume, terminals].filter(Boolean).join(" ") }, page);
   if (mission.open) makeButton("End mission", () => endMission(mission), { "data-field": "end-mission" }, makeElement("div", { class: "actions" }, page));
   drawEndedShips({ lead: mission.lead, mission }, page);
   drawMissionReports({ messages: listEndedReports(mission) }, page);

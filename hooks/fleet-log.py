@@ -270,6 +270,7 @@ def record_event(db, event):
         typed_order = fleet_log.read_first_line(event.get("prompt", ""))[:200] if typed else None
         fleet_log.save_ship(db, session, typed_order=typed_order)
         if typed:
+            fleet_log.leave_ended_mission(db, session)
             fleet_log.save_ship(db, session, last_order=typed_order, bridge_order=None)
             fleet_log.resolve_entries(db, session, ("question", "refusal", "report"))
             fleet_log.forget_awaited_updates(db, session)
