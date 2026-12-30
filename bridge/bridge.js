@@ -29,8 +29,8 @@ const findEndedMission = session => [...fleet.missions, ...fleet.ended_missions]
 const findEndedShip = session => findEndedMission(session)?.ended.find(ship => ship.session_id === session);
 // A ship on no mission is a mission of one; its reports, like a mission's, count as read once you leave it.
 const findShipKey = session => {
-  const mission = findShip(session)?.mission ?? findEndedMission(session)?.id;
-  if (!mission) return `s${session}`;
+  const ship = findShip(session), mission = ship?.mission ?? findEndedMission(session)?.id;
+  if (!mission || (ship && !ship.mission && listMissions().some(({ key }) => key === `s${session}`))) return `s${session}`;
   return fleet.missions.some(({ id }) => id === mission) ? `m${mission}` : ENDED_KEY;
 };
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
@@ -70,13 +70,15 @@ const describeCounts = counts => counts.map(([kind, count]) => KINDS[kind].descr
 
 /** The list: the steps no running ship waits on, the missions starting, then the missions with what waits longest first. */
 function listMissions() {
+  // A session still open in its terminal after its mission ended shows under Ended, and on its own only while something of it waits on you.
+  const underEnded = new Set(fleet.ended_missions.flatMap(mission => mission.ended.filter(ship => ship.terminal === "open").map(ship => ship.session_id)));
   const missions = [
     ...fleet.missions.map(mission => ({ key: `m${mission.id}`, name: mission.name, lead: mission.lead, ships: mission.ships, mission })),
     ...fleet.ships.filter(ship => !ship.mission).map(ship => ({ key: `s${ship.session_id}`, name: ship.name, lead: ship.session_id, ships: [ship.session_id] })),
   ].map(entry => {
     const sessions = [...entry.ships, ...(entry.mission?.ended || []).map(ship => ship.session_id)];
     return { ...entry, messages: fleet.messages.filter(message => sessions.some(session => checkShipMessage(message, session))) };
-  });
+  }).filter(entry => entry.mission || !underEnded.has(entry.lead) || listWaits(entry).length);
   // The page's messages come hails first, then steps, pull requests and reports, so a mission's first one places it.
   const place = entry => entry.mission?.starting ? -1 : entry.messages.length ? fleet.messages.indexOf(entry.messages[0]) : fleet.messages.length;
   missions.sort((a, b) => place(a) - place(b));
@@ -376,7 +378,7 @@ function describeQuietTime(seconds) {
   return time.toLocaleString([], { ...day, hour: "numeric", minute: "2-digit" });
 }
 
-const describeEndedMission = mission => `${mission.ended.length} ${mission.ended.length === 1 ? "ship" : "ships"}, quiet since ${describeQuietTime(mission.ended_at)}.`;
+const describeEndedMission = mission => `${mission.ended.length} ${mission.ended.length === 1 ? "ship" : "ships"}, ${mission.open || mission.lone ? "quiet since" : "ended at"} ${describeQuietTime(mission.ended_at)}.`;
 
 function drawInbox() {
   findElement("search").hidden = !fleet.paired;
@@ -505,6 +507,8 @@ function drawEndedShips(entry, parent) {
     makeElement("b", { text: ship.name }, text);
     makeElement("small", { text: `${ship.worker ? "Claude worker" : ship.session_id === entry.lead ? "Lead" : "Ship"} at ${ship.repo}` }, text);
     if (ship.changes_left) makeElement("small", { class: "changes-left", text: `Left ${ship.changes_left} changed ${ship.changes_left === 1 ? "file" : "files"}` }, text);
+    if (ship.terminal) makeElement("small", { text: ship.terminal === "open" ? "Open in its terminal" : "Closed" }, text);
+    if (ship.terminal === "open") continue;
     const note = makeElement("small", { role: "status" }, text);
     const button = makeButton("Resume", () => resumeShip(ship, note, button), { "aria-label": `Resume ${ship.name}` }, chip);
     if (entry.mission.lone) makeButton("Dismiss", () => dismissShip(ship, note), { "aria-label": `Dismiss ${ship.name}` }, chip);
@@ -558,8 +562,10 @@ function drawEndedMissionPage(entry, page) {
   makeElement("h2", { text: mission.name }, page);
   const resume = mission.lone ? "Resume starts it again with its conversation, and Dismiss takes it off this list."
     : mission.open ? "Resume on a ship starts it again with its conversation, and End mission ends the mission."
-    : "Resume on a ship starts it again with its conversation, and opens the mission again.";
-  makeElement("p", { class: "hint", text: `${describeEndedMission(mission)} ${resume}` }, page);
+    : mission.ended.some(ship => ship.terminal !== "open") ? "Resume on a ship starts it again in the background with its conversation, and opens the mission again." : "";
+  const terminals = mission.ended.some(ship => ship.terminal === "open")
+    ? "Read where each session still open in a terminal says its part stands, then close its terminal with /exit; claude --resume in its folder brings it back." : "";
+  makeElement("p", { class: "hint", text: [describeEndedMission(mission), resume, terminals].filter(Boolean).join(" ") }, page);
   if (mission.open) makeButton("End mission", () => endMission(mission), { "data-field": "end-mission" }, makeElement("div", { class: "actions" }, page));
   drawEndedShips({ lead: mission.lead, mission }, page);
   drawMissionReports({ messages: listEndedReports(mission) }, page);
@@ -613,8 +619,9 @@ function drawBridge() {
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
   const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || checkFixesUsed(message)).length;
-  const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY && key !== ENDED_KEY).length;
-  const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} on ${missions} ${missions === 1 ? "mission" : "missions"}.`;
+  const shown = listMissions().filter(({ key }) => key !== STEPS_KEY && key !== ENDED_KEY);
+  const counts = describeCounts(countKinds(fleet.messages)), ships = new Set(shown.flatMap(entry => entry.ships)).size;
+  const size = `${ships} ${ships === 1 ? "ship" : "ships"} on ${shown.length} ${shown.length === 1 ? "mission" : "missions"}.`;
   document.title = calls ? `(${calls}) Bridge` : "Bridge";
   findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
   for (const id of ["today", "new-mission"]) findElement(id).hidden = !fleet.paired;

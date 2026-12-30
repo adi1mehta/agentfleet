@@ -31,7 +31,7 @@ ADDED_COLUMNS = (
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
-    ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"),
+    ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"), ("mission_members", "told_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -1091,8 +1091,8 @@ def join_mission(db, session_id, mission_id):
     """
     db.execute(
         "INSERT INTO mission_members (session_id, mission_id, joined_at, directions_from) VALUES (?, ?, ?, 0)"
-        " ON CONFLICT (session_id) DO UPDATE SET mission_id = excluded.mission_id, joined_at = excluded.joined_at, directions_from = excluded.joined_at,"
-        " ending_at = NULL WHERE mission_id != excluded.mission_id",
+        " ON CONFLICT (session_id) DO UPDATE SET mission_id = excluded.mission_id, joined_at = excluded.joined_at,"
+        " directions_from = CASE WHEN told_at IS NULL THEN excluded.joined_at ELSE 0 END, ending_at = NULL, told_at = NULL WHERE mission_id != excluded.mission_id",
         (session_id, mission_id, time.time()),
     )
 
@@ -1197,7 +1197,7 @@ def end_mission(db, mission_id, ender=None):
         return False
     # A lead that moved to a mission that ended first is back on the one it leads, so this end reaches it.
     db.execute(
-        "UPDATE mission_members SET mission_id = ? WHERE session_id = (SELECT lead FROM missions WHERE id = ?)"
+        "UPDATE mission_members SET mission_id = ?, told_at = NULL WHERE session_id = (SELECT lead FROM missions WHERE id = ?)"
         " AND mission_id IN (SELECT id FROM missions WHERE ended_at IS NOT NULL)", (mission_id, mission_id),
     )
     # Every member, since one missed read can mark a running session left; not a lead in a terminal that ended it, or one leading another mission.
@@ -1205,6 +1205,11 @@ def end_mission(db, mission_id, ender=None):
         "UPDATE mission_members SET ending_at = ? WHERE mission_id = ?"
         " AND NOT EXISTS (SELECT 1 FROM missions WHERE lead = mission_members.session_id AND ended_at IS NULL)"
         " AND (session_id != ? OR session_id IN (SELECT session_id FROM ships WHERE session_kind = 'background'))", (time.time(), mission_id, ender or ""),
+    )
+    # A lead in a terminal that ended its mission knows it did; one leading another open mission stays on this one until that one ends.
+    db.execute(
+        "UPDATE mission_members SET told_at = ? WHERE mission_id = ? AND session_id = ? AND ending_at IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM missions WHERE lead = mission_members.session_id AND ended_at IS NULL)", (time.time(), mission_id, ender or ""),
     )
     return True
 
@@ -1217,12 +1222,17 @@ def reopen_mission(db, session_id):
     if mission and (same_name := find_open_mission(db, mission["name"])):
         join_mission(db, session_id, same_name["id"])
     elif mission:
+        # A terminal session still open that was told the mission ended is on no mission now; one you closed stays, with Resume.
+        db.execute(
+            "DELETE FROM mission_members WHERE mission_id = ? AND told_at IS NOT NULL AND session_id NOT IN (?, ?)"
+            " AND session_id IN (SELECT session_id FROM ships WHERE status != 'left')", (mission["id"], mission["lead"], session_id),
+        )
         db.execute("UPDATE missions SET ended_at = NULL WHERE id = ?", (mission["id"],))
-        db.execute("UPDATE mission_members SET ending_at = NULL WHERE mission_id = ?", (mission["id"],))
-        # Its lead left it when told it ended, or sits on another mission that ended; one that moved to an open mission stays there.
+        db.execute("UPDATE mission_members SET ending_at = NULL, told_at = NULL WHERE mission_id = ?", (mission["id"],))
+        # Its lead left it for new work, or sits on another mission that ended; one that moved to an open mission stays there.
         db.execute(
             "INSERT INTO mission_members (session_id, mission_id, joined_at) SELECT lead, id, ? FROM missions WHERE id = ? AND lead != ''"
-            " ON CONFLICT (session_id) DO UPDATE SET mission_id = excluded.mission_id, joined_at = excluded.joined_at, ending_at = NULL"
+            " ON CONFLICT (session_id) DO UPDATE SET mission_id = excluded.mission_id, joined_at = excluded.joined_at, ending_at = NULL, told_at = NULL"
             " WHERE mission_id IN (SELECT id FROM missions WHERE ended_at IS NOT NULL)", (time.time(), mission["id"]),
         )
 
@@ -1237,10 +1247,14 @@ def list_ended_mission_members(db, session_id=None):
 
 def take_ended_mission(db, session_id):
     rows = list_ended_mission_members(db, session_id)
-    # The notice says the session is on no mission now; a mission that opens again takes back only its lead.
+    # The session stays listed under its mission on Ended until you close its terminal or give it new work.
     if rows:
-        db.execute("DELETE FROM mission_members WHERE session_id = ?", (session_id,))
+        db.execute("UPDATE mission_members SET ending_at = NULL, told_at = ? WHERE session_id = ?", (time.time(), session_id))
     return rows[0] if rows else None
+
+
+def leave_ended_mission(db, session_id):
+    db.execute("DELETE FROM mission_members WHERE session_id = ? AND told_at IS NOT NULL AND mission_id IN (SELECT id FROM missions WHERE ended_at IS NOT NULL)", (session_id,))
 
 
 def list_missions(db, ended_since=None):
@@ -1249,7 +1263,8 @@ def list_missions(db, ended_since=None):
     for row in db.execute(
         f"SELECT missions.id, missions.name, lead, COALESCE(leads.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name, ended_at, members.session_id,"
         " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running, ships.status_since, ships.repo,"
-        " ships.changes_left, ships.session_kind, ships.expected_stop_at, members.session_id IN (SELECT session_id FROM workers) AS worker"
+        " ships.changes_left, ships.session_kind, ships.expected_stop_at, members.ending_at, members.told_at,"
+        " members.session_id IN (SELECT session_id FROM workers) AS worker"
         " FROM missions JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
         " LEFT JOIN ships AS leads ON leads.session_id = lead WHERE ended_at IS NULL OR ended_at >= ? ORDER BY missions.id, joined_at",
         (float("inf") if ended_since is None else ended_since,),
@@ -1258,20 +1273,23 @@ def list_missions(db, ended_since=None):
         mission["members"].append({
             "session_id": row["session_id"], "ship": row["ship"], "running": bool(row["running"]), "left_at": None if row["running"] else row["status_since"],
             "repo": row["repo"] or "unknown", "changes_left": row["changes_left"], "kind": row["session_kind"],
-            "expected_stop_at": row["expected_stop_at"], "worker": bool(row["worker"]),
+            "expected_stop_at": row["expected_stop_at"], "worker": bool(row["worker"]), "ending": bool(row["ending_at"] or row["told_at"]),
         })
     return list(missions.values())
 
 
-def describe_left_member(member):
-    return {"session_id": member["session_id"], "name": member["ship"], "repo": member["repo"], "worker": member["worker"], "changes_left": member["changes_left"]}
+def describe_ended_member(member, terminal=None):
+    return {
+        "session_id": member["session_id"], "name": member["ship"], "repo": member["repo"], "worker": member["worker"], "changes_left": member["changes_left"],
+        "terminal": terminal,
+    }
 
 
 def list_shown_missions(db):
     """The open missions with a running session, and the sessions of each that ended; one whose sessions all left shows again when one resumes."""
     return [
         {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None,
-         "ended": [describe_left_member(member) for member in mission["members"] if not member["running"]], "starting_ships": list_ship_starts(db, mission["id"])}
+         "ended": [describe_ended_member(member) for member in mission["members"] if not member["running"]], "starting_ships": list_ship_starts(db, mission["id"])}
         for mission in list_missions(db) if mission["lead"] and (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]
 
@@ -1281,17 +1299,25 @@ def check_unexpected_stop(member):
 
 
 def list_ended_missions(db):
-    """The missions that ended today, or whose sessions all left, today or one of them unexpectedly, with the sessions that left:
-    Resume on one opens its mission again."""
-    today = find_day_start(time.time())
-    return [
-        {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ended_at": mission["ended_at"] or last_left,
-         "open": not mission["ended_at"], "ended": [describe_left_member(member) for member in left]}
-        for mission in list_missions(db, ended_since=today) if mission["lead"]
-        and (left := [member for member in mission["members"] if not member["running"]])
-        and (last_left := max(member["left_at"] or 0 for member in left))
-        and (mission["ended_at"] or (len(left) == len(mission["members"]) and (last_left >= today or any(map(check_unexpected_stop, left)))))
-    ]
+    """The missions that ended today, with the sessions that left and those still open in a terminal, and the open missions whose
+    sessions all left, today or one of them unexpectedly: Resume on a session that left opens its mission again."""
+    today, missions = find_day_start(time.time()), []
+    for mission in list_missions(db, ended_since=today):
+        left = [member for member in mission["members"] if not member["running"]]
+        last_left = max((member["left_at"] or 0 for member in left), default=0)
+        stopped = left and len(left) == len(mission["members"]) and (last_left >= today or any(map(check_unexpected_stop, left)))
+        if not mission["lead"] or not (mission["ended_at"] or stopped):
+            continue
+        listed = [
+            describe_ended_member(member, "open" if member["running"] else "closed") if mission["ended_at"] and member["kind"] != "background" else describe_ended_member(member)
+            for member in mission["members"] if not member["running"] or mission["ended_at"] and member["kind"] != "background" and member["ending"]
+        ]
+        if listed:
+            missions.append({
+                "id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ended_at": mission["ended_at"] or last_left,
+                "open": not mission["ended_at"], "ended": listed,
+            })
+    return missions
 
 
 def dismiss_ship(db, session_id):
@@ -1309,7 +1335,7 @@ def list_ended_lone_ships(db):
         " WHERE ending_at IS NOT NULL OR ended_at IS NULL OR ended_at >= ?) ORDER BY status_since", (today, today),
     )
     return [
-        {"id": f"s{row['session_id']}", "name": row["ship"], "lead": None, "lone": True, "ended_at": row["status_since"], "ended": [describe_left_member(row)]}
+        {"id": f"s{row['session_id']}", "name": row["ship"], "lead": None, "lone": True, "ended_at": row["status_since"], "ended": [describe_ended_member(row)]}
         for row in rows
     ]
 
