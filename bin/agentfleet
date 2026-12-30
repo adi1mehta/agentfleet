@@ -2,6 +2,7 @@
 """The command sessions use to file, list and close steps only the user can do, to start, join and end missions, for a lead to start
 workers, and to start, stop and restart the bridge."""
 import argparse
+import fcntl
 import os
 import re
 import shlex
@@ -34,8 +35,6 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
 LINK = re.compile(r"https?://\S+")
 BRIDGE_PORT = os.environ.get("AGENTFLEET_BRIDGE_PORT", "1701")
 BRIDGE_ADDRESS = f"http://127.0.0.1:{BRIDGE_PORT}"
-# The bridge passes its own variables on to the sessions it starts, so it mustn't keep these of the session that started it.
-SESSION_VARIABLES = ("AGENTFLEET_MISSION", "AGENTFLEET_WORKER", "AGENTFLEET_SHIP")
 WAITING_FOR_RELEASE = re.compile(r"after\b[^:]*\breleased?\b", re.I)
 HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
 When the user does one, every session waiting on it gets an order to check it.
@@ -294,15 +293,11 @@ def start_bridge():
             return 1
         print(f"The bridge already runs at {BRIDGE_ADDRESS}.")
         return 0
-    home = fleet_log.find_fleet_home()
-    os.makedirs(home, mode=0o700, exist_ok=True)
-    log_path = os.path.join(home, "bridge.log")
+    log_path = os.path.join(fleet_log.find_fleet_home(), "bridge.log")
     # Only its first two lines, the address and the pairing link, come back here; the log never holds the link.
     with open(log_path, "w") as log:
         bridge = subprocess.Popen(
-            [sys.executable, "-u", os.path.join(REPO, "bridge", "serve.py"), "--port", BRIDGE_PORT], cwd=REPO,
-            env={name: value for name, value in os.environ.items() if name not in SESSION_VARIABLES},
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True,
+            [sys.executable, "-u", os.path.join(REPO, "bridge", "serve.py"), "--port", BRIDGE_PORT], cwd=REPO, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True,
         )
     lines = [bridge.stdout.readline() for _ in range(2)]
     if all(lines):
@@ -334,6 +329,15 @@ def stop_bridge():
         time.sleep(0.1)
     print("Stopped the bridge.")
     return 0
+
+
+def run_bridge_command(word):
+    home = fleet_log.find_fleet_home()
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    # Two sessions' merge steps can restart the bridge at once, so one waits for the other.
+    with open(os.path.join(home, "bridge.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return {"start": start_bridge, "stop": stop_bridge, "restart": lambda: stop_bridge() or start_bridge()}[word]()
 
 
 def main():
@@ -374,7 +378,7 @@ def main():
     if arguments.command == "bridge" and words not in (["start"], ["stop"], ["restart"]):
         parser.error("bridge takes start, stop or restart")
     if arguments.command == "bridge":
-        return {"start": start_bridge, "stop": stop_bridge, "restart": lambda: stop_bridge() or start_bridge()}[words[0]]()
+        return run_bridge_command(words[0])
 
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     db = fleet_log.open_log()
