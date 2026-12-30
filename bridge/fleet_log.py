@@ -31,6 +31,7 @@ ADDED_COLUMNS = (
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
+    ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -57,6 +58,8 @@ CREATE TABLE IF NOT EXISTS ships (
     background TEXT,
     session_kind TEXT,
     changes_left INTEGER,
+    expected_stop_at REAL,
+    dismissed_at REAL,
     updated_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS entries (
@@ -1207,7 +1210,10 @@ def end_mission(db, mission_id, ender=None):
 
 
 def reopen_mission(db, session_id):
-    mission = db.execute("SELECT missions.* FROM missions JOIN mission_members ON mission_id = missions.id WHERE session_id = ? AND ended_at IS NOT NULL", (session_id,)).fetchone()
+    # Only a mission listed under Ended; one that ended before today counts as none.
+    mission = db.execute(
+        "SELECT missions.* FROM missions JOIN mission_members ON mission_id = missions.id WHERE session_id = ? AND ended_at >= ?", (session_id, find_day_start(time.time())),
+    ).fetchone()
     if mission and (same_name := find_open_mission(db, mission["name"])):
         join_mission(db, session_id, same_name["id"])
     elif mission:
@@ -1243,7 +1249,7 @@ def list_missions(db, ended_since=None):
     for row in db.execute(
         f"SELECT missions.id, missions.name, lead, COALESCE(leads.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name, ended_at, members.session_id,"
         " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running, ships.status_since, ships.repo,"
-        " ships.changes_left, members.session_id IN (SELECT session_id FROM workers) AS worker"
+        " ships.changes_left, ships.session_kind, ships.expected_stop_at, members.session_id IN (SELECT session_id FROM workers) AS worker"
         " FROM missions JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
         " LEFT JOIN ships AS leads ON leads.session_id = lead WHERE ended_at IS NULL OR ended_at >= ? ORDER BY missions.id, joined_at",
         (float("inf") if ended_since is None else ended_since,),
@@ -1251,7 +1257,8 @@ def list_missions(db, ended_since=None):
         mission = missions.setdefault(row["id"], {key: row[key] for key in ("id", "name", "lead", "lead_name", "ended_at")} | {"members": []})
         mission["members"].append({
             "session_id": row["session_id"], "ship": row["ship"], "running": bool(row["running"]), "left_at": None if row["running"] else row["status_since"],
-            "repo": row["repo"] or "unknown", "changes_left": row["changes_left"], "worker": bool(row["worker"]),
+            "repo": row["repo"] or "unknown", "changes_left": row["changes_left"], "kind": row["session_kind"],
+            "expected_stop_at": row["expected_stop_at"], "worker": bool(row["worker"]),
         })
     return list(missions.values())
 
@@ -1269,25 +1276,37 @@ def list_shown_missions(db):
     ]
 
 
+def check_unexpected_stop(member):
+    return member["kind"] == "background" and member["expected_stop_at"] is None
+
+
 def list_ended_missions(db):
-    """The missions that ended today, or whose sessions all left today, with the sessions that left: Resume on one opens its mission again."""
+    """The missions that ended today, or whose sessions all left, today or one of them unexpectedly, with the sessions that left:
+    Resume on one opens its mission again."""
     today = find_day_start(time.time())
     return [
         {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ended_at": mission["ended_at"] or last_left,
-         "ended": [describe_left_member(member) for member in left]}
+         "open": not mission["ended_at"], "ended": [describe_left_member(member) for member in left]}
         for mission in list_missions(db, ended_since=today) if mission["lead"]
         and (left := [member for member in mission["members"] if not member["running"]])
         and (last_left := max(member["left_at"] or 0 for member in left))
-        and (mission["ended_at"] or (len(left) == len(mission["members"]) and last_left >= today))
+        and (mission["ended_at"] or (len(left) == len(mission["members"]) and (last_left >= today or any(map(check_unexpected_stop, left)))))
     ]
 
 
+def dismiss_ship(db, session_id):
+    return db.execute("UPDATE ships SET dismissed_at = ? WHERE session_id = ? AND status = 'left'", (time.time(), session_id)).rowcount
+
+
 def list_ended_lone_ships(db):
-    """Background sessions on no mission that stopped today, each as a mission of one: a terminal you closed stays unlisted."""
+    """Background sessions on no mission that stopped today or that nobody stopped, until you dismiss them, each as a mission of one:
+    a terminal you closed stays unlisted. A mission that ended before today, and isn't still stopping the session, counts as none."""
+    today = find_day_start(time.time())
     rows = db.execute(
         "SELECT session_id, COALESCE(name, substr(session_id, 1, 8)) AS ship, COALESCE(repo, 'unknown') AS repo, 0 AS worker, changes_left, status_since FROM ships"
-        " WHERE status = 'left' AND session_kind = 'background' AND status_since >= ? AND session_id NOT IN (SELECT session_id FROM mission_members)"
-        " ORDER BY status_since", (find_day_start(time.time()),),
+        " WHERE status = 'left' AND session_kind = 'background' AND dismissed_at IS NULL AND (status_since >= ? OR expected_stop_at IS NULL)"
+        " AND session_id NOT IN (SELECT session_id FROM mission_members JOIN missions ON missions.id = mission_id"
+        " WHERE ending_at IS NOT NULL OR ended_at IS NULL OR ended_at >= ?) ORDER BY status_since", (today, today),
     )
     return [
         {"id": f"s{row['session_id']}", "name": row["ship"], "lead": None, "lone": True, "ended_at": row["status_since"], "ended": [describe_left_member(row)]}
