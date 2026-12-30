@@ -6632,20 +6632,22 @@ def test_a_lead_that_ends_its_mission_in_its_terminal_stays_under_it_until_it_ta
 
 def test_you_resume_a_terminal_session_you_closed_back_onto_its_ended_mission(fleet, open_page):
     web = start_led_mission(fleet)
-    for session in ("t2", "t3"):
+    names = {"t2": "sign-in api", "t3": "sign-in docs", "t4": "sign-in tests"}
+    for session in names:
         fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
-    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("t2", "sign-in api", str(web), "idle"), ("t3", "sign-in docs", str(web), "idle"))
-    for session in ("t2", "t3"):
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), *[(session, name, str(web), "idle") for session, name in names.items()])
+    for session in names:
         assert fleet.run_command("mission", "join", "Sign-in pages", session=session)[0] == 0
     fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Write the docs page."}}, session="t3", project=web)
-    hooks = [start_orders_hook_before_bridge(fleet, session) for session in ("t2", "t3")]
+    hooks = [start_orders_hook_before_bridge(fleet, session) for session in names]
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        bridge.wait_for_ship("sign-in docs")
+        bridge.wait_for_ship("sign-in tests")
         assert bridge.end_mission(find_open_mission(bridge, "Sign-in pages")) == 200
         for hook in hooks:
             assert "The mission Sign-in pages ended" in fleet.read_order(hook)
-        fleet.send_hook(build_event("SessionEnd", session="t3", cwd=str(web)))
+        for session in ("t3", "t4"):
+            fleet.send_hook(build_event("SessionEnd", session=session, cwd=str(web)))
         fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("t2", "sign-in api", str(web), "idle"))
         page.locator('[data-field="strip ended"]').click()
         page.locator('#rows [data-field="ended-mission 1"]').click()
@@ -6656,6 +6658,7 @@ def test_you_resume_a_terminal_session_you_closed_back_onto_its_ended_mission(fl
         assert call["args"][:4] == ["--bg", "--resume", "t3", "--"] and call["cwd"] == str(web)
         bridge.wait_for_ship("t3")
         assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "t3"])]
+        assert [ship["name"] for ship in find_open_mission(bridge, "Sign-in pages")["ended"]] == ["sign-in tests"]
 
 
 def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended(fleet, open_page):
