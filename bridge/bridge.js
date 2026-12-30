@@ -378,7 +378,7 @@ function describeQuietTime(seconds) {
   return time.toLocaleString([], { ...day, hour: "numeric", minute: "2-digit" });
 }
 
-const describeEndedMission = mission => `${mission.ended.length} ${mission.ended.length === 1 ? "ship" : "ships"}, quiet since ${describeQuietTime(mission.ended_at)}.`;
+const describeEndedMission = mission => `${mission.ended.length} ${mission.ended.length === 1 ? "ship" : "ships"}, ${mission.open || mission.lone ? "quiet since" : "ended at"} ${describeQuietTime(mission.ended_at)}.`;
 
 function drawInbox() {
   findElement("search").hidden = !fleet.paired;
@@ -621,8 +621,9 @@ function drawBridge() {
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
   const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || checkFixesUsed(message)).length;
-  const counts = describeCounts(countKinds(fleet.messages)), missions = listMissions().filter(({ key }) => key !== STEPS_KEY && key !== ENDED_KEY).length;
-  const size = `${fleet.ships.length} ${fleet.ships.length === 1 ? "ship" : "ships"} on ${missions} ${missions === 1 ? "mission" : "missions"}.`;
+  const shown = listMissions().filter(({ key }) => key !== STEPS_KEY && key !== ENDED_KEY);
+  const counts = describeCounts(countKinds(fleet.messages)), ships = new Set(shown.flatMap(entry => entry.ships)).size;
+  const size = `${ships} ${ships === 1 ? "ship" : "ships"} on ${shown.length} ${shown.length === 1 ? "mission" : "missions"}.`;
   document.title = calls ? `(${calls}) Bridge` : "Bridge";
   findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
   for (const id of ["today", "new-mission"]) findElement(id).hidden = !fleet.paired;

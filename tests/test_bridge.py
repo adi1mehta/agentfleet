@@ -6701,7 +6701,9 @@ def test_a_mission_you_end_waits_under_ended_with_its_terminal_sessions_until_yo
         api = page.locator('[data-field="ended t2"]')
         expect_text(api, "Open in its terminal")
         assert api.get_by_role("button").count() == 0
+        expect_text(page.locator("#card .hint"), "4 ships, ended at ")
         expect_text(page.locator("#card .hint"), "close its terminal with /exit")
+        expect_text(page.locator("#summary"), "0 ships on 0 missions.")
         expect_text(page.locator("#card .reports"), "The API is done and its tests pass.")
         fleet.send_hook(build_event("SessionEnd", session="t3", cwd=str(web)))
         fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("t2", "sign-in api", str(web), "idle"))
