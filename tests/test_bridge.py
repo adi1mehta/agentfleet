@@ -3151,6 +3151,7 @@ def test_a_report_waiting_on_its_review_line_is_read_when_you_leave_its_mission(
         push_waiting_report(fleet, page, api)
         page.locator("#today").click()
         expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
+        wait_for_reports(bridge)
     with fleet.start_bridge() as bridge:
         assert list_reports(bridge.read_fleet()) == []
 
@@ -3169,6 +3170,7 @@ def test_a_report_you_read_opens_as_the_update_card_once_its_review_line_changes
         assert page.title() == "(1) Bridge"
         page.locator("#today").click()
         expect_text(page.locator("#summary"), "Waiting on you: 1 to dock.")
+        wait_for_reports(bridge)
     with fleet.start_bridge() as bridge:
         assert list_reports(bridge.read_fleet()) == []
 
