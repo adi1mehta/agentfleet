@@ -670,15 +670,7 @@ def mark_notices_told(db, session_id, ids):
     return told > 0
 
 
-PARKED_AFTER_SECONDS = 55 * 60
-
-
 def mark_ship_left(db, session_id):
-    # Claude Code ends a background session's process after an hour idle and unattached, and starts it again at its next message.
-    db.execute(
-        "UPDATE ships SET expected_stop_at = ? WHERE session_id = ? AND status = 'idle' AND session_kind = 'background' AND updated_at - status_since >= ?",
-        (time.time(), session_id, PARKED_AFTER_SECONDS),
-    )
     save_ship(db, session_id, status="left")
     return_orders(db, session_id)
     # One missed read of the session list also lands here, so the marks to stop it stay until it starts again.

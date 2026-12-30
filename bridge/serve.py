@@ -131,7 +131,7 @@ def refresh_ships(db):
             continue
         seen.add(session["sessionId"])
         fleet_log.save_ship(
-            db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude", session_kind=session.get("kind"), expected_stop_at=None,
+            db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude", session_kind=session.get("kind"),
             # A session waiting on a prompt is still in its turn.
             status="working" if session.get("status") in ("busy", "waiting") else "idle",
         )
