@@ -235,6 +235,27 @@ class Fleet:
         result = subprocess.run(["agentfleet", *args], capture_output=True, text=True, env=env, cwd=self.tmp_path, timeout=10)
         return result.returncode, result.stdout + result.stderr
 
+    @contextmanager
+    def start_bridge_from_shell(self, **variables):
+        """Run `agentfleet bridge start` in a shell, then end the shell and every process in its group, as closing a terminal or
+        stopping a session's background task does; yield the bridge and what the command printed."""
+        port = self.env["AGENTFLEET_BRIDGE_PORT"]
+        shell = subprocess.Popen(
+            ["sh", "-c", "agentfleet bridge start; echo exited $?; sleep 60"], env={**self.env, **variables}, cwd=self.tmp_path,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
+        try:
+            printed = ""
+            while "exited" not in printed:
+                printed += shell.stdout.readline() or pytest.fail(f"The shell ended early: {printed}")
+            os.killpg(shell.pid, signal.SIGTERM)
+            shell.wait(timeout=5)
+            yield Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0] if "#pair=" in printed else None), printed
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(shell.pid, signal.SIGKILL)
+            kill_port_listeners(port)
+
     def file_step(self, title="Revoke the test API key", how="Open the provider's dashboard", check="The key is listed as revoked", session="s1"):
         status, printed = self.run_command("step", title, "--how", how, "--check", check, session=session)
         assert status == 0, printed
@@ -7860,3 +7881,112 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         form.get_by_role("button", name="Bring", exact=True).click()
         expect_text(card.locator(".ship-chips"), "accounts-api")
     assert [call["args"][2] for call in fleet.read_background_calls(count=3)] == ["api-1", "api-1", "infra-1"]
+
+
+def kill_port_listeners(port):
+    listening = subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()
+    for pid in listening:
+        with suppress(ProcessLookupError):
+            os.kill(int(pid), signal.SIGKILL)
+
+
+def check_port_free(port):
+    with socket.socket() as probe:
+        return probe.connect_ex(("127.0.0.1", int(port))) != 0
+
+
+def test_bridge_start_runs_the_bridge_on_its_own_without_the_variables_of_the_session_that_ran_it(fleet):
+    web = fleet.open_repo("web", "old1")
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Fix the footer."}}, session="bg1", project=web)
+    fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web)))
+    fleet.set_running_sessions(("bg1", "footer fixer", str(web), "idle", "background"))
+    port = fleet.env["AGENTFLEET_BRIDGE_PORT"]
+    worker_variables = {"AGENTFLEET_WORKER": "7", "AGENTFLEET_MISSION": "3", "AGENTFLEET_SHIP": "5"}
+    with fleet.start_bridge_from_shell(**worker_variables) as (bridge, printed):
+        assert printed.startswith(f"Bridge on http://127.0.0.1:{port}\nPairing your default browser; if no page opened, open this link: ")
+        assert "exited 0" in printed and bridge.pair(bridge.pairing_code) == 200
+        assert fleet.wait_for_opened_pages(1) == [f"http://127.0.0.1:{port}/#pair={bridge.pairing_code}"]
+        assert fleet.run_command("bridge", "start") == (0, f"The bridge already runs at http://127.0.0.1:{port}.\n")
+        assert len(fleet.wait_for_opened_pages(2)) == 1
+        bridge.wait_for_ship("footer fixer")
+        assert bridge.send_request("/api/ships/bg1/stop", "POST", body={}) == 200
+        assert bridge.send_request("/api/ships/bg1/resume", "POST", body={}) == 200
+        [call] = fleet.read_background_calls()
+        assert "--resume" in call["args"] and (call["mission"], call["worker"], call["ship"]) == (None, None, None)
+        log = (Path(fleet.env["AGENTFLEET_HOME"]) / "bridge.log").read_text()
+        assert bridge.pairing_code not in log
+
+
+def test_a_bridge_still_starting_goes_on_when_its_command_is_stopped_and_a_restart_waits_for_it(fleet):
+    port = fleet.env["AGENTFLEET_BRIDGE_PORT"]
+    fleet.env["FAKE_CLAUDE_SECONDS"] = "2"
+    shell = subprocess.Popen(["sh", "-c", "agentfleet bridge start"], env=fleet.env, cwd=fleet.tmp_path,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        deadline = time.time() + 5
+        while subprocess.run(["pgrep", "-f", f"serve.py --port {port}"], capture_output=True).returncode and time.time() < deadline:
+            time.sleep(0.05)
+        os.killpg(shell.pid, signal.SIGTERM)
+        assert shell.wait(timeout=5) != 0 and shell.stdout.read() == b""
+        status, printed = fleet.run_command("bridge", "restart")
+        assert status == 0 and printed.startswith(f"Stopped the bridge.\nBridge on http://127.0.0.1:{port}\n"), printed
+        assert len(fleet.wait_for_opened_pages(2)) == 2
+        bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0])
+        assert bridge.pair(bridge.pairing_code) == 200
+    finally:
+        kill_port_listeners(port)
+
+
+def test_two_bridge_restarts_at_once_leave_one_bridge_running(fleet):
+    port = fleet.env["AGENTFLEET_BRIDGE_PORT"]
+    fleet.env["FAKE_CLAUDE_SECONDS"] = "1"
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: fleet.run_command("bridge", "restart"), range(2)))
+        assert [status for status, _ in results] == [0, 0], results
+        listening = subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()
+        assert len(listening) == 1
+    finally:
+        kill_port_listeners(port)
+
+
+def test_bridge_restart_and_stop_find_the_bridge_by_its_port_however_it_was_started(fleet):
+    port = fleet.env["AGENTFLEET_BRIDGE_PORT"]
+    try:
+        with fleet.start_bridge() as old:
+            status, printed = fleet.run_command("bridge", "restart")
+            assert status == 0 and printed.startswith(f"Stopped the bridge.\nBridge on http://127.0.0.1:{port}\n"), printed
+            new = Bridge(old.base, printed.split("#pair=")[1].split()[0])
+            assert new.pairing_code != old.pairing_code and new.pair(new.pairing_code) == 200
+        assert fleet.run_command("bridge", "stop") == (0, "Stopped the bridge.\n")
+        assert check_port_free(port)
+        assert fleet.run_command("bridge", "stop") == (0, f"No bridge runs at http://127.0.0.1:{port}.\n")
+        status, printed = fleet.run_command("bridge", "restart")
+        assert status == 0 and printed.startswith(f"No bridge runs at http://127.0.0.1:{port}.\nBridge on "), printed
+    finally:
+        kill_port_listeners(port)
+
+
+def test_bridge_commands_leave_another_program_on_the_bridges_port_alone(fleet):
+    port = fleet.env["AGENTFLEET_BRIDGE_PORT"]
+    listen = f"import socket, time; s = socket.socket(); s.bind(('127.0.0.1', {port})); s.listen(); print('ready', flush=True); time.sleep(60)"
+    other = subprocess.Popen([sys.executable, "-c", listen], stdout=subprocess.PIPE, text=True)
+    try:
+        assert other.stdout.readline() == "ready\n"
+        for command in ("stop", "start", "restart"):
+            status, printed = fleet.run_command("bridge", command)
+            assert status == 1 and re.fullmatch(rf"Port {port} is held by \S.*, not the bridge\.\n", printed), (command, printed)
+        assert other.poll() is None and not check_port_free(port)
+        assert not (Path(fleet.env["AGENTFLEET_HOME"]) / "bridge.log").exists()
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_bridge_start_says_why_the_bridge_stopped_before_it_was_ready(fleet):
+    (Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db").mkdir(parents=True)
+    status, printed = fleet.run_command("bridge", "start")
+    log = Path(fleet.env["AGENTFLEET_HOME"]) / "bridge.log"
+    assert status == 1 and printed.startswith("The bridge stopped before it was ready:\n"), printed
+    assert "unable to open database file" in printed and printed.endswith(f"Everything it printed is in {log}.\n")
+    assert "Traceback" in log.read_text() and check_port_free(fleet.env["AGENTFLEET_BRIDGE_PORT"])

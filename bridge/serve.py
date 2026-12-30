@@ -39,6 +39,7 @@ CONTENT_POLICY = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
+SESSION_VARIABLES = ("AGENTFLEET_MISSION", "AGENTFLEET_WORKER", "AGENTFLEET_SHIP")
 PR_FIELDS = "state,title,body,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
 REVIEW_LINE = re.compile(r"^Review:(.*)$", re.MULTILINE)
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
@@ -328,8 +329,10 @@ def attach_screenshots(prompt, attachments):
 
 def launch_session(command, folder, variables):
     """Run `claude --bg` in the folder; return why it failed, or None."""
+    # A bridge started from a session's shell has that session's variables, which would put every session it starts on that mission.
+    inherited = {name: value for name, value in os.environ.items() if name not in SESSION_VARIABLES}
     try:
-        result = subprocess.run(command, cwd=folder, env={**os.environ, **variables}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(command, cwd=folder, env={**inherited, **variables}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
     except (OSError, subprocess.TimeoutExpired) as failure:
         error = str(failure)
@@ -1061,10 +1064,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
         pass
 
 
+def print_start_lines(*lines):
+    # Whoever started the bridge may have stopped reading, so its output goes nowhere from here on rather than stop it.
+    try:
+        print(*lines, sep="\n", flush=True)
+    except BrokenPipeError:
+        pass
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=1701)
-    port = parser.parse_args().port
+    parser.add_argument("--lock-fd", type=int, help="the lock `agentfleet bridge` holds, which this bridge lets go once it listens")
+    arguments = parser.parse_args()
+    port = arguments.port
     # Hooks find no bridge until the first check is done, so none waits past its timeout for a notice it then loses.
     orders = OrderDesk()
     refresh_fleet(orders, new_pull_requests_only=False)
@@ -1072,9 +1086,10 @@ def main():
     server.desk, server.orders, server.briefings, server.start_id = AnswerDesk(), orders, BriefingDesk(), secrets.token_hex(8)
     threading.Thread(target=poll_forever, args=(orders,), daemon=True).start()
     threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
-    print(f"Bridge on http://127.0.0.1:{port}", flush=True)
     link = f"http://127.0.0.1:{port}/#pair={server.desk.pairing_code}"
-    print(f"Pairing your default browser; if no page opened, open this link: {link}", flush=True)
+    print_start_lines(f"Bridge on http://127.0.0.1:{port}", f"Pairing your default browser; if no page opened, open this link: {link}")
+    if arguments.lock_fd is not None:
+        os.close(arguments.lock_fd)
     open_pairing_link(link)
     server.serve_forever()
 
