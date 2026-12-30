@@ -670,16 +670,19 @@ def mark_notices_told(db, session_id, ids):
     return told > 0
 
 
+PARKED_AFTER_SECONDS = 55 * 60
+
+
 def mark_ship_left(db, session_id):
+    # Claude Code ends a background session's process after an hour idle and unattached, and starts it again at its next message.
+    db.execute(
+        "UPDATE ships SET expected_stop_at = ? WHERE session_id = ? AND status = 'idle' AND session_kind = 'background' AND updated_at - status_since >= ?",
+        (time.time(), session_id, PARKED_AFTER_SECONDS),
+    )
     save_ship(db, session_id, status="left")
     return_orders(db, session_id)
     # One missed read of the session list also lands here, so the marks to stop it stay until it starts again.
     resolve_entries(db, session_id, BLOCKING_KINDS)
-
-
-def leave_past_mission(db, session_id):
-    # Resume opens again only a mission listed under Ended, so a session that starts on one that ended before today runs on none.
-    db.execute("DELETE FROM mission_members WHERE session_id = ? AND mission_id IN (SELECT id FROM missions WHERE ended_at < ?)", (session_id, find_day_start(time.time())))
 
 
 def clear_stop_marks(db, session_id):
@@ -1215,7 +1218,10 @@ def end_mission(db, mission_id, ender=None):
 
 
 def reopen_mission(db, session_id):
-    mission = db.execute("SELECT missions.* FROM missions JOIN mission_members ON mission_id = missions.id WHERE session_id = ? AND ended_at IS NOT NULL", (session_id,)).fetchone()
+    # Only a mission listed under Ended; one that ended before today counts as none.
+    mission = db.execute(
+        "SELECT missions.* FROM missions JOIN mission_members ON mission_id = missions.id WHERE session_id = ? AND ended_at >= ?", (session_id, find_day_start(time.time())),
+    ).fetchone()
     if mission and (same_name := find_open_mission(db, mission["name"])):
         join_mission(db, session_id, same_name["id"])
     elif mission:
@@ -1302,12 +1308,13 @@ def dismiss_ship(db, session_id):
 
 def list_ended_lone_ships(db):
     """Background sessions on no mission that stopped today or that nobody stopped, until you dismiss them, each as a mission of one:
-    a terminal you closed stays unlisted."""
+    a terminal you closed stays unlisted. A mission that ended before today, and isn't still stopping the session, counts as none."""
+    today = find_day_start(time.time())
     rows = db.execute(
         "SELECT session_id, COALESCE(name, substr(session_id, 1, 8)) AS ship, COALESCE(repo, 'unknown') AS repo, 0 AS worker, changes_left, status_since FROM ships"
         " WHERE status = 'left' AND session_kind = 'background' AND dismissed_at IS NULL AND (status_since >= ? OR expected_stop_at IS NULL)"
-        " AND session_id NOT IN (SELECT session_id FROM mission_members)"
-        " ORDER BY status_since", (find_day_start(time.time()),),
+        " AND session_id NOT IN (SELECT session_id FROM mission_members JOIN missions ON missions.id = mission_id"
+        " WHERE ending_at IS NOT NULL OR ended_at IS NULL OR ended_at >= ?) ORDER BY status_since", (today, today),
     )
     return [
         {"id": f"s{row['session_id']}", "name": row["ship"], "lead": None, "lone": True, "ended_at": row["status_since"], "ended": [describe_left_member(row)]}

@@ -118,24 +118,11 @@ def read_running_sessions():
         return None
 
 
-def list_parked_sessions():
-    try:
-        result = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=20)
-        sessions = json.loads(result.stdout) if result.returncode == 0 else []
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return set()
-    return {session["sessionId"] for session in sessions if session.get("state") == "done"}
-
-
 def refresh_ships(db):
     asked_at = time.time()
     sessions = read_running_sessions()
     if sessions is None:
         return
-    # Claude Code stops an idle background session's process after an hour and starts it again at its next message, which isn't a stop to keep listing.
-    running = {session["sessionId"] for session in sessions}
-    background = db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left' AND session_kind = 'background'").fetchall()
-    parked = list_parked_sessions() if any(row["session_id"] not in running for row in background) else set()
     # What a hook wrote since is newer than this list, and the lock keeps another from writing meanwhile.
     db.execute("BEGIN IMMEDIATE")
     seen = fleet_log.list_updated_ships(db, since=asked_at)
@@ -144,15 +131,13 @@ def refresh_ships(db):
             continue
         seen.add(session["sessionId"])
         fleet_log.save_ship(
-            db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude", session_kind=session.get("kind"),
+            db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude", session_kind=session.get("kind"), expected_stop_at=None,
             # A session waiting on a prompt is still in its turn.
             status="working" if session.get("status") in ("busy", "waiting") else "idle",
         )
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
         if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
-            if row["session_id"] in parked:
-                fleet_log.save_ship(db, row["session_id"], expected_stop_at=time.time())
 
 
 class BriefingDesk:
