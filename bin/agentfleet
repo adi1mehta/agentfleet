@@ -286,7 +286,7 @@ def check_bridge_holders(holders):
     return other is None
 
 
-def start_bridge():
+def start_bridge(lock):
     holders = find_port_holders()
     if holders:
         if not check_bridge_holders(holders):
@@ -297,7 +297,8 @@ def start_bridge():
     # Only its first two lines, the address and the pairing link, come back here; the log never holds the link.
     with open(log_path, "w") as log:
         bridge = subprocess.Popen(
-            [sys.executable, "-u", os.path.join(REPO, "bridge", "serve.py"), "--port", BRIDGE_PORT], cwd=REPO, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True,
+            [sys.executable, "-u", os.path.join(REPO, "bridge", "serve.py"), "--port", BRIDGE_PORT, "--lock-fd", str(lock.fileno())],
+            cwd=REPO, pass_fds=(lock.fileno(),), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True,
         )
     lines = [bridge.stdout.readline() for _ in range(2)]
     if all(lines):
@@ -334,10 +335,11 @@ def stop_bridge():
 def run_bridge_command(word):
     home = fleet_log.find_fleet_home()
     os.makedirs(home, mode=0o700, exist_ok=True)
-    # Two sessions' merge steps can restart the bridge at once, so one waits for the other.
+    # Two sessions' merge steps can restart the bridge at once, so one waits for the other. A bridge being started holds the
+    # lock until it listens, so a command stopped before then doesn't let another start a second one.
     with open(os.path.join(home, "bridge.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return {"start": start_bridge, "stop": stop_bridge, "restart": lambda: stop_bridge() or start_bridge()}[word]()
+        return {"start": lambda: start_bridge(lock), "stop": stop_bridge, "restart": lambda: stop_bridge() or start_bridge(lock)}[word]()
 
 
 def main():

@@ -7917,18 +7917,21 @@ def test_bridge_start_runs_the_bridge_on_its_own_without_the_variables_of_the_se
         assert bridge.pairing_code not in log
 
 
-def test_a_bridge_still_starting_goes_on_when_the_command_that_started_it_is_stopped(fleet):
-    port, log = fleet.env["AGENTFLEET_BRIDGE_PORT"], Path(fleet.env["AGENTFLEET_HOME"]) / "bridge.log"
-    shell = subprocess.Popen(["sh", "-c", "agentfleet bridge start"], env={**fleet.env, "FAKE_CLAUDE_SECONDS": "2"}, cwd=fleet.tmp_path,
+def test_a_bridge_still_starting_goes_on_when_its_command_is_stopped_and_a_restart_waits_for_it(fleet):
+    port = fleet.env["AGENTFLEET_BRIDGE_PORT"]
+    fleet.env["FAKE_CLAUDE_SECONDS"] = "2"
+    shell = subprocess.Popen(["sh", "-c", "agentfleet bridge start"], env=fleet.env, cwd=fleet.tmp_path,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         deadline = time.time() + 5
-        while not log.exists() and time.time() < deadline:
+        while subprocess.run(["pgrep", "-f", f"serve.py --port {port}"], capture_output=True).returncode and time.time() < deadline:
             time.sleep(0.05)
         os.killpg(shell.pid, signal.SIGTERM)
         assert shell.wait(timeout=5) != 0 and shell.stdout.read() == b""
-        [page] = fleet.wait_for_opened_pages(1)
-        bridge = Bridge(f"http://127.0.0.1:{port}", page.split("#pair=")[1])
+        status, printed = fleet.run_command("bridge", "restart")
+        assert status == 0 and printed.startswith(f"Stopped the bridge.\nBridge on http://127.0.0.1:{port}\n"), printed
+        assert len(fleet.wait_for_opened_pages(2)) == 2
+        bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0])
         assert bridge.pair(bridge.pairing_code) == 200
     finally:
         kill_port_listeners(port)

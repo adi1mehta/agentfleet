@@ -1070,13 +1070,15 @@ def print_start_lines(*lines):
         print(*lines, sep="\n", flush=True)
     except BrokenPipeError:
         pass
-    os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=1701)
-    port = parser.parse_args().port
+    parser.add_argument("--lock-fd", type=int, help="the lock `agentfleet bridge` holds, which this bridge lets go once it listens")
+    arguments = parser.parse_args()
+    port = arguments.port
     # Hooks find no bridge until the first check is done, so none waits past its timeout for a notice it then loses.
     orders = OrderDesk()
     refresh_fleet(orders, new_pull_requests_only=False)
@@ -1086,6 +1088,8 @@ def main():
     threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
     link = f"http://127.0.0.1:{port}/#pair={server.desk.pairing_code}"
     print_start_lines(f"Bridge on http://127.0.0.1:{port}", f"Pairing your default browser; if no page opened, open this link: {link}")
+    if arguments.lock_fd is not None:
+        os.close(arguments.lock_fd)
     open_pairing_link(link)
     server.serve_forever()
 
