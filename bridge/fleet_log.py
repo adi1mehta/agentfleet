@@ -1272,7 +1272,7 @@ def list_missions(db, ended_since=None):
     return list(missions.values())
 
 
-def describe_left_member(member, terminal=None):
+def describe_ended_member(member, terminal=None):
     return {
         "session_id": member["session_id"], "name": member["ship"], "repo": member["repo"], "worker": member["worker"], "changes_left": member["changes_left"],
         "terminal": terminal,
@@ -1283,7 +1283,7 @@ def list_shown_missions(db):
     """The open missions with a running session, and the sessions of each that ended; one whose sessions all left shows again when one resumes."""
     return [
         {"id": mission["id"], "name": mission["name"], "lead": mission["lead"], "ships": ships, "starting": False, "error": None,
-         "ended": [describe_left_member(member) for member in mission["members"] if not member["running"]], "starting_ships": list_ship_starts(db, mission["id"])}
+         "ended": [describe_ended_member(member) for member in mission["members"] if not member["running"]], "starting_ships": list_ship_starts(db, mission["id"])}
         for mission in list_missions(db) if mission["lead"] and (ships := [member["session_id"] for member in mission["members"] if member["running"]])
     ]
 
@@ -1303,7 +1303,7 @@ def list_ended_missions(db):
         if not mission["lead"] or not (mission["ended_at"] or stopped):
             continue
         listed = [
-            describe_left_member(member, "open" if member["running"] else "closed") if mission["ended_at"] and member["kind"] != "background" else describe_left_member(member)
+            describe_ended_member(member, "open" if member["running"] else "closed") if mission["ended_at"] and member["kind"] != "background" else describe_ended_member(member)
             for member in mission["members"] if not member["running"] or mission["ended_at"] and member["kind"] != "background"
         ]
         if listed:
@@ -1329,7 +1329,7 @@ def list_ended_lone_ships(db):
         " WHERE ending_at IS NOT NULL OR ended_at IS NULL OR ended_at >= ?) ORDER BY status_since", (today, today),
     )
     return [
-        {"id": f"s{row['session_id']}", "name": row["ship"], "lead": None, "lone": True, "ended_at": row["status_since"], "ended": [describe_left_member(row)]}
+        {"id": f"s{row['session_id']}", "name": row["ship"], "lead": None, "lone": True, "ended_at": row["status_since"], "ended": [describe_ended_member(row)]}
         for row in rows
     ]
 
