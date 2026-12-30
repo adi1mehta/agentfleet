@@ -6660,6 +6660,53 @@ def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended(f
         assert read_ended_missions(bridge) == []
 
 
+def read_strip(page):
+    return page.locator('[data-field^="strip "]').evaluate_all("entries => entries.map(entry => entry.dataset.field)")
+
+
+def test_a_mission_you_end_waits_under_ended_with_its_terminal_sessions_until_you_close_them(fleet, open_page):
+    web = start_led_mission(fleet)
+    for session in ("t2", "t3"):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("t2", "sign-in api", str(web), "idle"), ("t3", "sign-in docs", str(web), "idle"))
+    for session in ("t2", "t3"):
+        assert fleet.run_command("mission", "join", "Sign-in pages", session=session)[0] == 0
+    hook = start_orders_hook_before_bridge(fleet, "t2")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("sign-in docs")
+        page.locator('[data-field="strip m1"]').click()
+        page.locator("#rows .overview-title").click()
+        page.locator('[data-field="end-mission"]').click()
+        assert "The mission Sign-in pages ended" in fleet.read_order(hook)
+        fleet.end_turn("The API is done and its tests pass.", session="t2", cwd=str(web))
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead", "sign-in api", "sign-in docs"])]
+        ended = page.locator('[data-field="strip ended"]')
+        expect_text(ended, "Ended")
+        assert read_strip(page) == ["strip ended"]
+        ended.click()
+        page.locator('#rows [data-field="ended-mission 1"]').click()
+        expect_text(page.locator("#card .kicker"), "Mission, ended")
+        api = page.locator('[data-field="ended t2"]')
+        expect_text(api, "Open in its terminal at web")
+        assert api.get_by_role("button").count() == 0
+        expect_text(page.locator("#card .hint"), "close its terminal with /exit")
+        expect_text(page.locator("#card .reports"), "The API is done and its tests pass.")
+        fleet.send_hook(build_event("SessionEnd", session="t3", cwd=str(web)))
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("t2", "sign-in api", str(web), "idle"))
+        expect_text(page.locator('[data-field="ended t3"]'), "Closed")
+        questions = [{"question": "Which docs host?", "header": "Host", "multiSelect": False, "options": [{"label": "Pages", "description": "a"}, {"label": "Wiki", "description": "b"}]}]
+        fleet.send_hook(build_event("PreToolUse", session="t2", cwd=str(web), tool_name="AskUserQuestion", tool_input={"questions": questions}))
+        expect_text(page.locator('[data-field="strip st2"]'), "sign-in api")
+        assert read_strip(page) == ["strip st2", "strip ended"]
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead", "sign-in api", "sign-in docs"])]
+        fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Fix the footer."))
+        expect_text(page.locator('[data-field="strip ss1"]'), "sign-in lead")
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in api", "sign-in docs"])]
+        age_log(fleet, "UPDATE missions SET ended_at = ended_at - ?", 86400)
+        assert read_ended_missions(bridge) == []
+
+
 def wait_for_ended_missions(bridge, expected):
     for _ in range(60):
         if read_ended_missions(bridge) == expected:
