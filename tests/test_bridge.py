@@ -6620,6 +6620,16 @@ def test_the_lead_ends_its_mission_and_the_bridge_stops_its_background_sessions_
         assert read_ended_missions(bridge) == []
 
 
+def test_a_lead_that_ends_its_mission_in_its_terminal_stays_under_it_until_it_takes_new_work(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        assert fleet.run_command("mission", "end")[0] == 0
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
+        fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Fix the footer."))
+        assert read_ended_missions(bridge) == []
+
+
 def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended(fleet, open_page):
     web = start_led_mission(fleet)
     fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))
