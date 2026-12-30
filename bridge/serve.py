@@ -423,6 +423,8 @@ def resume_session(session_id):
         if not error:
             db = fleet_log.open_log()
             with db:
+                # It runs in the background now, though the session list may not name it yet.
+                fleet_log.save_ship(db, session_id, session_kind="background")
                 fleet_log.reopen_mission(db, session_id)
             db.close()
         return error

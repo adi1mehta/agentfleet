@@ -6656,6 +6656,14 @@ def test_you_resume_a_terminal_session_you_closed_back_onto_its_ended_mission(fl
         docs.get_by_role("button", name="Resume sign-in docs").click()
         [call] = fleet.read_background_calls()
         assert call["args"][:4] == ["--bg", "--resume", "t3", "--"] and call["cwd"] == str(web)
+        # Until the session list names it, the bridge would take it for the terminal it was and tell it, not stop it, if the mission ended again.
+        for _ in range(100):
+            with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
+                kind, ended = db.execute("SELECT session_kind, (SELECT ended_at FROM missions WHERE id = 1) FROM ships WHERE session_id = 't3'").fetchone()
+            if ended is None:
+                break
+            time.sleep(0.02)
+        assert kind == "background"
         bridge.wait_for_ship("t3")
         assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "t3"])]
         assert [ship["name"] for ship in find_open_mission(bridge, "Sign-in pages")["ended"]] == ["sign-in tests"]
