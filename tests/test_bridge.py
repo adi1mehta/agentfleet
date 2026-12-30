@@ -6744,6 +6744,33 @@ def test_an_open_mission_whose_ships_all_stopped_unexpectedly_waits_under_ended_
         wait_for_ended_missions(bridge, [])
 
 
+def test_a_ship_of_a_mission_that_ended_days_ago_waits_alone_after_it_restarts_and_crashes(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Lead the sign-in pages."}}, session="s1", project=web)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        [mission] = bridge.read_fleet()["missions"]
+        assert bridge.end_mission(mission) == 200
+        assert fleet.read_stopped_sessions() == ["s1"]
+        fleet.set_running_sessions()
+        wait_for_ship_left(bridge, "s1")
+        age_log(fleet, "UPDATE missions SET ended_at = ended_at - ?", 86400)
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id = 's1'", 86400)
+        assert read_ended_missions(bridge) == []
+        fleet.send_hook(build_event("SessionStart", session="s1", cwd=str(web), source="resume"))
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))
+        bridge.wait_for_ship("sign-in lead")
+        fleet.set_running_sessions()
+        wait_for_ship_left(bridge, "s1")
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id = 's1'", 86400)
+        assert read_ended_missions(bridge) == [("sign-in lead", ["sign-in lead"])]
+        assert bridge.send_request("/api/ships/s1/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("sign-in lead")
+        wait_for_ended_missions(bridge, [])
+        assert bridge.read_fleet()["missions"] == []
+
+
 def test_resuming_a_ship_opens_its_mission_again_or_joins_the_open_one_by_its_name(fleet):
     web = start_led_mission(fleet)
     fleet.set_running_sessions(

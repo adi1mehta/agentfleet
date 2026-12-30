@@ -244,6 +244,7 @@ def record_event(db, event):
         if event.get("source") != "compact":
             fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None, bridge_stopped_at=None, dismissed_at=None)
             fleet_log.clear_stop_marks(db, session)
+            fleet_log.leave_past_mission(db, session)
             fleet_log.return_orders(db, session)
         # After the marks clear, so a ship that joins a mission ended meanwhile keeps the mark that stops it.
         if os.environ.get("AGENTFLEET_MISSION", "").isdigit():

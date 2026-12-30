@@ -677,6 +677,11 @@ def mark_ship_left(db, session_id):
     resolve_entries(db, session_id, BLOCKING_KINDS)
 
 
+def leave_past_mission(db, session_id):
+    # Resume opens again only a mission listed under Ended, so a session that starts on one that ended before today runs on none.
+    db.execute("DELETE FROM mission_members WHERE session_id = ? AND mission_id IN (SELECT id FROM missions WHERE ended_at < ?)", (session_id, find_day_start(time.time())))
+
+
 def clear_stop_marks(db, session_id):
     db.execute("UPDATE workers SET merge_told_at = NULL WHERE session_id = ?", (session_id,))
     db.execute("UPDATE mission_members SET ending_at = NULL WHERE session_id = ?", (session_id,))
