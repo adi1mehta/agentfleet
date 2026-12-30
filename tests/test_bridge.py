@@ -6685,8 +6685,9 @@ def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_s
         for session in ("bg1", "bg2"):
             assert bridge.send_request(f"/api/ships/{session}/stop", "POST", body={}) == 200
         age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id = 'bg3'", 3600)
-        fleet.set_running_sessions(("bg0", "web-crashed", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"))
+        fleet.set_running_sessions(("bg0", "web-crashed", str(web), "busy", "background"), ("t1", "web-terminal", str(web), "idle"))
         wait_for_ship_left(bridge, "bg3")
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id = 'bg0'", 3600)
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "bg0")
         wait_for_ship_left(bridge, "t1")
