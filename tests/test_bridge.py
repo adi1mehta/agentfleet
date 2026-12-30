@@ -6689,6 +6689,8 @@ def test_a_mission_you_end_waits_under_ended_with_its_terminal_sessions_until_yo
         assert "The mission Sign-in pages ended" in fleet.read_order(hook)
         fleet.end_turn("The API is done and its tests pass.", session="t2", cwd=str(web))
         assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead", "sign-in api", "sign-in docs"])]
+        fleet.send_hook(build_event("UserPromptSubmit", session="t3", cwd=str(web), prompt="Check the docs links."))
+        assert "The mission Sign-in pages ended" in fleet.read_order(fleet.start_orders_hook(session="t3"))
         fleet.end_turn("The emails are queued.", session="b4", cwd=str(web))
         assert fleet.read_stopped_sessions() == ["b4"]
         wait_for_ship_left(bridge, "b4")
@@ -6713,7 +6715,16 @@ def test_a_mission_you_end_waits_under_ended_with_its_terminal_sessions_until_yo
         fleet.send_hook(build_event("PreToolUse", session="t2", cwd=str(web), tool_name="AskUserQuestion", tool_input={"questions": questions}))
         expect_text(page.locator('[data-field="strip st2"]'), "sign-in api")
         wait_for_strip(page, ["strip st2", "strip ended"])
+        page.locator('[data-field="strip st2"]').click()
+        page.locator("#rows .overview-title").click()
+        expect_text(page.locator("#card"), "The API is done and its tests pass.")
+        page.locator("#rows").get_by_text("Host: Which docs host?").click()
+        page.locator('[data-field="ship t2"]').click()
+        page.get_by_role("button", name="Close the conversation").click()
+        page.wait_for_timeout(1000)
+        assert "The API is done and its tests pass." in read_report_texts(bridge)
         assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead", "sign-in api", "sign-in docs", "sign-in jobs"])]
+        assert "The mission Sign-in pages ended" in fleet.read_order(fleet.start_orders_hook(session="s1"))
         fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Fix the footer."))
         expect_text(page.locator('[data-field="strip ss1"]'), "sign-in lead")
         assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in api", "sign-in docs", "sign-in jobs"])]
@@ -6989,6 +7000,27 @@ def test_a_lead_of_two_missions_told_both_ended_leads_the_one_you_resume_a_ship_
         assert bridge.send_request("/api/ships/s3/resume", "POST", body={}) == 200
         bridge.wait_for_ship("billing api")
         assert read_missions(bridge) == [("Billing", "s1", ["s3", "s1"])]
+
+
+def test_a_lead_on_a_mission_that_ends_stays_on_it_untold_and_unlisted(fleet):
+    web, api = start_two_missions(fleet)
+    assert fleet.run_command("mission", "join", "Billing", session="s1")[0] == 0
+    fleet.write_transcript({"type": "user", "cwd": str(api), "message": {"role": "user", "content": "Add the accounts endpoint."}}, session="s2", project=api)
+    fleet.set_running_sessions(
+        ("s1", "sign-in lead", str(web), "idle"), ("s2", "accounts-api", str(api), "idle", "background"), ("s3", "billing lead", repo_folder(fleet, "infra"), "idle"),
+    )
+    lead = start_orders_hook_before_bridge(fleet, "s3")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("accounts-api")
+        assert bridge.end_mission(find_open_mission(bridge, "Billing")) == 200
+        assert "The mission Billing ended" in fleet.read_order(lead)
+        assert fleet.read_stopped_sessions() == ["s2"]
+        wait_for_ship_left(bridge, "s2")
+        assert read_ended_missions(bridge) == [("Billing", ["billing lead", "accounts-api"])]
+        fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Check the sign-in copy."))
+        assert bridge.send_request("/api/ships/s2/resume", "POST", body={}) == 200
+        bridge.wait_for_ship("accounts-api")
+        assert read_missions(bridge) == [("Billing", "s3", ["s3", "s2", "s1"])]
 
 
 def test_an_order_you_send_while_you_stop_a_ship_comes_back_not_taken(fleet):
@@ -7876,9 +7908,11 @@ def test_a_ship_whose_mission_ends_while_it_starts_stops_with_it(fleet):
         [call] = fleet.read_background_calls()
         assert bridge.end_mission(mission) == 200
         fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(api)), variables={"AGENTFLEET_SHIP": call["ship"]})
+        fleet.send_hook(build_event("UserPromptSubmit", session="bg1", cwd=str(api), prompt=call["args"][-1]))
         # Before the session list names it, the bridge would take an unknown kind for a terminal's and hand it the ended mission's notice instead.
         assert next(ship for ship in bridge.read_fleet()["ships"] if ship["session_id"] == "bg1")["session_kind"] == "background"
         fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "api-1", str(api), "idle", "background"))
+        fleet.end_turn("The refunds endpoint has its route.", session="bg1", cwd=str(api))
         assert fleet.read_stopped_sessions() == ["bg1"]
 
 
@@ -7959,20 +7993,25 @@ def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_mi
     fleet.write_transcript(write_prompt("Plan the sign-in pages", timestamp=write_moment(-7200)))
     fleet.write_transcript(write_prompt("Keep the old endpoint", timestamp=write_moment(-3600)), session="s2")
     fleet.write_transcript(write_prompt("Fix the footer first", timestamp=write_moment(-3600)), session="s4")
+    fleet.write_transcript(write_prompt("Fix the header first", timestamp=write_moment(-3600)), session="s5")
+    fleet.send_hook(build_event("SessionStart", session="s5", cwd=str(web)))
+    assert fleet.run_command("mission", "Header", session="s5")[0] == 0
     # The lead's row is as a fleet log written before directions had their own start: it counts from when the lead joined.
     with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
         db.execute("UPDATE mission_members SET directions_from = NULL WHERE session_id = 's1'")
     fleet.set_running_sessions(
         ("s1", "sign-in lead", str(web), "idle"), ("s2", "accounts-api", str(api), "busy"), ("s3", "billing lead", repo_folder(fleet, "infra"), "idle"),
-        ("s4", "footer", str(web), "idle"),
+        ("s4", "footer", str(web), "idle"), ("s5", "header", str(web), "idle"),
     )
     with fleet.start_bridge() as bridge:
-        bridge.wait_for_ship("footer")
+        bridge.wait_for_ship("header")
+        assert bridge.end_mission(find_open_mission(bridge, "Header")) == 200
+        assert "The mission Header ended" in fleet.read_order(fleet.start_orders_hook(session="s5"))
         ship_hook = fleet.start_orders_hook(session="s2")
         bridge.wait_for_listening_ship("accounts-api")
         fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd=str(api), prompt="Carry on"))
         sign_in = find_open_mission(bridge, "Sign-in pages")
-        assert bridge.bring_ship(sign_in, "s2") == 200 and bridge.bring_ship(sign_in, "s4") == 200
+        assert all(bridge.bring_ship(sign_in, session) == 200 for session in ("s2", "s4", "s5"))
         assert bridge.order("Add the refunds page", session="s2") == 200
         assert fleet.finish_tool(session="s2", agent_id="a1") is None
         # The order and the line about the move come after the same tool call, the order first.
@@ -7985,7 +8024,7 @@ def test_a_brought_ships_earlier_directions_reach_the_briefing_unless_another_mi
         fleet.end_turn("The plan is ready.", cwd=str(web))
         bridge.wait_for_briefing(BRIEFING, mission=sign_in["id"])
     prompt = fleet.read_model_calls()[-1]["prompt"]
-    assert "Fix the footer first" in prompt and "Add the refunds page" in prompt
+    assert "Fix the footer first" in prompt and "Fix the header first" in prompt and "Add the refunds page" in prompt
     assert "Keep the old endpoint" not in prompt and "Plan the sign-in pages" not in prompt and "now, led by" not in prompt
 
 

@@ -29,8 +29,8 @@ const findEndedMission = session => [...fleet.missions, ...fleet.ended_missions]
 const findEndedShip = session => findEndedMission(session)?.ended.find(ship => ship.session_id === session);
 // A ship on no mission is a mission of one; its reports, like a mission's, count as read once you leave it.
 const findShipKey = session => {
-  const mission = findShip(session)?.mission ?? findEndedMission(session)?.id;
-  if (!mission) return `s${session}`;
+  const ship = findShip(session), mission = ship?.mission ?? findEndedMission(session)?.id;
+  if (!mission || (ship && !ship.mission && listMissions().some(({ key }) => key === `s${session}`))) return `s${session}`;
   return fleet.missions.some(({ id }) => id === mission) ? `m${mission}` : ENDED_KEY;
 };
 // A step belongs to every ship waiting on it, and has the machine as its place when it isn't about a repo.
