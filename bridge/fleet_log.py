@@ -1222,8 +1222,11 @@ def reopen_mission(db, session_id):
     if mission and (same_name := find_open_mission(db, mission["name"])):
         join_mission(db, session_id, same_name["id"])
     elif mission:
-        # A terminal session told the mission ended is on no mission now; the mission takes back only its lead.
-        db.execute("DELETE FROM mission_members WHERE mission_id = ? AND told_at IS NOT NULL AND session_id != ?", (mission["id"], mission["lead"]))
+        # A terminal session still open that was told the mission ended is on no mission now; one you closed stays, with Resume.
+        db.execute(
+            "DELETE FROM mission_members WHERE mission_id = ? AND told_at IS NOT NULL AND session_id NOT IN (?, ?)"
+            " AND session_id IN (SELECT session_id FROM ships WHERE status != 'left')", (mission["id"], mission["lead"], session_id),
+        )
         db.execute("UPDATE missions SET ended_at = NULL WHERE id = ?", (mission["id"],))
         db.execute("UPDATE mission_members SET ending_at = NULL, told_at = NULL WHERE mission_id = ?", (mission["id"],))
         # Its lead left it for new work, or sits on another mission that ended; one that moved to an open mission stays there.

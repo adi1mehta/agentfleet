@@ -70,8 +70,8 @@ if "--bg" in args:
         sys.exit()
     resumed = args[args.index("--resume") + 1] if "--resume" in args else None
     session = resumed or "bg" + uuid.uuid4().hex[:6]
-    stopped = open(os.environ["FAKE_AGENTS_FILE"] + ".stopped").read().splitlines() if resumed else []
-    name = args[args.index("--name") + 1] if "--name" in args else next(json.loads(line)["name"] for line in stopped if json.loads(line)["sessionId"] == resumed)
+    stopped = open(os.environ["FAKE_AGENTS_FILE"] + ".stopped").read().splitlines() if resumed and os.path.exists(os.environ["FAKE_AGENTS_FILE"] + ".stopped") else []
+    name = args[args.index("--name") + 1] if "--name" in args else next((json.loads(line)["name"] for line in stopped if json.loads(line)["sessionId"] == resumed), resumed)
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
     agents.append({{"sessionId": session, "name": name, "cwd": os.getcwd(), "status": "idle", "kind": "background", "pid": 1, "startedAt": 0}})
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps(agents))
@@ -6628,6 +6628,34 @@ def test_a_lead_that_ends_its_mission_in_its_terminal_stays_under_it_until_it_ta
         assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
         fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Fix the footer."))
         assert read_ended_missions(bridge) == []
+
+
+def test_you_resume_a_terminal_session_you_closed_back_onto_its_ended_mission(fleet, open_page):
+    web = start_led_mission(fleet)
+    for session in ("t2", "t3"):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("t2", "sign-in api", str(web), "idle"), ("t3", "sign-in docs", str(web), "idle"))
+    for session in ("t2", "t3"):
+        assert fleet.run_command("mission", "join", "Sign-in pages", session=session)[0] == 0
+    fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Write the docs page."}}, session="t3", project=web)
+    hooks = [start_orders_hook_before_bridge(fleet, session) for session in ("t2", "t3")]
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("sign-in docs")
+        assert bridge.end_mission(find_open_mission(bridge, "Sign-in pages")) == 200
+        for hook in hooks:
+            assert "The mission Sign-in pages ended" in fleet.read_order(hook)
+        fleet.send_hook(build_event("SessionEnd", session="t3", cwd=str(web)))
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("t2", "sign-in api", str(web), "idle"))
+        page.locator('[data-field="strip ended"]').click()
+        page.locator('#rows [data-field="ended-mission 1"]').click()
+        docs = page.locator('[data-field="ended t3"]')
+        expect_text(docs, "Closed")
+        docs.get_by_role("button", name="Resume sign-in docs").click()
+        [call] = fleet.read_background_calls()
+        assert call["args"][:4] == ["--bg", "--resume", "t3", "--"] and call["cwd"] == str(web)
+        bridge.wait_for_ship("t3")
+        assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "t3"])]
 
 
 def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended(fleet, open_page):
