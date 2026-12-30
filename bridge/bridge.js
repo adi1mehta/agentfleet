@@ -247,7 +247,7 @@ async function endMission(mission) {
   const response = await callBridge(`/api/missions/${mission.id}/end`, {}).catch(() => null);
   if (response && !response.ok && response.status !== 409) findElement("trouble").textContent = "The bridge refused that. Reload the page and try again.";
   leaveMission(null);
-  if (view.mission !== ENDED_KEY) view.mission = null;
+  view.mission = null;
   await refreshBridge();
 }
 

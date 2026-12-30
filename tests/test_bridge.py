@@ -6678,6 +6678,7 @@ def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_s
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         bridge.wait_for_ship("web-terminal")
+        assert bridge.send_request("/api/ships/bg0/dismiss", "POST", body={}) == 409
         for session in ("bg1", "bg2"):
             assert bridge.send_request(f"/api/ships/{session}/stop", "POST", body={}) == 200
         fleet.set_running_sessions()
@@ -6708,24 +6709,33 @@ def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_s
         page.get_by_role("button", name="Resume web-notes").click()
         bridge.wait_for_ship("web-notes")
         wait_for_ended_missions(bridge, [("web-crashed", ["web-crashed"])])
+        fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web), source="resume"))
+        fleet.set_running_sessions()
+        wait_for_ship_left(bridge, "bg1")
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id = 'bg1'", 86400)
+        assert read_ended_missions(bridge) == [("web-notes", ["web-notes"]), ("web-crashed", ["web-crashed"])]
 
 
 def test_an_open_mission_whose_ships_all_stopped_unexpectedly_waits_under_ended_until_you_end_it(fleet, open_page):
     web = start_led_mission(fleet)
-    fleet.send_hook(build_event("SessionStart", session="s3", cwd=str(web)))
-    assert fleet.run_command("mission", "Footer", session="s3")[0] == 0
-    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"), ("s3", "footer lead", str(web), "idle", "background"))
+    for session, mission in (("s3", "Footer"), ("t5", "Notes")):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
+        assert fleet.run_command("mission", mission, session=session)[0] == 0
+    fleet.set_running_sessions(
+        ("s1", "sign-in lead", str(web), "idle", "background"), ("s3", "footer lead", str(web), "idle", "background"), ("t5", "notes lead", str(web), "idle"),
+    )
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
         bridge.wait_for_ship("footer lead")
         assert bridge.send_request("/api/ships/s3/stop", "POST", body={}) == 200
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "s1")
-        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id IN ('s1', 's3')", 86400)
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id IN ('s1', 's3', 't5')", 86400)
         assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
         page.locator('[data-field="strip ended"]').click()
         page.locator('#rows [data-field="ended-mission 1"]').click()
         expect_text(page.locator("#card .kicker"), "Mission, every ship stopped")
+        assert page.get_by_role("button", name="Dismiss sign-in lead").count() == 0
         page.locator('[data-field="end-mission"]').click()
         expect_text(page.locator("#card .kicker"), "Mission, ended")
         page.locator('[data-field="end-mission"]').wait_for(state="detached")
