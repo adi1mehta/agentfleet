@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""The command sessions use to file, list and close steps only the user can do, to start, join and end missions, and for a lead to start workers."""
+"""The command sessions use to file, list and close steps only the user can do, to start, join and end missions, for a lead to start
+workers, and to start, stop and restart the bridge."""
 import argparse
 import os
 import re
 import shlex
+import signal
+import subprocess
 import sys
 import time
 
 # setup links this file into ~/.local/bin, so find the repo from the link's target.
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "bridge"))
 import fleet_log  # noqa: E402
 import waiting  # noqa: E402
 
@@ -25,8 +29,13 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
        agentfleet worker end '<worker>'
        agentfleet tell '<ship>' '<what to say>'
        agentfleet checklist '<link>'
-       agentfleet checklist close '<link>'"""
+       agentfleet checklist close '<link>'
+       agentfleet bridge start|stop|restart"""
 LINK = re.compile(r"https?://\S+")
+BRIDGE_PORT = os.environ.get("AGENTFLEET_BRIDGE_PORT", "1701")
+BRIDGE_ADDRESS = f"http://127.0.0.1:{BRIDGE_PORT}"
+# The bridge passes its own variables on to the sessions it starts, so it mustn't keep these of the session that started it.
+SESSION_VARIABLES = ("AGENTFLEET_MISSION", "AGENTFLEET_WORKER", "AGENTFLEET_SHIP")
 WAITING_FOR_RELEASE = re.compile(r"after\b[^:]*\breleased?\b", re.I)
 HELP = """Steps only the user can do. They wait under "Your steps" on the bridge until the user does or dismisses them.
 When the user does one, every session waiting on it gets an order to check it.
@@ -53,7 +62,11 @@ Claude Code session started in that repo, on the mission. Up to four run at once
 repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
 Workers' reports and questions about the work come to you at your next tool call, or once your turn ends; answer one with `agentfleet tell '<worker>' '<text>'`.
 It gets your words at its next tool call, or once it ends its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
-`agentfleet worker end '<worker>'`: the bridge stops it when its turn ends, which frees its place, and keeps its conversation and worktree."""
+`agentfleet worker end '<worker>'`: the bridge stops it when its turn ends, which frees its place, and keeps its conversation and worktree.
+
+`agentfleet bridge start` runs the bridge on its own, so closing the terminal or ending the session that started it leaves it running.
+It prints the pairing link and opens it in the default browser. `agentfleet bridge stop` stops it, and after pulling main,
+`agentfleet bridge restart` runs the new code."""
 
 
 def write_date(seconds):
@@ -259,9 +272,73 @@ def close_release_checklist(db, url):
     return 0 if closed else 1
 
 
+def find_port_holders():
+    """Each process listening on the bridge's port, with its command line."""
+    listening = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{BRIDGE_PORT}", "-sTCP:LISTEN"], capture_output=True, text=True).stdout.split()
+    return {int(pid): subprocess.run(["ps", "-o", "command=", "-p", pid], capture_output=True, text=True).stdout.strip() for pid in listening}
+
+
+def check_bridge_holders(holders):
+    """Whether only the bridge listens on its port, after saying which other program holds it."""
+    other = next((pid for pid, command in holders.items() if "bridge/serve.py" not in command), None)
+    if other:
+        name = subprocess.run(["ps", "-o", "comm=", "-p", str(other)], capture_output=True, text=True).stdout.strip()
+        print(f"Port {BRIDGE_PORT} is held by {os.path.basename(name) or 'another program'}, not the bridge.")
+    return other is None
+
+
+def start_bridge():
+    holders = find_port_holders()
+    if holders:
+        if not check_bridge_holders(holders):
+            return 1
+        print(f"The bridge already runs at {BRIDGE_ADDRESS}.")
+        return 0
+    home = fleet_log.find_fleet_home()
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    log_path = os.path.join(home, "bridge.log")
+    # Only its first two lines, the address and the pairing link, come back here; the log never holds the link.
+    with open(log_path, "w") as log:
+        bridge = subprocess.Popen(
+            [sys.executable, "-u", os.path.join(REPO, "bridge", "serve.py"), "--port", BRIDGE_PORT], cwd=REPO,
+            env={name: value for name, value in os.environ.items() if name not in SESSION_VARIABLES},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True,
+        )
+    lines = [bridge.stdout.readline() for _ in range(2)]
+    if all(lines):
+        print("".join(lines), end="")
+        return 0
+    bridge.wait()
+    with open(log_path) as log:
+        print("The bridge stopped before it was ready:", *log.read().strip().splitlines()[-5:], f"Everything it printed is in {log_path}.", sep="\n")
+    return 1
+
+
+def stop_bridge():
+    holders = find_port_holders()
+    if not holders:
+        print(f"No bridge runs at {BRIDGE_ADDRESS}.")
+        return 0
+    if not check_bridge_holders(holders):
+        return 1
+    for pid in holders:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.time() + 10
+    while find_port_holders():
+        if time.time() > deadline:
+            print("The bridge didn't stop within 10 seconds.")
+            return 1
+        time.sleep(0.1)
+    print("Stopped the bridge.")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog="agentfleet", usage=USAGE, description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("step", "steps", "mission", "missions", "worker", "tell", "checklist"), help=argparse.SUPPRESS)
+    parser.add_argument("command", choices=("step", "steps", "mission", "missions", "worker", "tell", "checklist", "bridge"), help=argparse.SUPPRESS)
     parser.add_argument("words", nargs="*", help=argparse.SUPPRESS)
     parser.add_argument("--how", default="", help=argparse.SUPPRESS)
     parser.add_argument("--check", default="", help=argparse.SUPPRESS)
@@ -294,6 +371,10 @@ def main():
         parser.error("a release checklist takes its link, after close to close it")
     if len(words[0] if words else "") > 200 and arguments.command != "checklist":
         parser.error("a title has at most 200 characters")
+    if arguments.command == "bridge" and words not in (["start"], ["stop"], ["restart"]):
+        parser.error("bridge takes start, stop or restart")
+    if arguments.command == "bridge":
+        return {"start": start_bridge, "stop": stop_bridge, "restart": lambda: stop_bridge() or start_bridge()}[words[0]]()
 
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
     db = fleet_log.open_log()
