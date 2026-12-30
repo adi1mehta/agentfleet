@@ -31,7 +31,7 @@ ADDED_COLUMNS = (
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
-    ("ships", "bridge_stopped_at", "REAL"), ("ships", "dismissed_at", "REAL"),
+    ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS ships (
     background TEXT,
     session_kind TEXT,
     changes_left INTEGER,
-    bridge_stopped_at REAL,
+    expected_stop_at REAL,
     dismissed_at REAL,
     updated_at REAL NOT NULL
 );
@@ -1251,7 +1251,7 @@ def list_missions(db, ended_since=None):
     for row in db.execute(
         f"SELECT missions.id, missions.name, lead, COALESCE(leads.name, NULLIF(substr(lead, 1, 8), ''), '{STARTING_LEAD}') AS lead_name, ended_at, members.session_id,"
         " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running, ships.status_since, ships.repo,"
-        " ships.changes_left, ships.session_kind, ships.bridge_stopped_at, members.session_id IN (SELECT session_id FROM workers) AS worker"
+        " ships.changes_left, ships.session_kind, ships.expected_stop_at, members.session_id IN (SELECT session_id FROM workers) AS worker"
         " FROM missions JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
         " LEFT JOIN ships AS leads ON leads.session_id = lead WHERE ended_at IS NULL OR ended_at >= ? ORDER BY missions.id, joined_at",
         (float("inf") if ended_since is None else ended_since,),
@@ -1260,7 +1260,7 @@ def list_missions(db, ended_since=None):
         mission["members"].append({
             "session_id": row["session_id"], "ship": row["ship"], "running": bool(row["running"]), "left_at": None if row["running"] else row["status_since"],
             "repo": row["repo"] or "unknown", "changes_left": row["changes_left"], "kind": row["session_kind"],
-            "bridge_stopped_at": row["bridge_stopped_at"], "worker": bool(row["worker"]),
+            "expected_stop_at": row["expected_stop_at"], "worker": bool(row["worker"]),
         })
     return list(missions.values())
 
@@ -1279,7 +1279,7 @@ def list_shown_missions(db):
 
 
 def check_unexpected_stop(member):
-    return member["kind"] == "background" and member["bridge_stopped_at"] is None
+    return member["kind"] == "background" and member["expected_stop_at"] is None
 
 
 def list_ended_missions(db):
@@ -1305,7 +1305,7 @@ def list_ended_lone_ships(db):
     a terminal you closed stays unlisted."""
     rows = db.execute(
         "SELECT session_id, COALESCE(name, substr(session_id, 1, 8)) AS ship, COALESCE(repo, 'unknown') AS repo, 0 AS worker, changes_left, status_since FROM ships"
-        " WHERE status = 'left' AND session_kind = 'background' AND dismissed_at IS NULL AND (status_since >= ? OR bridge_stopped_at IS NULL)"
+        " WHERE status = 'left' AND session_kind = 'background' AND dismissed_at IS NULL AND (status_since >= ? OR expected_stop_at IS NULL)"
         " AND session_id NOT IN (SELECT session_id FROM mission_members)"
         " ORDER BY status_since", (find_day_start(time.time()),),
     )

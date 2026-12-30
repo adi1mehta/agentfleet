@@ -34,7 +34,9 @@ COMMAND = REPO / "bin" / "agentfleet"
 FAKE_CLAUDE = f"""#!{sys.executable}
 import fcntl, json, os, subprocess, sys, time, uuid
 if sys.argv[1:2] == ["agents"]:
-    sys.stdout.write(open(os.environ["FAKE_AGENTS_FILE"]).read())
+    finished = os.environ["FAKE_AGENTS_FILE"] + ".finished"
+    extra = json.load(open(finished)) if "--all" in sys.argv and os.path.exists(finished) else []
+    sys.stdout.write(json.dumps(json.load(open(os.environ["FAKE_AGENTS_FILE"])) + extra))
     sys.stdout.flush()
     time.sleep(float(os.environ["FAKE_CLAUDE_SECONDS"]))
     sys.exit()
@@ -157,6 +159,14 @@ class Fleet:
         self.agents_file.write_text(json.dumps([
             {"sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": kind[0] if kind else "interactive", "pid": 1, "startedAt": 0}
             for sid, name, cwd, status, *kind in sessions
+        ]))
+
+    def park_sessions(self, *session_ids):
+        """Have Claude Code stop idle sessions' processes, as it does after an hour, listing them only with --all."""
+        agents = json.loads(self.agents_file.read_text())
+        self.agents_file.write_text(json.dumps([agent for agent in agents if agent["sessionId"] not in session_ids]))
+        Path(f"{self.agents_file}.finished").write_text(json.dumps([
+            {**agent, "status": None, "state": "done", "pid": None} for agent in agents if agent["sessionId"] in session_ids
         ]))
 
     def describe_pull_request(self, number, title, **fields):
@@ -6669,12 +6679,12 @@ def wait_for_ended_missions(bridge, expected):
 
 def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_stopped_on_purpose_for_the_day(fleet, open_page):
     web = fleet.open_repo("web", "old1")
-    for session in ("bg0", "bg1", "bg2", "t1"):
+    for session in ("bg0", "bg1", "bg2", "bg3", "t1"):
         fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
     fleet.write_transcript({"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Note the open bugs."}}, session="bg1", project=web)
     fleet.set_running_sessions(
         ("bg0", "web-crashed", str(web), "idle", "background"), ("bg1", "web-notes", str(web), "idle", "background"),
-        ("bg2", "web-old", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"),
+        ("bg2", "web-old", str(web), "idle", "background"), ("bg3", "web-parked", str(web), "idle", "background"), ("t1", "web-terminal", str(web), "idle"),
     )
     fleet.end_turn("Three bugs are open.", session="bg1", cwd=str(web))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
@@ -6683,10 +6693,13 @@ def test_a_background_ship_nobody_stopped_waits_under_ended_on_any_day_and_one_s
         assert bridge.send_request("/api/ships/bg0/dismiss", "POST", body={}) == 409
         for session in ("bg1", "bg2"):
             assert bridge.send_request(f"/api/ships/{session}/stop", "POST", body={}) == 200
+        fleet.park_sessions("bg3")
+        wait_for_ship_left(bridge, "bg3")
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "bg0")
         wait_for_ship_left(bridge, "t1")
-        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id IN ('bg0', 'bg2')", 86400)
+        assert read_ended_missions(bridge) == [(name, [name]) for name in ("web-notes", "web-old", "web-parked", "web-crashed")]
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ? WHERE session_id IN ('bg0', 'bg2', 'bg3')", 86400)
         assert read_ended_missions(bridge) == [("web-crashed", ["web-crashed"]), ("web-notes", ["web-notes"])]
         assert [message["text"] for message in bridge.read_fleet()["messages"]] == ["Three bugs are open."]
         ended = page.locator('[data-field="strip ended"]')
