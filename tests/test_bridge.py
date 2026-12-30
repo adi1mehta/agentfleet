@@ -7033,6 +7033,24 @@ def test_a_lead_on_a_mission_that_ends_stays_on_it_untold_and_unlisted(fleet):
         assert read_missions(bridge) == [("Billing", "s3", ["s3", "s2", "s1"])]
 
 
+def test_a_lead_of_two_missions_that_ends_one_in_its_terminal_hears_when_the_other_ends(fleet):
+    web = start_led_mission(fleet)
+    fleet.send_hook(build_event("SessionStart", session="s2", cwd=str(web)))
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("s2", "sign-in api", str(web), "idle"))
+    assert fleet.run_command("mission", "join", "Sign-in pages", session="s2")[0] == 0
+    assert fleet.run_command("mission", "Billing")[0] == 0
+    api = start_orders_hook_before_bridge(fleet, "s2")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in api")
+        assert fleet.run_command("mission", "end")[0] == 0
+        assert read_ended_missions(bridge) == []
+        fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Check the sign-in copy."))
+        assert bridge.end_mission(find_open_mission(bridge, "Sign-in pages")) == 200
+        assert "The mission Sign-in pages ended" in fleet.read_order(api)
+        assert "The mission Sign-in pages ended" in (fleet.finish_tool(session="s1") or "")
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in api", "sign-in lead"])]
+
+
 def test_an_order_you_send_while_you_stop_a_ship_comes_back_not_taken(fleet):
     web = start_led_mission(fleet)
     fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))

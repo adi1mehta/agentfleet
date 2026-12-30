@@ -1197,7 +1197,7 @@ def end_mission(db, mission_id, ender=None):
         return False
     # A lead that moved to a mission that ended first is back on the one it leads, so this end reaches it.
     db.execute(
-        "UPDATE mission_members SET mission_id = ? WHERE session_id = (SELECT lead FROM missions WHERE id = ?)"
+        "UPDATE mission_members SET mission_id = ?, told_at = NULL WHERE session_id = (SELECT lead FROM missions WHERE id = ?)"
         " AND mission_id IN (SELECT id FROM missions WHERE ended_at IS NOT NULL)", (mission_id, mission_id),
     )
     # Every member, since one missed read can mark a running session left; not a lead in a terminal that ended it, or one leading another mission.
@@ -1206,9 +1206,10 @@ def end_mission(db, mission_id, ender=None):
         " AND NOT EXISTS (SELECT 1 FROM missions WHERE lead = mission_members.session_id AND ended_at IS NULL)"
         " AND (session_id != ? OR session_id IN (SELECT session_id FROM ships WHERE session_kind = 'background'))", (time.time(), mission_id, ender or ""),
     )
-    # A lead in a terminal that ended its mission knows it did.
+    # A lead in a terminal that ended its mission knows it did; one leading another open mission stays on this one until that one ends.
     db.execute(
-        "UPDATE mission_members SET told_at = ? WHERE mission_id = ? AND session_id = ? AND ending_at IS NULL", (time.time(), mission_id, ender or ""),
+        "UPDATE mission_members SET told_at = ? WHERE mission_id = ? AND session_id = ? AND ending_at IS NULL"
+        " AND NOT EXISTS (SELECT 1 FROM missions WHERE lead = mission_members.session_id AND ended_at IS NULL)", (time.time(), mission_id, ender or ""),
     )
     return True
 
