@@ -47,8 +47,8 @@ ENDED_MISSION_INTRODUCTION = (
     "It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
 )
 SHIP_NEWS_INTRODUCTION = (
-    "Notice from the bridge about the ships on the mission you lead. Nobody typed this: the bridge sent it after the user added or moved a ship "
-    "on the bridge. It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
+    "Notice from the bridge about the ships on the mission you lead. Nobody typed this: the bridge sent it after something changed for "
+    "one of them. It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
 )
 MOVE_NOTICE_INTRODUCTION = (
     "Notice from the bridge. Nobody typed this: the bridge sent it after the user moved this session onto a mission on the bridge. "
@@ -63,7 +63,7 @@ NOTICE_LABELS = {
     NOTICE_INTRODUCTION: "The bridge said a pull request merged or closed", FIX_NOTICE_INTRODUCTION: "The bridge said a pull request's checks failed or it conflicts",
     STEP_NOTICE_INTRODUCTION: "The bridge said a step it waited on was closed",
     WORKER_NEWS_INTRODUCTION: "The bridge passed on news of the mission's workers", TELL_INTRODUCTION: "The mission's lead sent a message",
-    ENDED_MISSION_INTRODUCTION: "The bridge said the mission ended", SHIP_NEWS_INTRODUCTION: "The bridge said you added or moved a ship",
+    ENDED_MISSION_INTRODUCTION: "The bridge said the mission ended", SHIP_NEWS_INTRODUCTION: "The bridge sent news of the mission's ships",
     MOVE_NOTICE_INTRODUCTION: "The bridge said you moved it onto a mission",
 }
 ORDER = re.compile(

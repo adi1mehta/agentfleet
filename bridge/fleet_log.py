@@ -455,6 +455,16 @@ def forget_awaited_updates(db, session_id, ids=None, before=None):
 def return_orders(db, session_id):
     """Keep every order sent until now from running, so none starts in a session you resume or uses itself up on an API error."""
     save_ship(db, session_id, orders_returned_at=time.time())
+    return_tells(db, session_id)
+
+
+def return_tells(db, session_id):
+    """Give each lead back what it told a session that never took it; it is then as good as told, so the session doesn't wait for it."""
+    ship = db.execute("SELECT COALESCE(name, substr(session_id, 1, 8)) AS name, COALESCE(repo, 'unknown') AS repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+    for tell in db.execute("SELECT * FROM tells WHERE session_id = ? AND told_at IS NULL ORDER BY id", (session_id,)).fetchall():
+        db.execute("UPDATE tells SET told_at = ? WHERE id = ?", (time.time(), tell["id"]))
+        add_ship_notice(db, tell["sender"], f"{ship['name']} ({ship['repo']}) never got your message: an API error ended its turn, or it stopped or restarted, before it could take it."
+                        f" If it still applies, send it again with agentfleet tell.\n{quote_lines(tell['text'])}")
 
 
 def describe_order(db, order):
@@ -1048,6 +1058,8 @@ def find_led_mission(db, session_id):
 
 def start_mission(db, session_id, name, leading=True):
     """Start a mission that you lead, or join the open one by that name, and return it."""
+    if leading:
+        end_unlisted_mission(db, name)
     if not find_open_mission(db, name):
         db.execute("INSERT INTO missions (name, lead, started_at) VALUES (?, ?, ?)", (name, session_id, time.time()))
     mission = find_open_mission(db, name)
@@ -1060,6 +1072,7 @@ def start_mission(db, session_id, name, leading=True):
 
 def add_mission(db, name, repos, lead_folder, lead_prompt):
     """A mission the bridge starts: it has no lead until its lead's session starts and claims it."""
+    end_unlisted_mission(db, name)
     return db.execute(
         "INSERT INTO missions (name, lead, repos, lead_folder, lead_prompt, started_at) VALUES (?, '', ?, ?, ?, ?)",
         (name, json.dumps(repos), lead_folder, lead_prompt, time.time()),
@@ -1252,6 +1265,14 @@ def end_mission(db, mission_id, ender=None):
         " AND NOT EXISTS (SELECT 1 FROM missions WHERE lead = mission_members.session_id AND ended_at IS NULL)", (time.time(), mission_id, ender or ""),
     )
     return True
+
+
+def end_unlisted_mission(db, name):
+    """End the open mission by that name when the bridge lists it nowhere, so nobody could end it there to free the name."""
+    mission = find_open_mission(db, name)
+    if mission and mission["lead"] and not check_ship_running(db, mission["lead"]):
+        if mission["id"] not in {listed["id"] for listed in [*list_shown_missions(db), *list_ended_missions(db)]}:
+            end_mission(db, mission["id"])
 
 
 def reopen_mission(db, session_id):
@@ -1522,7 +1543,7 @@ def list_untold_tells(db, session_id=None):
     return db.execute(
         "SELECT tells.*, COALESCE(senders.name, substr(sender, 1, 8)) AS sender_name FROM tells JOIN ships ON ships.session_id = tells.session_id"
         " LEFT JOIN ships AS senders ON senders.session_id = sender WHERE told_at IS NULL AND ships.orders_hook IS NOT NULL AND ships.status != 'left'"
-        " AND tells.created_at >= COALESCE(ships.orders_returned_at, 0) AND sender IN (SELECT lead FROM missions JOIN mission_members ON mission_id = missions.id"
+        " AND sender IN (SELECT lead FROM missions JOIN mission_members ON mission_id = missions.id"
         " WHERE mission_members.session_id = tells.session_id AND ended_at IS NULL)"
         " AND (? IS NULL OR tells.session_id = ?) ORDER BY tells.id", (session_id, session_id),
     ).fetchall()
