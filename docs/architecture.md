@@ -45,7 +45,7 @@ The repo is public, so the prime directives, skills and docs use neutral example
 | `wait-for-bridge-answer.py` | `PermissionRequest`, with a one-day timeout | Waits while the picker or permission prompt stays open, asking the bridge every half second for your answer to that exact request; prints the answer as Claude Code's decision, or nothing once the prompt is answered in the terminal or dismissed, or its session ends |
 | `wait-for-bridge-orders.py` | `SessionStart` and `UserPromptSubmit`, in the background (`asyncRewake`), with a 23-day timeout | Waits for an order, asking the bridge every second, and starts a turn with it by exiting 2 |
 | `check-code-style.py` | `PostToolUse` on `Bash` | After a `git commit`, reports the branch's comment ratio and new names against `rules/code.md` |
-| `list-merged-worktrees.py` | `UserPromptSubmit` | When the prompt says "merged", lists worktrees and branches whose pull request merged; extra folders to search go in `~/.agentfleet/repo-globs` |
+| `list-merged-worktrees.py` | `UserPromptSubmit` | When you say "merged", in the terminal or on the bridge, or the bridge says a pull request merged, lists worktrees and branches whose pull request merged; extra folders to search go in `~/.agentfleet/repo-globs` |
 | `remind-after-compaction.py` | `SessionStart` after a compaction | Puts the writing section of the prime directives and `rules/code.md` back in front of Claude |
 
 ## The bridge reads the fleet log and keeps your answers in memory

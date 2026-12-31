@@ -70,6 +70,7 @@ ORDER = re.compile(
     rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
     r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
+WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
 BETWEEN_TOOLS_INTRODUCTIONS = "|".join(map(re.escape, (ORDER_BETWEEN_TOOLS_INTRODUCTION, *NOTICE_LABELS)))
 # One hook can add an order and a notice after the same tool call; the order comes first and reads as yours.
 ORDER_BETWEEN_TOOLS = re.compile(rf"({BETWEEN_TOOLS_INTRODUCTIONS})\s*(.*?)\s*(?=(?:{BETWEEN_TOOLS_INTRODUCTIONS})|\Z)", re.S)
