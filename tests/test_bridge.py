@@ -580,6 +580,9 @@ def write_tool_result(content, **fields):
     (["gh", "pr", "view", "42", "43", "--json", "url"], "accepts at most 1 arg(s), received 2"),
     (["gh", "pr", "view", "--repo", "acme/api", "--json", "url", "--"], "argument required when using the --repo flag"),
     (["gh", "pr", "view", "42", "--jq", ".url"], "cannot use `--jq` without specifying `--json`"),
+    (["gh", "pr", "list", "--limit", "0"], "invalid value for --limit: 0"),
+    (["gh", "pr", "list", "--state", "mergd"], 'invalid argument "mergd" for "-s, --state" flag'),
+    (["gh", "pr", "list", "42"], 'unknown argument "42"'),
 ])
 def test_the_stand_ins_refuse_what_the_real_programs_refuse(fleet, command, error):
     refused = subprocess.run([fleet.bin_dir / command[0], *command[1:]], env=fleet.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)

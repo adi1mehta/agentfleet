@@ -103,6 +103,25 @@ GH_PR_VIEW = """
 --help
 -R, --repo <[HOST/]OWNER/REPO>
 """
+GH_PR_LIST = """
+--app <string>
+-a, --assignee <string>
+-A, --author <string>
+-B, --base <string>
+-d, --draft
+-H, --head <string>
+-q, --jq <expression>
+--json <fields>
+-l, --label <strings>
+-L, --limit <int>
+-S, --search <query>
+-s, --state <string>
+-t, --template <string>
+-w, --web
+--help
+-R, --repo <[HOST/]OWNER/REPO>
+"""
+GH_PR_STATES = ("open", "closed", "merged", "all")
 GH_PR_FIELDS = """
 additions assignees author autoMergeRequest baseRefName baseRefOid body changedFiles closed closedAt closingIssuesReferences comments commits
 createdAt deletions files fullDatabaseId headRefName headRefOid headRepository headRepositoryOwner id isCrossRepository isDraft labels
@@ -171,9 +190,10 @@ def check_claude_arguments(args):
 def check_gh_arguments(args):
     if args[:1] != ["pr"]:
         sys.exit(f'unknown command "{"".join(args[:1])}" for "gh"')
-    if args[1:2] != ["view"]:
+    if args[1:2] not in (["view"], ["list"]):
         sys.exit(f'unknown command "{"".join(args[1:2])}" for "gh pr", or one the stand-in for gh doesn\'t do')
-    options, operands, given, args = read_options(GH_PR_VIEW), [], {}, args[2:]
+    lists = args[1] == "list"
+    options, operands, given, args = read_options(GH_PR_LIST if lists else GH_PR_VIEW), [], {}, args[2:]
     while args:
         arg = args.pop(0)
         if arg == "--":
@@ -195,6 +215,12 @@ def check_gh_arguments(args):
         elif not kind and equals and value not in ("true", "false"):
             sys.exit(f'invalid argument "{value}" for "{line}" flag: must be true or false')
         given[re.search(r"--(\w+)", line)[1]] = value
+    if lists and operands:
+        sys.exit(f'unknown argument "{operands[0]}"')
+    if lists and not re.fullmatch(r"[1-9]\d*", given.get("limit", "30")):
+        sys.exit(f"invalid value for --limit: {given['limit']}")
+    if lists and given.get("state", "open") not in GH_PR_STATES:
+        sys.exit(f'invalid argument "{given["state"]}" for "-s, --state" flag: valid values are {{{"|".join(GH_PR_STATES)}}}')
     if len(operands) > 1:
         sys.exit(f"accepts at most 1 arg(s), received {len(operands)}")
     unknown = [field for field in given.get("json", "").split(",") if field and field not in GH_PR_FIELDS]
@@ -205,5 +231,5 @@ def check_gh_arguments(args):
             sys.exit(f"cannot use `--{name}` without specifying `--json`")
     if "web" in given and "json" in given:
         sys.exit("cannot use `--web` with `--json`")
-    if "repo" in given and not operands:
+    if "repo" in given and not operands and not lists:
         sys.exit("argument required when using the --repo flag")
