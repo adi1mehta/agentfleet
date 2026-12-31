@@ -61,7 +61,7 @@ A mission groups the sessions working on one piece of work, so the bridge shows 
   the mission's sessions that run in the background, the lead's too, once each one's turn ends, and tells the ones in a terminal.
 - A session is on one mission at a time. It stays on it when it exits and resumes, until the mission ends.
 
-A mission's lead splits the work. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
+A mission's lead splits the work. A session on no mission that asks for a worker starts one, named after itself, and leads it. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
 Claude Code session started in that repo, given by its name or its path, on the mission. Up to four run at once in the mission's repos; past that, or in another
 repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
 Workers' reports and questions about the work come to you at your next tool call, or once your turn ends; answer one with `agentfleet tell '<worker>' '<text>'`.
@@ -214,9 +214,12 @@ def join_mission(db, session_id, name):
 
 
 def ask_for_worker(db, session_id, repo, task):
-    mission = fleet_log.find_led_mission(db, session_id)
-    if not mission:
-        print("Only a mission's lead asks for workers. If you lead one, run `agentfleet mission '<name>'` first.")
+    led, joined = fleet_log.find_led_mission(db, session_id), fleet_log.find_ship_mission(db, session_id)
+    if joined and not led:
+        print(f"Only a mission's lead asks for workers. {joined['lead_name']} leads {joined['name']}, which this session is on.")
+        return 1
+    if not led and fleet_log.check_mission_ending(db, session_id):
+        print("Your mission ended, so no worker starts. Finish your turn.")
         return 1
     folders = fleet_log.list_repo_folders(db)
     if repo not in folders:
@@ -225,6 +228,12 @@ def ask_for_worker(db, session_id, repo, task):
     if repo not in folders:
         print(f"Claude Code hasn't run in a repo called {repo} on this machine, so no worker can start there. It has run in: {', '.join(folders)}.")
         return 1
+    mission, refusal = fleet_log.lead_own_mission(db, session_id) if not led else (led, None)
+    if refusal:
+        print(refusal)
+        return 1
+    if not led:
+        print(f"You lead the mission {mission['name']} now. Once its work is done, run `agentfleet mission end`.")
     request_id = fleet_log.add_worker_request(db, session_id, mission["id"], repo, task)
     # The bridge decides the request in its own write.
     db.commit()

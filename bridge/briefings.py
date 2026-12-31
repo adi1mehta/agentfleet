@@ -88,10 +88,6 @@ def call_model(prompt, rules, *flags):
     return answer.get("structured_output") or result
 
 
-def name_mission_subject(mission_id):
-    return f"mission:{mission_id}"
-
-
 def find_mission_id(subject):
     return int(subject.removeprefix("mission:")) if subject.startswith("mission:") else None
 
@@ -101,7 +97,7 @@ def list_subjects(db):
     missions = fleet_log.list_shown_missions(db)
     on_missions = {session_id for mission in missions + fleet_log.list_starting_missions(db) for session_id in mission["ships"]}
     ships = [row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE status != 'left' ORDER BY rowid") if row["session_id"] not in on_missions]
-    return ships + [name_mission_subject(mission["id"]) for mission in missions]
+    return ships + [fleet_log.name_mission_subject(mission["id"]) for mission in missions]
 
 
 def list_subject_sessions(db, subject):
@@ -371,7 +367,7 @@ def read_day(db, now):
         "SELECT session_id, joined_at FROM mission_members JOIN missions ON missions.id = mission_id WHERE ended_at IS NULL"
     ).fetchall())
     subjects = [row["session_id"] for row in db.execute("SELECT session_id FROM ships ORDER BY rowid")]
-    subjects += [name_mission_subject(row["id"]) for row in db.execute("SELECT id FROM missions WHERE ended_at IS NULL ORDER BY id")]
+    subjects += [fleet_log.name_mission_subject(row["id"]) for row in db.execute("SELECT id FROM missions WHERE ended_at IS NULL ORDER BY id")]
     ships = []
     for subject in subjects:
         briefing = read_briefing(db, subject)

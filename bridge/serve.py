@@ -56,7 +56,7 @@ SHIP_ACTION_PATH = re.compile(r"^/api/ships/([\w-]+)/(stop|resume|dismiss)$")
 STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing|retry)$")
-SHIPS_PATH = re.compile(r"^/api/missions/(\d{1,15})/ships$")
+SHIPS_PATH = re.compile(r"^/api/(?:missions/(\d{1,15})|ships/([\w-]+))/ships$")
 SHIP_START_PATH = re.compile(r"^/api/ship-starts/(\d{1,15})/dismiss$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 PICTURE_EXTENSIONS = {extension: kind for kind, extension in PICTURE_TYPES.items()}
@@ -781,8 +781,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         elif MISSION_PATH.match(self.path):
             self.change_mission(*MISSION_PATH.match(self.path).groups())
         elif SHIPS_PATH.match(self.path):
-            mission_id = int(SHIPS_PATH.match(self.path).group(1))
-            self.bring_ship(mission_id, body["session_id"]) if "session_id" in body else self.add_ship(mission_id, body)
+            mission_id, lead = SHIPS_PATH.match(self.path).groups()
+            add = self.bring_ship if "session_id" in body else self.add_ship
+            add(mission_id and int(mission_id), lead, body)
         elif SHIP_START_PATH.match(self.path):
             db = fleet_log.open_log()
             with db:
@@ -941,7 +942,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
     def change_mission(self, mission_id, change):
         if change == "briefing":
-            self.server.briefings.ask_update(briefings.name_mission_subject(mission_id))
+            self.server.briefings.ask_update(fleet_log.name_mission_subject(mission_id))
             self.send_body(202, "text/plain", b"asked")
             return
         db = fleet_log.open_log()
@@ -958,34 +959,54 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db.close()
         self.send_body(200 if ended else 409, "text/plain", b"ended" if ended else b"not open")
 
-    def add_ship(self, mission_id, body):
+    def find_ships_mission(self, db, mission_id, lead):
+        """The open mission a ship goes on, or None and why not; a session on none starts one that it leads."""
+        if mission_id:
+            mission = fleet_log.find_led_open_mission(db, mission_id)
+            return mission, None if mission else "That mission isn't open with its lead."
+        led = fleet_log.find_led_mission(db, lead)
+        mission, refusal = fleet_log.lead_own_mission(db, lead)
+        if mission and not led:
+            fleet_log.add_lead_notice(db, mission)
+        return mission, refusal
+
+    def add_ship(self, mission_id, lead, body):
         repo, what, attachments = (body.get(key) for key in ("repo", "what", "attachments"))
         db = fleet_log.open_log()
-        mission, known = fleet_log.find_led_open_mission(db, mission_id), {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
+        known = {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
         valid = (
             isinstance(repo, str) and repo in known and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
             and isinstance(attachments or [], list) and all(isinstance(path, str) and check_attachment(path) for path in attachments or [])
         )
-        if valid and mission:
-            with db:
-                # Two ships added at once would both read the last name before either takes the next one.
-                db.execute("BEGIN IMMEDIATE")
-                start = fleet_log.add_ship_start(db, mission_id, known[repo], what.strip())
+        if not valid:
+            db.close()
+            self.send_body(400, "text/plain", b"bad request")
+            return
+        with db:
+            # Two ships added at once would both read the last name, or find no mission, before either takes its own.
+            db.execute("BEGIN IMMEDIATE")
+            mission, refusal = self.find_ships_mission(db, mission_id, lead)
+            start = mission and fleet_log.add_ship_start(db, mission["id"], known[repo], what.strip())
         db.close()
-        if not (valid and mission):
-            self.send_body(400 if not valid else 409, "text/plain", b"bad request" if not valid else b"not an open mission with its lead")
+        if refusal:
+            self.send_body(409, "text/plain", refusal.encode())
             return
         prompt = attach_screenshots(SHIP_PROMPT.format(what=what.strip(), mission=mission["name"], lead=mission["lead_name"]), attachments or [])
         threading.Thread(target=start_session, args=("ship", start["id"], start["name"], repo, prompt), daemon=True).start()
         self.send_json(200, start)
 
-    def bring_ship(self, mission_id, session_id):
+    def bring_ship(self, mission_id, lead, body):
+        session_id = body["session_id"]
         if not isinstance(session_id, str):
             self.send_body(400, "text/plain", b"bad request")
             return
         db = fleet_log.open_log()
         with db:
-            refusal = fleet_log.bring_ship(db, session_id, mission_id)
+            db.execute("BEGIN IMMEDIATE")
+            mission, refusal = self.find_ships_mission(db, mission_id, lead)
+            refusal = refusal or fleet_log.bring_ship(db, session_id, mission["id"])
+            if refusal:
+                db.rollback()
         if not refusal:
             # The leads take their lines at once; the session you brought only at its next tool call or prompt.
             self.server.orders.add_notices(fleet_log.list_notice_sessions(db))

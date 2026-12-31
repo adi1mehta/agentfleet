@@ -42,7 +42,8 @@ Existing code is not evidence of the standard.
 - **When I say you lead a mission,** run `agentfleet mission '<name>'` and tell each
   session you hand work to to run `agentfleet mission join '<name>'`, so the bridge
   shows them together and writes one briefing for all of them. Once its work is
-  done, run `agentfleet mission end`.
+  done, run `agentfleet mission end`. When I ask you to start ships or workers, use
+  `agentfleet worker`, which makes you the lead if you're on no mission.
 - **Each repo speaks for itself.** Its code, docs, PRs and config don't name another
   repo or product, or say they copy one; what I tell you about other repos is
   context. Fail: PR bodies citing a sibling repo; a line about our hosting in a
