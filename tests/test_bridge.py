@@ -4978,7 +4978,7 @@ def test_an_address_in_a_step_shows_the_site_it_opens(fleet, open_page, written,
     ("1. Open the dashboard\n2. Run `log 1. 3. old`\n3. Delete version 1.2", None, ["Open the dashboard", "Run\nlog 1. 3. old\nCopy", "Delete version 1.2"]),
     ("Open page 1. Then delete the key.", "Open page 1. Then delete the key.", []),
 ])
-def test_numbered_parts_of_a_step_show_as_a_list(fleet, open_page, how, before, parts):
+def test_numbered_parts_show_as_list(fleet, open_page, how, before, parts):
     start_two_ships(fleet)
     fleet.file_step(how=how)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
