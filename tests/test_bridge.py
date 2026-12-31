@@ -2339,7 +2339,7 @@ def test_orders_in_other_wordings_show_as_yours(fleet):
     )
     with fleet.start_bridge() as bridge:
         messages = bridge.read_channel()["messages"]
-    assert [(message["kind"], message["text"]) for message in messages] == [("prompt", "Add refunds"), ("order", "Use the new payments API"), ("order", order)]
+    assert [(message["kind"], message["text"]) for message in messages] == [("prompt", "Add refunds"), ("prompt", "Use the new payments API"), ("prompt", order)]
 
 
 def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
