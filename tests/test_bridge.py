@@ -7278,6 +7278,7 @@ def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fle
 
 def test_a_lead_names_a_workers_repo_by_its_path(fleet):
     web = start_led_mission(fleet)
+    fleet.env["HOME"] = str(fleet.tmp_path)
     unknown = fleet.tmp_path / "elsewhere" / "web"
     (unknown / ".git").mkdir(parents=True)
     with fleet.start_bridge() as bridge:
@@ -7288,8 +7289,10 @@ def test_a_lead_names_a_workers_repo_by_its_path(fleet):
         # The folder of a worktree in it, where a lead often sits, names the same repo.
         status, printed = fleet.run_command("worker", str(web / ".claude" / "worktrees" / "footer"), "Fix the footer.")
         assert status == 0 and "Starting web-worker-2 at web." in printed
-        bridge.wait_for_ship("web-worker-2")
-        assert [call["cwd"] for call in fleet.read_background_calls(2)] == [str(web)] * 2
+        for number, path in ((3, "~/projects/web"), (4, "projects/web")):
+            assert f"Starting web-worker-{number} at web." in fleet.run_command("worker", path, "Fix the footer.")[1]
+        bridge.wait_for_ship("web-worker-4")
+        assert [call["cwd"] for call in fleet.read_background_calls(4)] == [str(web)] * 4
 
 
 def test_only_a_missions_lead_asks_for_workers_and_only_in_a_repo_claude_code_ran_in(fleet):

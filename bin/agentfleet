@@ -214,7 +214,9 @@ def ask_for_worker(db, session_id, repo, task):
         print("Only a mission's lead asks for workers. If you lead one, run `agentfleet mission '<name>'` first.")
         return 1
     folders = fleet_log.list_repo_folders(db)
-    repo = next((name for name, folder in folders.items() if folder == fleet_log.find_repo_folder(repo)), repo)
+    if repo not in folders:
+        path = fleet_log.find_repo_folder(os.path.abspath(os.path.expanduser(repo)))
+        repo = next((name for name, folder in folders.items() if folder == path), repo)
     if repo not in folders:
         print(f"Claude Code hasn't run in a repo called {repo} on this machine, so no worker can start there. It has run in: {', '.join(folders)}.")
         return 1
