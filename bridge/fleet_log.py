@@ -326,7 +326,8 @@ def describe_turn(db, session_id):
 
 def add_report(db, session_id, text, options):
     """Add a turn's report, with when its turn began; an update to a pull request takes the card of the ship's older update to it."""
-    ship = read_ship(db, session_id)
+    # A ship marked as left still counts: one list of sessions can miss it.
+    ship = db.execute("SELECT turn_started_at FROM ships WHERE session_id = ?", (session_id,)).fetchone()
     started = ship["turn_started_at"] if ship else None
     if not (options or {}).get("pull_requests"):
         options, started = inherit_updates(db, session_id, text, options, started)
