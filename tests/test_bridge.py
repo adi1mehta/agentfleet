@@ -6187,8 +6187,8 @@ def test_a_lead_in_its_turn_hears_its_workers_report_at_its_next_tool_call(fleet
         assert news.startswith(transcript.WORKER_NEWS_INTRODUCTION)
 
 
-def wait_for_start_to_join(fleet, table, session, count=1):
-    """Wait until the bridge ties the session, or `count` sessions, to what it was started for."""
+def wait_for_joined_sessions(fleet, table, session, count=1):
+    """Wait until the bridge ties the session, or `count` of them, to its start."""
     for _ in range(100):
         with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
             sessions = [row[0] for row in log.execute(f"SELECT session_id FROM {table} WHERE session_id IS NOT NULL")]
@@ -6198,7 +6198,7 @@ def wait_for_start_to_join(fleet, table, session, count=1):
     raise AssertionError(f"{session or count} never joined through {table}")
 
 
-def test_sessions_started_in_the_same_second_each_join_for_what_they_were_started_for(fleet):
+def test_sessions_started_together_join_their_own_starts(fleet):
     start_led_mission(fleet)
     api = fleet.open_repo("api", "old2")
     with fleet.start_bridge() as bridge:
@@ -6213,8 +6213,8 @@ def test_sessions_started_in_the_same_second_each_join_for_what_they_were_starte
         for name in names:
             bridge.wait_for_ship(name)
         account_pages = bridge.wait_for_mission("Account pages")
-        wait_for_start_to_join(fleet, "workers", None, count=2)
-        wait_for_start_to_join(fleet, "ship_starts", None, count=2)
+        wait_for_joined_sessions(fleet, "workers", None, count=2)
+        wait_for_joined_sessions(fleet, "ship_starts", None, count=2)
         found = {name: find_ship(bridge.read_fleet(), name) for name in names}
         assert account_pages["lead"] == found["Account pages lead"]["session_id"] and found["Account pages lead"]["mission"] == account_pages["id"]
         assert [(found[name]["mission"], found[name]["worker"]) for name in names[:4]] == [(mission["id"], True)] * 2 + [(mission["id"], False)] * 2
@@ -6231,7 +6231,7 @@ def start_worker(fleet, bridge, task="Move the sign-in button under the logo."):
     """Ask for a worker as the lead and return its session once it runs."""
     assert fleet.run_command("worker", "web", task)[0] == 0
     bridge.wait_for_ship("web-worker-1")
-    wait_for_start_to_join(fleet, "workers", None)
+    wait_for_joined_sessions(fleet, "workers", None)
     return next(ship["session_id"] for ship in bridge.read_fleet()["ships"] if ship["name"] == "web-worker-1")
 
 
@@ -8023,7 +8023,7 @@ def test_a_ship_whose_mission_ends_while_it_starts_stops_with_it(fleet):
         # The session list can name a session before its first hook runs.
         fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "api-1", str(api), "idle", "background"))
         bridge.wait_for_ship("api-1")
-        wait_for_start_to_join(fleet, "ship_starts", "bg1")
+        wait_for_joined_sessions(fleet, "ship_starts", "bg1")
         fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(api), source="startup"))
         fleet.send_hook(build_event("UserPromptSubmit", session="bg1", cwd=str(api), prompt=call["args"][-1]))
         fleet.end_turn("The refunds endpoint has its route.", session="bg1", cwd=str(api))
