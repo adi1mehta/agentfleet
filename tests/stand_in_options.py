@@ -1,4 +1,4 @@
-"""What the real `claude` (2.1.358) and `gh` accept, copied from their `--help`, so the tests' stand-ins refuse the rest.
+"""What the real `claude` (2.1.358), `gh` and `gstack-post` accept, copied from their `--help`, so the tests' stand-ins refuse the rest.
 
 An option's value is required in <>, optional in [], and repeats when it ends in "...".
 """
@@ -233,3 +233,23 @@ def check_gh_arguments(args):
         sys.exit("cannot use `--web` with `--json`")
     if "repo" in given and not operands and not lists:
         sys.exit("argument required when using the --repo flag")
+
+
+def check_gstack_post_arguments(args):
+    if args[:1] != ["pr-create"]:
+        sys.exit("The stand-in for gstack-post only does pr-create.")
+    given, args = {}, args[1:]
+    while args:
+        arg = args.pop(0)
+        name, equals, value = arg.partition("=")
+        if arg == "--draft":
+            continue
+        if name not in ("--base", "--head", "--title-file", "--body-file", "--host", "--repo-visibility", "--confirm"):
+            return f'unknown option "{arg}"' if arg.startswith("-") else f'unexpected argument "{arg}"'
+        value = value if equals else args.pop(0) if args else ""
+        if not value or name in given:
+            return f"{name} given twice" if value else f"{name} needs a value"
+        given[name] = value
+    if "--base" not in given:
+        return "pr-create needs --base <branch>"
+    return next((f"pr-create needs {name}" for name in ("--title-file", "--body-file") if name not in given), None)
