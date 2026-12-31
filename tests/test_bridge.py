@@ -2579,6 +2579,19 @@ def test_the_missions_next_hail_opens_once_its_ship_takes_your_answer(fleet, ope
         card.get_by_role("heading", name="Release").wait_for()
 
 
+def test_deny_on_a_permission_card_refuses_the_command(fleet, open_page):
+    fleet.set_running_sessions(("s1", "deploy", "/work/projects/infra", "waiting"))
+    event = build_event("PermissionRequest", cwd="/work/projects/infra", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(event)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        waiting = fleet.start_answer_hook(event)
+        card = page.locator("#card")
+        card.get_by_role("heading", name="Allow Bash?").wait_for()
+        card.get_by_role("button", name="Deny").click()
+        assert fleet.read_decision(waiting) == {"behavior": "deny", "message": "The user denied this on the bridge."}
+        card.get_by_role("heading", name="Allow Bash?").wait_for(state="detached")
+
+
 def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
     points = "\n\n".join(f"Point {n} of the comparison." for n in range(40))
@@ -4290,6 +4303,18 @@ def test_a_session_closes_a_step_with_a_reason(fleet):
         assert status == 0 and "reply" in printed
         assert list_steps(bridge.read_fleet()) == []
         status, printed = fleet.run_command("step", "close", str(step["id"]), "Again", session="s2")
+        assert status == 0 and re.search(rf"Step {step['id']} was already closed on \d\d \w+ at \d\d:\d\d: The key no longer works, I tried it", printed)
+        fleet.file_step()
+        [done] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(done) == 200
+        status, printed = fleet.run_command("step", "close", str(done["id"]), "It is gone", session="s2")
+        assert status == 0 and f"The user already did step {done['id']} on " in printed
+        fleet.file_step("Delete the old key")
+        [dropped] = list_steps(bridge.read_fleet())
+        assert bridge.resolve(dropped) == 200
+        status, printed = fleet.run_command("step", "close", str(dropped["id"]), "It is gone", session="s2")
+        assert status == 0 and f"The user already dismissed step {dropped['id']} on " in printed
+        status, printed = fleet.run_command("step", "close", "9999", "It is gone", session="s2")
         assert status == 1 and "isn't open" in printed
     with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
         [(outcome,)] = db.execute("SELECT outcome FROM entries WHERE id = ?", (step["id"],))
@@ -7484,6 +7509,25 @@ def test_a_worker_asked_for_while_the_bridge_is_down_starts_when_it_comes_up(fle
         waiting = fleet.start_orders_hook(session="s1")
         bridge.wait_for_listening_ship("sign-in lead")
         assert "Started web-worker-1 at web: Move the sign-in button under the logo." in fleet.read_order(waiting)
+
+
+def test_a_lead_names_a_workers_repo_by_its_path(fleet):
+    web = start_led_mission(fleet)
+    fleet.env["HOME"] = str(fleet.tmp_path)
+    unknown = fleet.tmp_path / "elsewhere" / "web"
+    (unknown / ".git").mkdir(parents=True)
+    with fleet.start_bridge() as bridge:
+        status, printed = fleet.run_command("worker", str(unknown), "Move the button.")
+        assert status == 1 and f"Claude Code hasn't run in a repo called {unknown} on this machine" in printed
+        status, printed = fleet.run_command("worker", f"{web}/", "Move the button.")
+        assert status == 0 and "Starting web-worker-1 at web." in printed
+        # The folder of a worktree in it, where a lead often sits, names the same repo.
+        status, printed = fleet.run_command("worker", str(web / ".claude" / "worktrees" / "footer"), "Fix the footer.")
+        assert status == 0 and "Starting web-worker-2 at web." in printed
+        for number, path in ((3, "~/projects/web"), (4, "projects/web")):
+            assert f"Starting web-worker-{number} at web." in fleet.run_command("worker", path, "Fix the footer.")[1]
+        bridge.wait_for_ship("web-worker-4")
+        assert [call["cwd"] for call in fleet.read_background_calls(4)] == [str(web)] * 4
 
 
 def test_only_a_missions_lead_asks_for_workers_and_only_in_a_repo_claude_code_ran_in(fleet):

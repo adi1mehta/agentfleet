@@ -19,6 +19,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Report | A turn's final message that isn't a question; a ship can have several unread |
 | Briefing | What the bridge writes of a ship's reports of the day once it has two, with a model call that has no tools; read or not, the reports stay under it |
 | Saved prune verdicts | `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`: why the last prune kept each test, so the next one can skip it |
+| Heal reports | `~/.agentfleet/heal/<owner>/<repo>.md`, with proofs beside it: what `/heal-codebase` found, what was fixed or declined, and the commit it scanned, so the next run reports only what is new |
 | Fleet log | `~/.agentfleet/fleet.db`, the SQLite file the hooks write and the bridge reads |
 | Pairing link | The one-time link `serve.py` opens in your default browser and prints when it starts; the browser that opens it can read conversations, answer, dismiss and send orders |
 
@@ -35,7 +36,7 @@ Each hook is registered as `python3 <hook> || true`. A missing script makes Pyth
 
 ## Names stay in the captain's log, never in the repo
 
-The repo is public, so the prime directives, skills and docs use neutral examples. The last line of `prime-directives/AGENTS.md` loads `@~/.agentfleet/captains-log.md` into Claude Code; `setup --host codex` appends the log to Codex's copy. `~/.agentfleet/` is its own git repository, which ignores `fleet.db*`, `fleet-log-errors.log` and `prune-tests/`.
+The repo is public, so the prime directives, skills and docs use neutral examples. The last line of `prime-directives/AGENTS.md` loads `@~/.agentfleet/captains-log.md` into Claude Code; `setup --host codex` appends the log to Codex's copy. `~/.agentfleet/` is its own git repository; `setup` lists what it ignores, which is everything the bridge, the hooks and the skills write there for themselves.
 
 ## Hooks record and remind; one feeds the bridge and two wait for you
 
@@ -45,7 +46,7 @@ The repo is public, so the prime directives, skills and docs use neutral example
 | `wait-for-bridge-answer.py` | `PermissionRequest`, with a one-day timeout | Waits while the picker or permission prompt stays open, asking the bridge every half second for your answer to that exact request; prints the answer as Claude Code's decision, or nothing once the prompt is answered in the terminal or dismissed, or its session ends |
 | `wait-for-bridge-orders.py` | `SessionStart` and `UserPromptSubmit`, in the background (`asyncRewake`), with a 23-day timeout | Waits for an order, asking the bridge every second, and starts a turn with it by exiting 2 |
 | `check-code-style.py` | `PostToolUse` on `Bash` | After a `git commit`, reports the branch's comment ratio and new names against `rules/code.md` |
-| `list-merged-worktrees.py` | `UserPromptSubmit` | When the prompt says "merged", lists worktrees and branches whose pull request merged; extra folders to search go in `~/.agentfleet/repo-globs` |
+| `list-merged-worktrees.py` | `UserPromptSubmit` | When you say "merged", in the terminal or on the bridge, or the bridge says a pull request merged, lists worktrees and branches whose pull request merged; extra folders to search go in `~/.agentfleet/repo-globs` |
 | `remind-after-compaction.py` | `SessionStart` after a compaction | Puts the writing section of the prime directives and `rules/code.md` back in front of Claude |
 
 ## The bridge reads the fleet log and keeps your answers in memory

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """After a git commit, report the branch's comment ratio and new names (functions, classes, constants, fields) against rules/code.md."""
 import json
+import os
 import re
-import shlex
 import subprocess
 import sys
 
@@ -20,6 +20,9 @@ JS_NAME = re.compile(
     r"(?:function\s+(\w+)|class\s+(\w+)|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?(?:\(|function)"
     r"|const\s+([A-Z][A-Z0-9_]+)\s*=|(?:interface|type|enum)\s+(\w+))"
 )
+COMMIT_FOLDER = re.compile(
+    r"""\bgit[ \t]+(?:-c[ \t]+(?:'[^']*'|"[^"]*"|[^\s'"])+[ \t]+)*-C[ \t]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))[^|;&\n]*\bcommit\b"""
+)
 RATIO_LIMIT = 0.15
 NAMES_SHOWN = 30
 
@@ -30,11 +33,8 @@ def run_git(repo, *args):
 
 
 def find_repo(payload):
-    words = shlex.split(payload.get("tool_input", {}).get("command", ""), posix=True)
-    for index, word in enumerate(words[:-1]):
-        if word == "-C":
-            return words[index + 1]
-    return payload.get("cwd") or "."
+    folder = COMMIT_FOLDER.search(payload["tool_input"]["command"])
+    return os.path.expanduser(next(filter(None, folder.groups()))) if folder else payload.get("cwd") or "."
 
 
 def find_merge_base(repo):

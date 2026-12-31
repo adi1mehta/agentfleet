@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""When the prompt says "merged", list local worktrees and branches whose pull request has merged."""
+"""When you or the bridge says "merged", list local worktrees and branches whose pull request has merged."""
 import glob
 import json
 import os
 import re
 import subprocess
 import sys
+
+# Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
+import transcript  # noqa: E402
 
 REPO_GLOBS = ("~/projects/*", "~/projects/*/main")
 EXTRA_GLOBS_FILE = "~/.agentfleet/repo-globs"
@@ -58,9 +62,15 @@ def find_leftovers(repo):
     return leftovers
 
 
+def check_merge_reported(prompt):
+    if transcript.WAKING_PROMPT.match(prompt):
+        order = transcript.ORDER.fullmatch(prompt)
+        prompt = order.group(2) if order and order.group(1) in (transcript.ORDER_INTRODUCTION, transcript.NOTICE_INTRODUCTION) else ""
+    return re.search(r"\bmerged\b", prompt, re.IGNORECASE)
+
+
 def main():
-    prompt = json.load(sys.stdin).get("prompt", "")
-    if "<agent-message" in prompt or not re.search(r"\bmerged\b", prompt, re.IGNORECASE):
+    if not check_merge_reported(json.load(sys.stdin).get("prompt", "")):
         return
     report = []
     for repo in find_repos():

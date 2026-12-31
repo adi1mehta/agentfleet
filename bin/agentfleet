@@ -57,7 +57,7 @@ A mission groups the sessions working on one piece of work, so the bridge shows 
 - A session is on one mission at a time. It stays on it when it exits and resumes, until the mission ends.
 
 A mission's lead splits the work. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
-Claude Code session started in that repo, on the mission. Up to four run at once in the mission's repos; past that, or in another
+Claude Code session started in that repo, given by its name or its path, on the mission. Up to four run at once in the mission's repos; past that, or in another
 repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
 Workers' reports and questions about the work come to you at your next tool call, or once your turn ends; answer one with `agentfleet tell '<worker>' '<text>'`.
 It gets your words at its next tool call, or once it ends its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
@@ -138,8 +138,20 @@ def leave_step(db, session_id, step_id, reason):
     return 0
 
 
+def print_settled(step):
+    date = write_date(step["resolved_at"])
+    if step["outcome"] in ("done", "dismissed"):
+        print(f"The user already {'did' if step['outcome'] == 'done' else 'dismissed'} step {step['id']} on {date}, so there is nothing to close.")
+    else:
+        print(f"Step {step['id']} was already closed on {date}: {step['outcome'].removeprefix('closed: ')}")
+
+
 def close_step(db, session_id, step_id, reason):
     step = fleet_log.find_open_step(db, step_id)
+    settled = None if step else fleet_log.find_settled_step(db, step_id)
+    if settled:
+        print_settled(settled)
+        return 0
     if not step:
         print(f"Step {step_id} isn't open. `agentfleet steps` lists the open ones.")
         return 1
@@ -202,6 +214,9 @@ def ask_for_worker(db, session_id, repo, task):
         print("Only a mission's lead asks for workers. If you lead one, run `agentfleet mission '<name>'` first.")
         return 1
     folders = fleet_log.list_repo_folders(db)
+    if repo not in folders:
+        path = fleet_log.find_repo_folder(os.path.abspath(os.path.expanduser(repo)))
+        repo = next((name for name, folder in folders.items() if folder == path), repo)
     if repo not in folders:
         print(f"Claude Code hasn't run in a repo called {repo} on this machine, so no worker can start there. It has run in: {', '.join(folders)}.")
         return 1

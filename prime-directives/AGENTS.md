@@ -165,6 +165,9 @@ Existing code is not evidence of the standard.
   server and drive the flow, with design QA for UI. Show what the run produced (a
   flow report, a screenshot, a recorded response), never a hand-written
   walkthrough.
+- **A stand-in for another program or service refuses what the real one refuses,** and
+  passes on only what it passes on. Fail: tests passed while the real program dropped
+  every variable the code sent it.
 - **Work on a copy of real data,** never the real thing.
 
 ## Git and PRs

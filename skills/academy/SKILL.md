@@ -28,7 +28,7 @@ which ones are generic and moves them to where every repo sees them.
    duplicate project folders (the same repo under an old and a new org slug).
 
 Sessions run from a worktree are filed under their repo, and their memories are
-saved in the repo's own memory folder. `[ran /<skill>]` lines mark where a skill was
+saved in the repo's own memory folder. Messages starting `/<skill>` mark where a skill was
 invoked.
 
 If the messages total more than about 300KB, fan out: one subagent per repo reads

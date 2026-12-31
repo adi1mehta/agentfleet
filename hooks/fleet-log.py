@@ -35,7 +35,6 @@ TOOL_DETAIL_KEYS = ("command", "file_path", "notebook_path", "url", "path", "pat
 QUESTIONS_HEADING = re.compile(r"^(?:#{1,6}[ \t]*|\*\*)questions?(?:[ \t]+for[ \t]+you)?:?(?:\*\*)?:?[ \t]*$", re.I | re.M)
 NEXT_HEADING = re.compile(r"^(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*:?[ \t]*$)", re.M)
 MARKDOWN_HEADING = re.compile(r"^#{1,6}[ \t].*$", re.M)
-WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
 NUMBERED_QUESTION = re.compile(r"^[ \t]*\d+[.)][ \t]+(?:\*\*[^*\n]*\?\*\*|[^\n]*\?[ \t]*$)", re.M)
 HANDOVER = re.compile(
     r"your (?:next )?(?:steps?|turn|side)\b|\byours\b|left for you\b|needs? you\b|need you to\b|waiting (?:on|for) you\b|next from you\b"
@@ -252,7 +251,7 @@ def record_event(db, event):
     elif name == "UserPromptSubmit":
         # The bridge's prompt to a session it resumed reads none of the ship's reports, as a waking message doesn't.
         prompt = event.get("prompt", "")
-        ship, typed = fleet_log.read_ship(db, session), not WAKING_PROMPT.match(prompt) and prompt != transcript.RESUME_PROMPT
+        ship, typed = fleet_log.read_ship(db, session), not transcript.WAKING_PROMPT.match(prompt) and prompt != transcript.RESUME_PROMPT
         running = ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path"))
         # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
         if typed and running:
