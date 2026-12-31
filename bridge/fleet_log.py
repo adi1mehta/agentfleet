@@ -957,6 +957,10 @@ def find_open_step(db, step_id):
     return next((step for step in list_open_steps(db) if step["id"] == step_id), None)
 
 
+def find_settled_step(db, step_id):
+    return db.execute("SELECT * FROM entries WHERE id = ? AND kind = 'step' AND resolved_at IS NOT NULL AND outcome IS NOT NULL", (step_id,)).fetchone()
+
+
 def describe_order_subject(db, entry_id):
     """The line an order typed on a card starts with: the step, the ship's pull request or refused call, or its report or question by its row's title."""
     if step := find_open_step(db, entry_id):
