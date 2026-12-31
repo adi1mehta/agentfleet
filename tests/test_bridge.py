@@ -5046,6 +5046,41 @@ def test_an_address_in_a_step_shows_the_site_it_opens(fleet, open_page, written,
         assert (link.inner_text(), link.get_attribute("href")) == (shown, shown)
 
 
+def test_text_to_paste_has_one_copy_button(fleet, open_page):
+    message = "Change `get_items` in the dashboard:\n\n1. Drop `short`.\n2. Read https://api.example/docs, then publish."
+    start_two_ships(fleet)
+    fleet.file_step(how=f"1. Open the dashboard's session. 2. Paste this:\n```\n{message}\n```\n3. Wait for its reply.")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        step = page.locator("#card .step").first
+        step.wait_for()
+        assert step.locator("li").count() == 3
+        assert step.locator("pre").inner_text() == message
+        page.locator("#card:not([data-paused])").wait_for()
+        step.get_by_role("button").click()
+        step.get_by_role("button", name="Copied").wait_for()
+        assert page.evaluate("navigator.clipboard.readText()") == message
+
+
+@pytest.mark.parametrize("how, before, parts", [
+    ("Merge these in order. 1. `https://github.com/acme/checkout/pull/12` (refunds). 2. https://github.com/acme/checkout/pull/9, then wait.",
+     "Merge these in order.", ["checkout#12 (refunds).", "checkout#9, then wait."]),
+    ("1. Open the dashboard\n2. Run `log 1. 3. old`\n3. Delete version 1.2", None, ["Open the dashboard", "Run log 1. 3. old", "Delete version 1.2"]),
+    ("Open page 1. Then delete the key.", "Open page 1. Then delete the key.", []),
+])
+def test_numbered_parts_show_as_list(fleet, open_page, how, before, parts):
+    start_two_ships(fleet)
+    fleet.file_step(how=how)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        step = page.locator("#card .step").first
+        step.wait_for()
+        assert [" ".join(part.split()) for part in step.locator("li").all_inner_texts()] == [" ".join(part.split()) for part in parts]
+        assert step.locator("p").all_inner_texts() == ([before] if before else [])
+        links = step.locator("li a").evaluate_all("links => links.map(link => link.href)")
+        assert links == [f"https://github.com/acme/checkout/pull/{number}" for number in (12, 9) if f"checkout#{number}" in " ".join(parts)]
+
+
 def test_a_pull_request_card_its_ship_writes_about_again_ignores_the_next_click(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     describe_review(fleet, "full at 3333333", isDraft=True)
@@ -7855,7 +7890,8 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
         page.locator("#rows").get_by_role("button", name="Briefing").click()
         expect_text(briefing, "Where it stands")
         assert [open for _, open in read_direction_groups(page)] == [False, True, True, True, True, False]
-    [call] = fleet.read_model_calls()
+    # Opening the briefing after the last report asks for another, which may start before the bridge stops.
+    call = fleet.read_model_calls()[0]
     assert "--json-schema" in call["args"] and "--no-session-persistence" in call["args"] and "--resume" not in call["args"]
     prompt = call["prompt"]
     assert "Build the account pages" in prompt and "Keep the old endpoint" in prompt and "Fix the footer first" in prompt
