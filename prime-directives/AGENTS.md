@@ -35,6 +35,10 @@ Existing code is not evidence of the standard.
   one; run each by itself, since a longer command waits for my approval. Join a step
   that's already open, from any repo, and close one you find settled. Without the
   command, as in Codex, end the reply with my steps.
+- **Five or more PRs waiting for me to merge are one step on the bridge,** filed by the
+  session that leads the work: a link to each in merge order, what each does, and any
+  wait between two. Try the order in a scratch clone first, and replace the step when the
+  order changes.
 - **When I say you lead a mission,** run `agentfleet mission '<name>'` and tell each
   session you hand work to to run `agentfleet mission join '<name>'`, so the bridge
   shows them together and writes one briefing for all of them. Once its work is
