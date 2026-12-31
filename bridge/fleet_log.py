@@ -326,19 +326,41 @@ def describe_turn(db, session_id):
 
 def add_report(db, session_id, text, options):
     """Add a turn's report, with when its turn began; an update to a pull request takes the card of the ship's older update to it."""
+    ship = read_ship(db, session_id)
+    started = ship["turn_started_at"] if ship else None
+    if not (options or {}).get("pull_requests"):
+        options, started = inherit_updates(db, session_id, text, options, started)
     for url in (options or {}).get("pull_requests", []):
         drop_update(db, session_id, url)
     add_entry(db, session_id, "report", text, options=options)
-    db.execute("UPDATE entries SET turn_started_at = (SELECT turn_started_at FROM ships WHERE session_id = ?) WHERE id = last_insert_rowid()", (session_id,))
+    db.execute("UPDATE entries SET turn_started_at = ? WHERE id = last_insert_rowid()", (started,))
+
+
+def list_awaited_reports(db, session_id):
+    """The ship's open reports and those read before their update, with what each answers."""
+    return db.execute(
+        "SELECT id, options, turn_started_at FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?) AND options IS NOT NULL ORDER BY id",
+        (session_id, UPDATE_AWAITED),
+    ).fetchall()
+
+
+def inherit_updates(db, session_id, text, options, started):
+    """What a report of a turn that pushed nothing takes from older updates to the pull requests it names, such as "ready to merge" once the tests ran."""
+    inherited, urls = {}, []
+    for row in list_awaited_reports(db, session_id):
+        older = json.loads(row["options"])
+        named = [url for url in older.get("pull_requests", []) if find_own_mention(url, text)]
+        if named:
+            urls += named
+            inherited = {key: older[key] for key in ("after", "fix") if key in older}
+            # A Review line that changed since the push still counts.
+            started = min(started or 0, row["turn_started_at"] or 0)
+    return ({**inherited, **(options or {}), "pull_requests": urls} if urls else options), started
 
 
 def drop_update(db, session_id, url):
     """Take the pull request off the ship's open reports and those read before their update; one left updating none stays a plain report."""
-    rows = db.execute(
-        "SELECT id, options FROM entries WHERE session_id = ? AND kind = 'report' AND (resolved_at IS NULL OR outcome = ?) AND options IS NOT NULL",
-        (session_id, UPDATE_AWAITED),
-    )
-    for row in rows.fetchall():
+    for row in list_awaited_reports(db, session_id):
         options = json.loads(row["options"])
         if url not in options.get("pull_requests", []):
             continue
