@@ -4,10 +4,36 @@ import glob
 import json
 import os
 import re
+import sys
+import tempfile
 from datetime import datetime
 
-COMMAND = re.compile(r"<command-name>(/[^<]+)</command-name>(?:\s*<command-args>([^<]*)</command-args>)?")
-SKIP = re.compile(r"^(<command-message|<local-command|<system-reminder|Caveat:|\[Request interrupted|<task-notification|<bash-|<agent-message)")
+# The skill runs through a link in ~/.claude/skills, so find the repo from the link's target.
+sys.path.insert(0, os.path.join(os.path.realpath(__file__).split("/skills/academy/")[0], "bridge"))
+import serve  # noqa: E402
+import transcript  # noqa: E402
+
+
+def compile_template(template):
+    return re.compile("(.*?)".join(map(re.escape, re.split(r"\{\w+\}", template))), re.S)
+
+
+USER_PROMPTS = [compile_template(template) for template in (serve.LEAD_PROMPT, serve.SHIP_PROMPT)]
+SESSION_PROMPTS = [compile_template(template) for template in (serve.WORKER_PROMPT, serve.CHECK_ORDER, transcript.RESUME_PROMPT)]
+
+
+def read_typed_message(record):
+    """What you typed in the terminal or on the bridge, without what the bridge or another session wrote around or instead of it."""
+    if record.get("type") not in ("user", "attachment") or record.get("isSidechain") or record.get("isCompactSummary"):
+        return ""
+    order = transcript.match_order(record)
+    if order and order.group(1) in transcript.NOTICE_LABELS:
+        return ""
+    text = order.group(2) if order else transcript.read_prompt(record)
+    if any(template.match(text) for template in SESSION_PROMPTS):
+        return ""
+    return next((found.group(1) for template in USER_PROMPTS if (found := template.match(text))), text)
+
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--since", required=True, help="YYYY-MM-DD")
@@ -17,8 +43,9 @@ args = parser.parse_args()
 
 cutoff = datetime.fromisoformat(args.since).timestamp()
 root = os.path.expanduser("~/.claude/projects")
-# The bridge writes its briefings with model calls from here: their prompts are agents' reports, not what you typed.
-briefings = os.path.realpath(os.path.join(os.environ.get("AGENTFLEET_HOME") or os.path.expanduser("~/.agentfleet"), "briefings"))
+# Nobody types in these: the bridge writes its briefings with model calls from the first, and sessions run trials in the others.
+briefings = os.path.join(os.environ.get("AGENTFLEET_HOME") or os.path.expanduser("~/.agentfleet"), "briefings")
+skipped_folders = tuple(f"{os.path.realpath(folder)}/" for folder in (briefings, tempfile.gettempdir(), "/tmp"))
 os.makedirs(args.out, exist_ok=True)
 total = 0
 for path in sorted(glob.glob(f"{root}/*/*.jsonl"), key=os.path.getmtime):
@@ -28,22 +55,10 @@ for path in sorted(glob.glob(f"{root}/*/*.jsonl"), key=os.path.getmtime):
     for line in open(path, errors="ignore"):
         try:
             entry = json.loads(line)
-        except json.JSONDecodeError:
+            content = read_typed_message(entry)
+        except (ValueError, AttributeError, KeyError, TypeError):  # Claude Code can change a record's shape.
             continue
-        if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") or f"{entry.get('cwd')}/".startswith(f"{briefings}/"):
-            continue
-        content = entry.get("message", {}).get("content")
-        if isinstance(content, list):
-            content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-        if not isinstance(content, str):
-            continue
-        content = content.strip()
-        command = COMMAND.search(content)
-        if command:
-            content = f"[ran {command.group(1)}] {command.group(2) or ''}".strip()
-        if not content or SKIP.match(content) or "session is being continued from a previous conversation" in content:
-            continue
-        if entry.get("timestamp", "") < args.since:
+        if not content or entry.get("timestamp", "") < args.since or f"{entry.get('cwd')}/".startswith(skipped_folders):
             continue
         messages.append((entry.get("timestamp", "")[:16], content[:3000]))
     folder = os.path.basename(os.path.dirname(path))

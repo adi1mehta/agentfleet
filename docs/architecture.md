@@ -35,7 +35,7 @@ Each hook is registered as `python3 <hook> || true`. A missing script makes Pyth
 
 ## Names stay in the captain's log, never in the repo
 
-The repo is public, so the prime directives, skills and docs use neutral examples. The last line of `prime-directives/AGENTS.md` loads `@~/.agentfleet/captains-log.md` into Claude Code; `setup --host codex` appends the log to Codex's copy. `~/.agentfleet/` is its own git repository, which ignores `fleet.db*`, `fleet-log-errors.log` and `prune-tests/`.
+The repo is public, so the prime directives, skills and docs use neutral examples. The last line of `prime-directives/AGENTS.md` loads `@~/.agentfleet/captains-log.md` into Claude Code; `setup --host codex` appends the log to Codex's copy. `~/.agentfleet/` is its own git repository; `setup` lists what it ignores, which is everything the bridge, the hooks and the skills write there for themselves.
 
 ## Hooks record and remind; one feeds the bridge and two wait for you
 
