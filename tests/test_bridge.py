@@ -7868,7 +7868,8 @@ def test_a_missions_briefing_tracks_your_directions_and_orders_its_items(fleet, 
         page.locator("#rows").get_by_role("button", name="Briefing").click()
         expect_text(briefing, "Where it stands")
         assert [open for _, open in read_direction_groups(page)] == [False, True, True, True, True, False]
-    [call] = fleet.read_model_calls()
+    # Opening the briefing after the last report asks for another, which may start before the bridge stops.
+    call = fleet.read_model_calls()[0]
     assert "--json-schema" in call["args"] and "--no-session-persistence" in call["args"] and "--resume" not in call["args"]
     prompt = call["prompt"]
     assert "Build the account pages" in prompt and "Keep the old endpoint" in prompt and "Fix the footer first" in prompt
