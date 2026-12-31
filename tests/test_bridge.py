@@ -944,6 +944,28 @@ def test_a_pull_request_opened_from_another_repos_folder_asks_to_dock(fleet):
     ]
 
 
+def test_a_pull_request_created_with_repo_and_no_head_asks_to_dock(fleet):
+    checkout = make_checkout(fleet, "web", "acme/web", "feat/refunds")
+    fleet.set_running_sessions(("s1", "checkout", str(checkout), "idle"))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    Path(f"{fleet.pr_file}.refunds").write_text(json.dumps({"url": "https://github.com/acme/web/pull/9", "state": "OPEN", "createdAt": now}))
+    # The real gh refuses `gh pr view --repo` that names no pull request or branch.
+    answer = shutil.copy(fleet.bin_dir / "gh", fleet.bin_dir / "answer-gh")
+    (fleet.bin_dir / "gh").write_text(f"""#!/bin/sh\nfor last; do :; done\n[ "$last" = -- ] && exit 1\nexec "{answer}" "$@"\n""")
+    create = build_event(
+        "PostToolUse", cwd=str(checkout), tool_name="Bash", tool_input={"command": "gh pr create --repo acme/web --draft --fill 2>&1 | tail -1"},
+        tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
+    )
+    run_git(checkout, "checkout", "-q", "--detach")
+    fleet.send_hook(create)
+    with fleet.start_bridge() as bridge:
+        assert list_pull_requests(bridge.read_fleet()) == []
+    run_git(checkout, "checkout", "-q", "feat/refunds")
+    fleet.send_hook(create)
+    with fleet.start_bridge() as bridge:
+        assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == ["https://github.com/acme/web/pull/9"]
+
+
 def test_every_pull_request_one_command_opens_asks_to_dock(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
