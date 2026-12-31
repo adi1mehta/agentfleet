@@ -262,10 +262,10 @@ def refresh_fleet(orders, new_pull_requests_only):
     db.close()
 
 
-def poll_forever(orders):
+def poll_forever(orders, check_seconds):
     last_pr_check = time.time()
     while True:
-        time.sleep(SHIP_POLL_SECONDS)
+        time.sleep(check_seconds)
         due = time.time() - last_pr_check >= PR_POLL_SECONDS
         try:
             refresh_fleet(orders, new_pull_requests_only=not due)
@@ -1083,6 +1083,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=1701)
     parser.add_argument("--lock-fd", type=int, help="the lock `agentfleet bridge` holds, which this bridge lets go once it listens")
+    parser.add_argument("--check-seconds", type=float, default=SHIP_POLL_SECONDS, help="how long to wait between checks of the fleet; the tests shorten it")
     arguments = parser.parse_args()
     port = arguments.port
     # Hooks find no bridge until the first check is done, so none waits past its timeout for a notice it then loses.
@@ -1090,7 +1091,7 @@ def main():
     refresh_fleet(orders, new_pull_requests_only=False)
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
     server.desk, server.orders, server.briefings, server.start_id = AnswerDesk(), orders, BriefingDesk(), secrets.token_hex(8)
-    threading.Thread(target=poll_forever, args=(orders,), daemon=True).start()
+    threading.Thread(target=poll_forever, args=(orders, arguments.check_seconds), daemon=True).start()
     threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
     link = f"http://127.0.0.1:{port}/#pair={server.desk.pairing_code}"
     print_start_lines(f"Bridge on http://127.0.0.1:{port}", f"Pairing your default browser; if no page opened, open this link: {link}")
