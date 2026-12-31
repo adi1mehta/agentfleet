@@ -2514,6 +2514,19 @@ def test_the_missions_next_hail_opens_once_its_ship_takes_your_answer(fleet, ope
         card.get_by_role("heading", name="Release").wait_for()
 
 
+def test_deny_on_a_permission_card_refuses_the_command(fleet, open_page):
+    fleet.set_running_sessions(("s1", "deploy", "/work/projects/infra", "waiting"))
+    event = build_event("PermissionRequest", cwd="/work/projects/infra", tool_name="Bash", tool_input=DEPLOY)
+    fleet.send_hook(event)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        waiting = fleet.start_answer_hook(event)
+        card = page.locator("#card")
+        card.get_by_role("heading", name="Allow Bash?").wait_for()
+        card.get_by_role("button", name="Deny").click()
+        assert fleet.read_decision(waiting) == {"behavior": "deny", "message": "The user denied this on the bridge."}
+        card.get_by_role("heading", name="Allow Bash?").wait_for(state="detached")
+
+
 def test_a_picker_card_shows_the_text_its_session_wrote_before_the_question(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "waiting"))
     points = "\n\n".join(f"Point {n} of the comparison." for n in range(40))
