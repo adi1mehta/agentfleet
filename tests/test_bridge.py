@@ -38,6 +38,9 @@ sys.path.insert(0, {str(REPO / "tests")!r})
 import stand_in_options
 stand_in_options.check_claude_arguments(sys.argv[1:])
 if sys.argv[1:2] == ["agents"]:
+    if "--all" not in sys.argv:
+        with open(os.environ["FAKE_AGENTS_FILE"] + ".reads", "a") as reads:
+            reads.write(".")
     listed = open(os.environ["FAKE_AGENTS_FILE"]).read()
     if "--all" in sys.argv:
         running = json.loads(listed)
@@ -237,6 +240,15 @@ class Fleet:
             time.sleep(0.1)
         return path.read_text().split() if path.exists() else []
 
+    def wait_for_check(self):
+        """Wait until the bridge has made a whole check of the fleet that started after this call, and a stop it began had time to run."""
+        reads, deadline = Path(f"{self.agents_file}.reads"), time.time() + 20
+        # Each check starts with a read, so the third read from now follows two whole checks.
+        count = reads.stat().st_size + 3
+        while reads.stat().st_size < count:
+            assert time.time() < deadline, "the bridge stopped checking the fleet"
+            time.sleep(0.05)
+
     def read_model_calls(self):
         calls = Path(self.env["FAKE_MODEL_CALLS"])
         return [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
@@ -355,7 +367,7 @@ class Fleet:
     def start_bridge(self, paired=True):
         port = self.env["AGENTFLEET_BRIDGE_PORT"]
         process = subprocess.Popen(
-            [sys.executable, str(SERVER), "--port", port], env=self.env,
+            [sys.executable, str(SERVER), "--port", port, "--check-seconds", "0.5"], env=self.env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
@@ -2019,8 +2031,10 @@ def test_a_ship_stays_in_reach_when_one_session_list_misses_it(fleet):
                 break
             time.sleep(0.1)
         assert bridge.order("Now the docs") == 409
+        # The waiting hook asks once a second, so it asks while the ship counts as left.
+        time.sleep(1.5)
         fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
-        time.sleep(6)
+        fleet.wait_for_check()
         bridge.wait_for_listening_ship()
         fleet.end_turn("Refunds are in.")
         time.sleep(1.5)
@@ -3605,6 +3619,8 @@ def test_an_order_typed_to_a_cards_ship_stays_with_it_when_the_card_settles(flee
         box = page.get_by_role("textbox", name="Orders for deploy")
         box.press_sequentially("Revoked it, but")
         fleet.run_command("step", "close", step_id, "The key expired")
+        assert "The key expired" in fleet.read_order(waiting)
+        waiting = fleet.start_orders_hook(session="s2")
         page.wait_for_timeout(2500)
         box.press_sequentially(" a second key is listed")
         box.press("Enter")
@@ -5092,6 +5108,7 @@ def test_a_pull_request_card_its_ship_writes_about_again_ignores_the_next_click(
         card.locator(".current").get_by_role("link", name="Open on GitHub").wait_for()
         expect_text(card.locator(".current"), "Draft PR 42 is up.")
         path = fleet.write_transcript(*write_reply(write_text("Now the shipping refunds."), write_tool_call(), message="m1", stop_reason="tool_use"))
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
         fleet.finish_tool(transcript_path=str(path))
         expect_text(page.locator(".mission-line"), "Under way")
         page.locator("#card:not([data-paused])").wait_for()
@@ -5278,6 +5295,7 @@ def test_a_refused_call_opens_on_top_of_its_mission_until_an_order_answers_it(fl
         box.fill("Push it, the branch is mine")
         box.press("Enter")
         assert 'About the call auto mode refused, "Bash: git push -u origin refunds":\n\nPush it, the branch is mine\n' in fleet.read_order(waiting)
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "search", "/work/projects/api", "idle"))
         wait_for_titles(page, "Should I drop the old index?")
         page.locator("#strip").get_by_role("button", name="checkout, under way", exact=True).wait_for()
 
@@ -5603,12 +5621,14 @@ def test_an_order_a_ship_takes_updates_its_briefing_at_most_every_five_minutes_f
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)
         fleet.write_transcript(write_prompt("Refund old orders too", timestamp=write_moment()))
+        fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Refund old orders too"))
         time.sleep(3)
         assert len(fleet.read_model_calls()) == 1
         fleet.answer_model(UPDATED_ANSWER)
         fleet.age_briefings(6 * 60)
         bridge.wait_for_briefing(UPDATED)
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ?", 6 * 60)
         fleet.age_briefings(6 * 60)
         time.sleep(3)
     first, second = fleet.read_model_calls()
@@ -6486,7 +6506,8 @@ def test_a_workers_reports_and_questions_go_to_its_lead_and_not_to_you(fleet):
         assert "web-worker-1 reported:\n> Should it keep its old color, or match the logo?" in news
         fleet.end_turn("Keep the old color.", session="s1")
         again = fleet.start_orders_hook(session="s1")
-        time.sleep(6)
+        fleet.wait_for_check()
+        time.sleep(1.5)
         assert again.poll() is None
 
 
@@ -6610,8 +6631,8 @@ def test_a_worker_shows_as_claude_and_stops_from_its_page_or_once_its_turn_ends(
         fleet.send_hook(build_event("UserPromptSubmit", session=second, prompt="Write the sign-in tests."))
         status, printed = fleet.run_command("worker", "end", "web-worker-2")
         assert status == 0 and "The bridge stops web-worker-2 once its turn ends." in printed
-        time.sleep(6)
-        assert fleet.read_stopped_sessions(2) == [first]
+        fleet.wait_for_check()
+        assert fleet.read_stopped_sessions() == [first]
         failing = Path(fleet.env["FAKE_STOP_CALLS"] + ".fail")
         failing.touch()
         fleet.end_turn("The tests pass.", session=second)
@@ -6669,12 +6690,12 @@ def test_a_worker_stops_after_the_turn_that_takes_its_last_merge_and_resume_brin
         assert "Merged. Do your steps for a merge" in (notice := fleet.read_order(hook)) and "https://github.com/acme/web/pull/42" in notice
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(footer), prompt="<task-notification>Merged</task-notification>"))
         fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(footer))
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions(0) == []
     hook = wake_for_merge(fleet, 43, worker)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         assert "Merged. Do your steps for a merge" in (notice := fleet.read_order(hook)) and "https://github.com/acme/web/pull/43" in notice
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions(0) == []
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(footer), prompt="<task-notification>Merged</task-notification>"))
         fleet.end_turn("Cleaned up after 43.", session=worker, cwd=str(footer))
@@ -6726,7 +6747,7 @@ def test_a_worker_isnt_stopped_while_its_merge_turn_failed_or_news_waits_for_it(
         assert "https://github.com/acme/web/pull/42" in fleet.read_order(hook)
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
         hold(fleet, bridge, worker, web)
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions(0) == []
 
 
@@ -6773,7 +6794,7 @@ def test_a_worker_you_stop_in_its_merge_turn_and_resume_keeps_running(fleet):
         bridge.wait_for_ship("web-worker-1")
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="I resumed you from the bridge."))
         fleet.end_turn("The merge steps are half done; waiting for your orders.", session=worker, cwd=str(web))
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions(0) == [worker]
 
 
@@ -6789,7 +6810,7 @@ def test_a_worker_claude_code_lists_in_a_terminal_isnt_stopped_after_its_merge(f
         assert "https://github.com/acme/web/pull/42" in fleet.read_order(hook)
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
         fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions(0) == []
 
 
@@ -6910,7 +6931,7 @@ def test_the_lead_ends_its_mission_and_the_bridge_stops_its_background_sessions_
         wait_for_ship_left(bridge, "s1")
         fleet.agents_file.write_text(agents)
         bridge.wait_for_ship("sign-in lead")
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions() == [worker]
         fleet.end_turn("Sign-in pages are done: both pull requests merged.", session="s1", cwd=str(web))
         assert fleet.read_stopped_sessions(2) == [worker, "s1"]
@@ -7278,7 +7299,7 @@ def test_resuming_a_ship_opens_its_mission_again_or_joins_the_open_one_by_its_na
         bridge.wait_for_ship("sign-in lead")
         assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "s2"])]
         fleet.end_turn("The API is in.", session="s2", cwd=str(web))
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions() == ["s1"]
         assert bridge.end_mission(mission) == 200
         assert sorted(fleet.read_stopped_sessions(3)) == ["s1", "s1", "s2"]
@@ -7321,11 +7342,11 @@ def test_ending_a_mission_waits_on_a_busy_session_no_hook_saw_and_spares_one_tha
         assert fleet.run_command("mission", "end")[0] == 0
         assert fleet.read_stopped_sessions() == ["s1"]
         assert fleet.run_command("mission", "Copy edits", session="s5")[0] == 0
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions() == ["s1"]
         fleet.set_running_sessions(*[(session, name, cwd, "idle", kind) for session, name, cwd, _, kind in sessions[1:]])
         assert fleet.read_stopped_sessions(2) == ["s1", "s4"]
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions() == ["s1", "s4"]
 
 
@@ -7335,11 +7356,11 @@ def test_a_background_session_hears_nothing_of_its_mission_ending_and_takes_no_o
     hook = start_orders_hook_before_bridge(fleet, "s1")
     Path(fleet.env["FAKE_STOP_CALLS"] + ".slow").touch()
     with fleet.start_bridge() as bridge:
-        bridge.wait_for_ship("sign-in lead")
+        bridge.wait_for_listening_ship("sign-in lead")
         fleet.send_hook(build_event("UserPromptSubmit", session="s1", cwd=str(web), prompt="Wrap up the mission."))
         [mission] = bridge.read_fleet()["missions"]
         assert bridge.end_mission(mission) == 200
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.finish_tool(session="s1", cwd=str(web)) is None
         fleet.end_turn("Sign-in pages are done.", session="s1", cwd=str(web))
         assert fleet.read_stopped_sessions() == ["s1"]
@@ -7510,7 +7531,7 @@ def test_a_worker_ended_in_its_turn_that_exits_and_you_resume_runs_on(fleet):
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt=transcript.RESUME_PROMPT))
         assert "The sign-in button moved." in [report["text"] for report in list_reports(bridge.read_fleet())]
         fleet.end_turn("The tests are half written.", session=worker, cwd=str(web))
-        time.sleep(6)
+        fleet.wait_for_check()
         assert fleet.read_stopped_sessions(0) == []
 
 
@@ -7562,7 +7583,8 @@ def test_a_worker_sent_back_for_a_step_reaches_its_lead_once_its_turn_ends(fleet
         bridge.wait_for_listening_ship("sign-in lead")
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Move the sign-in button under the logo."))
         assert "agentfleet step --help" in fleet.end_turn(STEP_REPLY, session=worker)
-        time.sleep(6)
+        fleet.wait_for_check()
+        time.sleep(1.5)
         assert lead.poll() is None
         fleet.file_step(session=worker)
         assert fleet.end_turn("I filed one step.", session=worker, stop_hook_active=True) is None
@@ -7603,7 +7625,8 @@ def test_a_tell_reaches_a_worker_only_while_its_sender_leads_the_workers_mission
         assert fleet.run_command("tell", "web-worker-1", "Match the logo's color.")[0] == 0
         assert fleet.run_command("mission", "end")[0] == 0
         fleet.end_turn("The button moved.", session=worker)
-        time.sleep(6)
+        fleet.wait_for_check()
+        time.sleep(1.5)
         assert waiting.poll() is None
 
 
@@ -8045,7 +8068,8 @@ def test_a_lead_that_moved_to_another_mission_still_ends_the_one_it_leads(fleet)
         fleet.run_command("mission", "join", "Billing")
         lead = fleet.start_orders_hook("s1")
         assert fleet.run_command("mission", "end", session="s3")[0] == 0
-        time.sleep(6)
+        fleet.wait_for_check()
+        time.sleep(1.5)
         assert lead.poll() is None
         lead.kill()
 
@@ -8292,6 +8316,7 @@ def test_a_missions_page_keeps_the_reports_of_a_ship_that_exited(fleet, open_pag
         bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
         fleet.answer_model(BRIEFING_ANSWER, seconds=10)
         fleet.end_turn("The accounts endpoint has tests.", session="s2")
+        fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(fleet.agents_file.read_text()) if agent["sessionId"] != "s2"]))
         fleet.send_hook(build_event("SessionEnd", session="s2"))
         expect_text(page.locator("#summary"), "2 ships on 2 missions.")
         open_mission(page, "Account pages")
