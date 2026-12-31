@@ -8,7 +8,7 @@ FLEET_HOME="${AGENTFLEET_HOME:-$HOME/.agentfleet}"
 CLAUDE_DIR="${CLAUDE_HOME:-$HOME/.claude}"
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
 BACKUPS="$FLEET_HOME/backups/$(date +%Y%m%d-%H%M%S)"
-SKILLS=(academy runbook prune-tests)
+SKILLS=(academy runbook prune-tests heal-codebase)
 CODEX_MARKER="<!-- written by agentfleet setup; edit the repo or your captain's log, then rerun it -->"
 
 back_up() {
