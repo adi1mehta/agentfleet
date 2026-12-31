@@ -129,6 +129,12 @@ CREATE TABLE IF NOT EXISTS tells (
     created_at REAL NOT NULL,
     told_at REAL
 );
+CREATE TABLE IF NOT EXISTS session_starts (
+    short_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    start_id INTEGER NOT NULL,
+    started_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ship_starts (
     id INTEGER PRIMARY KEY,
     mission_id INTEGER NOT NULL,
@@ -1042,7 +1048,7 @@ def start_mission(db, session_id, name, leading=True):
         db.execute("INSERT INTO missions (name, lead, started_at) VALUES (?, ?, ?)", (name, session_id, time.time()))
     mission = find_open_mission(db, name)
     if leading:
-        # The bridge's lead whose start variable never reached its hook still leads the mission it was started for.
+        # A lead that runs this before the bridge ties it to its start still leads the mission it was started for.
         db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = ''", (session_id, mission["id"]))
     join_mission(db, session_id, mission["id"])
     return find_open_mission(db, name)
@@ -1066,8 +1072,46 @@ def take_failed_start(db, mission_id):
 
 def claim_mission(db, session_id, mission_id):
     # Only a mission still waiting for its lead: another session can take it with `agentfleet mission` while this one starts.
-    if db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = '' AND ended_at IS NULL", (session_id, mission_id)).rowcount:
-        join_mission(db, session_id, mission_id)
+    if db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = ''", (session_id, mission_id)).rowcount:
+        join_starting_session(db, session_id, mission_id)
+
+
+def join_starting_session(db, session_id, mission_id):
+    """Put a session the bridge started on its mission and return the mission; one that ended meanwhile takes the session with it."""
+    # The session list may not have given its kind yet.
+    save_ship(db, session_id, session_kind="background")
+    join_mission(db, session_id, mission_id)
+    mission = db.execute("SELECT * FROM missions WHERE id = ?", (mission_id,)).fetchone()
+    if mission["ended_at"]:
+        db.execute("UPDATE mission_members SET ending_at = ? WHERE session_id = ?", (time.time(), session_id))
+    return mission
+
+
+def save_session_start(db, short_id, kind, start_id):
+    db.execute("INSERT OR REPLACE INTO session_starts (short_id, kind, start_id, started_at) VALUES (?, ?, ?, ?)", (short_id, kind, start_id, time.time()))
+
+
+def claim_started_sessions(db):
+    """Tie each session the bridge started to its mission, added ship or worker request, once a hook or the session list named it."""
+    # The short id `claude --bg` prints is the start of the session's id.
+    for start in db.execute("SELECT session_starts.*, session_id FROM session_starts JOIN ships ON substr(session_id, 1, length(short_id)) = short_id").fetchall():
+        # The bridge and the session's hook can both be here; the one that deletes the row makes the claim.
+        if db.execute("DELETE FROM session_starts WHERE short_id = ?", (start["short_id"],)).rowcount:
+            {"lead": claim_mission, "ship": claim_ship_start, "worker": claim_worker}[start["kind"]](db, start["session_id"], start["start_id"])
+
+
+def fail_lost_starts(db):
+    """Fail each start whose session no hook and no session list named in the time a start can take."""
+    for start in db.execute("SELECT * FROM session_starts WHERE started_at < ?", (time.time() - LAUNCH_SECONDS,)).fetchall():
+        db.execute("DELETE FROM session_starts WHERE short_id = ?", (start["short_id"],))
+        fail_session_start(
+            db, start["kind"], start["start_id"],
+            f"Claude Code started session {start['short_id']} but never listed it as running. Run `claude logs {start['short_id']}` to see why.",
+        )
+
+
+def fail_session_start(db, kind, start_id, error):
+    {"lead": save_mission_error, "ship": fail_ship_start, "worker": fail_worker_request}[kind](db, start_id, error)
 
 
 def save_mission_error(db, mission_id, error):
@@ -1128,15 +1172,9 @@ def list_ship_starts(db, mission_id):
 
 def claim_ship_start(db, session_id, start_id):
     db.execute("UPDATE ship_starts SET session_id = ? WHERE id = ?", (session_id, start_id))
-    # The bridge started it with `claude --bg`, and may not have saved the session list's kind yet.
-    save_ship(db, session_id, session_kind="background")
     start = db.execute("SELECT * FROM ship_starts WHERE id = ?", (start_id,)).fetchone()
-    mission = db.execute("SELECT * FROM missions WHERE id = ?", (start["mission_id"],)).fetchone()
-    join_mission(db, session_id, mission["id"])
-    if mission["ended_at"]:
-        # The mission ended while the session started, so it ends with it as the mission's other sessions did.
-        db.execute("UPDATE mission_members SET ending_at = ? WHERE session_id = ?", (time.time(), session_id))
-    else:
+    mission = join_starting_session(db, session_id, start["mission_id"])
+    if not mission["ended_at"]:
         add_ship_notice(db, mission["lead"], f"The user started {start['name']} in {start['repo']} on your mission from the bridge. It reports to the user,"
                         f" and you can send it word with agentfleet tell. The user's words to it:\n{quote_lines(start['words'])}")
 
@@ -1433,7 +1471,7 @@ def mark_worker_request_told(db, request):
 def claim_worker(db, session_id, request_id):
     request = read_worker_request(db, request_id)
     db.execute("INSERT INTO workers (session_id, request_id) VALUES (?, ?)", (session_id, request_id))
-    join_mission(db, session_id, request["options"]["mission"])
+    join_starting_session(db, session_id, request["options"]["mission"])
 
 
 def check_worker(db, session_id):

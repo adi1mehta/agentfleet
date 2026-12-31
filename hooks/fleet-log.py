@@ -229,6 +229,8 @@ def settle_typed_prompt(db, session, path, cwd):
 def record_event(db, event):
     """Record the event; return a reason when the ship should go on with its turn."""
     session, name, cwd = event["session_id"], event["hook_event_name"], event.get("cwd")
+    # Before the event is read, so a worker's first report already goes to its lead.
+    fleet_log.claim_started_sessions(db)
     if name in (*TOOL_EVENTS, "Stop", "StopFailure") and not event.get("agent_id"):
         settle_typed_prompt(db, session, event.get("transcript_path"), cwd)
     # A Stop hook can send a ship back to work with no prompt; a background agent's tools say nothing about its turn.

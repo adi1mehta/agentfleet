@@ -40,7 +40,6 @@ CONTENT_POLICY = (
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
 STARTED_SESSION = re.compile(r"^backgrounded · (\w+)", re.MULTILINE)
-START_LIST_SECONDS = 30
 PR_FIELDS = "state,title,body,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
 REVIEW_LINE = re.compile(r"^Review:(.*)$", re.MULTILINE)
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
@@ -139,6 +138,8 @@ def refresh_ships(db):
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
         if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
+    fleet_log.claim_started_sessions(db)
+    fleet_log.fail_lost_starts(db)
 
 
 class BriefingDesk:
@@ -338,58 +339,26 @@ def launch_session(command, folder):
     return result.stdout, error and error[-2000:]
 
 
-def start_session(name, folder, prompt):
-    """Start a session in the background; return its id, or None and why the bridge has none."""
+def start_session(kind, start_id, name, folder, prompt):
+    """Start a session in the background for a mission, an added ship or a worker request, and save the id that ties it to it."""
     printed, error = launch_session(["claude", "--bg", "--name", name, "--", prompt], folder)
-    if error:
-        return None, error
-    # The session runs with the variables of a process Claude Code already had, not the bridge's, so only the short id printed here tells it apart.
+    # The session runs with the variables of a process Claude Code already had, not the bridge's, so only the id printed here tells it apart.
     started = STARTED_SESSION.search(printed)
-    if not started:
-        return None, f"claude --bg didn't print the session it started: {printed.strip()[-1000:]}"
-    # One read of the list can miss a running session.
-    for _ in range(START_LIST_SECONDS):
-        found = next((session["sessionId"] for session in read_running_sessions() or [] if session.get("id") == started.group(1)), None)
-        if found:
-            return found, None
-        time.sleep(1)
-    return None, f"Claude Code started session {started.group(1)} but doesn't list it as running. Run `claude logs {started.group(1)}` to see why."
-
-
-def start_lead(mission_id, name, folder, prompt):
-    """Start the lead in the background and give it the mission."""
-    session_id, error = start_session(f"{name} lead", folder, prompt)
+    if not error and not started:
+        error = f"claude --bg didn't print the session it started: {printed.strip()[-1000:]}"
     db = fleet_log.open_log()
     with db:
         if error:
-            fleet_log.save_mission_error(db, mission_id, error)
+            fleet_log.fail_session_start(db, kind, start_id, error)
         else:
-            fleet_log.claim_mission(db, session_id, mission_id)
-    db.close()
-
-
-def start_ship(start, folder, prompt):
-    """Start a ship you added in the background and put it on the mission."""
-    session_id, error = start_session(start["name"], folder, prompt)
-    db = fleet_log.open_log()
-    with db:
-        if error:
-            fleet_log.fail_ship_start(db, start["id"], error)
-        else:
-            fleet_log.claim_ship_start(db, session_id, start["id"])
+            fleet_log.save_session_start(db, started.group(1), kind, start_id)
+            fleet_log.claim_started_sessions(db)
     db.close()
 
 
 def start_worker(worker):
     prompt = WORKER_PROMPT.format(task=worker["task"], mission=worker["mission"], lead=worker["lead"])
-    session_id, error = start_session(worker["name"], worker["folder"], prompt)
-    db = fleet_log.open_log()
-    with db:
-        if error:
-            fleet_log.fail_worker_request(db, worker["id"], error)
-        else:
-            fleet_log.claim_worker(db, session_id, worker["id"])
-    db.close()
+    start_session("worker", worker["id"], worker["name"], worker["folder"], prompt)
 
 
 def stop_session(session_id):
@@ -961,7 +930,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return
         finally:
             db.close()
-        threading.Thread(target=start_lead, args=(mission_id, name, folder, prompt), daemon=True).start()
+        threading.Thread(target=start_session, args=("lead", mission_id, f"{name} lead", folder, prompt), daemon=True).start()
         self.send_json(200, {"id": mission_id})
 
     def change_mission(self, mission_id, change):
@@ -975,7 +944,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 mission = fleet_log.take_failed_start(db, int(mission_id))
             db.close()
             if mission:
-                threading.Thread(target=start_lead, args=(mission["id"], mission["name"], mission["lead_folder"], mission["lead_prompt"]), daemon=True).start()
+                threading.Thread(target=start_session, args=("lead", mission["id"], f"{mission['name']} lead", mission["lead_folder"], mission["lead_prompt"]), daemon=True).start()
             self.send_body(200 if mission else 409, "text/plain", b"starting" if mission else b"not a mission whose lead didn't start")
             return
         with db:
@@ -993,13 +962,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
         )
         if valid and mission:
             with db:
+                # Two ships added at once would both read the last name before either takes the next one.
+                db.execute("BEGIN IMMEDIATE")
                 start = fleet_log.add_ship_start(db, mission_id, known[repo], what.strip())
         db.close()
         if not (valid and mission):
             self.send_body(400 if not valid else 409, "text/plain", b"bad request" if not valid else b"not an open mission with its lead")
             return
         prompt = attach_screenshots(SHIP_PROMPT.format(what=what.strip(), mission=mission["name"], lead=mission["lead_name"]), attachments or [])
-        threading.Thread(target=start_ship, args=(start, repo, prompt), daemon=True).start()
+        threading.Thread(target=start_session, args=("ship", start["id"], start["name"], repo, prompt), daemon=True).start()
         self.send_json(200, start)
 
     def bring_ship(self, mission_id, session_id):

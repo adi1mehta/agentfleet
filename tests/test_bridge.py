@@ -6227,6 +6227,76 @@ def test_sessions_started_together_join_their_own_starts(fleet):
         assert "web-worker-1" in fleet.read_order(fleet.start_orders_hook(session="s1"))
 
 
+def list_waiting_starts(fleet):
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        return [row[0] for row in log.execute("SELECT short_id FROM session_starts")]
+
+
+def wait_for_waiting_start(fleet, short_id):
+    for _ in range(100):
+        if short_id in list_waiting_starts(fleet):
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"the bridge never saved the start of {short_id}")
+
+
+def test_a_worker_the_bridge_has_yet_to_see_joins_at_its_first_hook_after_a_restart(fleet):
+    web = start_led_mission(fleet)
+    fleet.quiet_background_sessions()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        assert fleet.run_command("worker", "web", "Move the button.")[0] == 0
+        wait_for_waiting_start(fleet, "bg1")
+    # Its first turn runs and ends on a question while the bridge is down.
+    for event in (build_event("SessionStart", session="bg1", cwd=str(web), source="startup"), build_event("UserPromptSubmit", session="bg1", cwd=str(web), prompt="Move the button.")):
+        fleet.send_hook(event)
+    assert fleet.end_turn("Should the button sit left or right?", session="bg1", cwd=str(web)) is None
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "web-worker-1", str(web), "idle", "background"))
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("web-worker-1")
+        assert "Should the button sit left or right?" in fleet.read_order(fleet.start_orders_hook(session="s1"))
+        ship = find_ship(bridge.read_fleet(), "web-worker-1")
+        assert ship["worker"] and ship["mission"] == find_open_mission(bridge, "Sign-in pages")["id"]
+
+
+def test_a_worker_whose_session_never_appears_fails_its_request(fleet):
+    start_led_mission(fleet)
+    fleet.quiet_background_sessions()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        assert fleet.run_command("worker", "web", "Move the button.")[0] == 0
+        wait_for_waiting_start(fleet, "bg1")
+        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+            log.execute("UPDATE session_starts SET started_at = started_at - 121")
+        assert "claude logs bg1" in fleet.read_order(fleet.start_orders_hook(session="s1"))
+        assert list_waiting_starts(fleet) == []
+
+
+@pytest.mark.parametrize("kind", ["lead", "worker", "ship"])
+def test_a_session_whose_mission_ends_while_it_starts_stops_with_it(fleet, kind):
+    web = start_led_mission(fleet)
+    fleet.quiet_background_sessions()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        if kind == "worker":
+            assert fleet.run_command("worker", "web", "Move the button.")[0] == 0
+            mission = find_open_mission(bridge, "Sign-in pages")
+        elif kind == "ship":
+            mission = find_open_mission(bridge, "Sign-in pages")
+            assert bridge.add_ship(mission, str(web), "Move the button.") == 200
+        else:
+            assert bridge.start_mission("Account pages", "Move the account pages.", [str(web)]) == 200
+            mission = find_open_mission(bridge, "Account pages")
+        wait_for_waiting_start(fleet, "bg1")
+        assert bridge.end_mission(mission) == 200
+        fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web), source="startup"))
+        fleet.send_hook(build_event("UserPromptSubmit", session="bg1", cwd=str(web), prompt="Move the button."))
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "started late", str(web), "busy", "background"))
+        assert fleet.read_stopped_sessions(count=0) == []
+        fleet.end_turn("The button moved.", session="bg1", cwd=str(web))
+        assert fleet.read_stopped_sessions() == ["bg1"]
+
+
 def start_worker(fleet, bridge, task="Move the sign-in button under the logo."):
     """Ask for a worker as the lead and return its session once it runs."""
     assert fleet.run_command("worker", "web", task)[0] == 0
@@ -8008,26 +8078,6 @@ def test_add_a_ship_starts_a_session_in_a_repo_that_answers_to_you(fleet):
         assert fleet.run_command("mission", "Refunds", session=ship["session_id"])[0] == 0
         fleet.send_hook(build_event("SessionStart", session=ship["session_id"], cwd=str(api), source="compact"))
         assert find_ship(bridge.read_fleet(), "api-1")["mission"] == find_open_mission(bridge, "Refunds")["id"]
-
-
-def test_a_ship_whose_mission_ends_while_it_starts_stops_with_it(fleet):
-    web = start_led_mission(fleet)
-    api = fleet.open_repo("api", "old2")
-    fleet.quiet_background_sessions()
-    with fleet.start_bridge() as bridge:
-        bridge.wait_for_ship("sign-in lead")
-        mission = find_open_mission(bridge, "Sign-in pages")
-        assert bridge.add_ship(mission, str(api), "Add the refunds endpoint.") == 200
-        [call] = fleet.read_background_calls()
-        assert bridge.end_mission(mission) == 200
-        # The session list can name a session before its first hook runs.
-        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "api-1", str(api), "idle", "background"))
-        bridge.wait_for_ship("api-1")
-        wait_for_joined_sessions(fleet, "ship_starts", "bg1")
-        fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(api), source="startup"))
-        fleet.send_hook(build_event("UserPromptSubmit", session="bg1", cwd=str(api), prompt=call["args"][-1]))
-        fleet.end_turn("The refunds endpoint has its route.", session="bg1", cwd=str(api))
-        assert fleet.read_stopped_sessions() == ["bg1"]
 
 
 def test_bring_a_running_session_onto_a_mission_tells_it_at_its_next_tool_call_or_prompt(fleet):
