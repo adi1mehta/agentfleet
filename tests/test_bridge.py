@@ -2342,6 +2342,20 @@ def list_channel(page):
     return [(message["kind"], message.get("count") or message["text"]) for message in page["messages"]]
 
 
+def test_orders_in_other_wordings_show_as_yours(fleet):
+    order = "Is PR 42 ready to merge?"
+    other_wording = transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION.replace("If it asks anything, answer every part of it now", "Read all of it")
+    assert other_wording != transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    fleet.write_transcript(
+        write_prompt("Add refunds"), write_added_context(f"{other_wording}\n\nUse the new payments API"),
+        write_added_context(f"{transcript.ORDER_BETWEEN_TOOLS_INTRODUCTION}\n\n{order}"),
+    )
+    with fleet.start_bridge() as bridge:
+        messages = bridge.read_channel()["messages"]
+    assert [(message["kind"], message["text"]) for message in messages] == [("prompt", "Add refunds"), ("prompt", "Use the new payments API"), ("prompt", order)]
+
+
 def test_the_channel_shows_what_was_said_and_counts_the_rest(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.write_transcript(
