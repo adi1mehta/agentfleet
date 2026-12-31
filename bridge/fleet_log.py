@@ -1058,6 +1058,55 @@ def start_mission(db, session_id, name, leading=True):
     return find_open_mission(db, name)
 
 
+def name_mission_subject(mission_id):
+    return f"mission:{mission_id}"
+
+
+def choose_mission_name(db, session_id):
+    name = taken = read_ship(db, session_id)["name"] or session_id[:8]
+    number = 1
+    while find_open_mission(db, taken):
+        number += 1
+        taken = f"{name} {number}"
+    return taken
+
+
+def lead_own_mission(db, session_id):
+    """The open mission the session leads, started now if it is on none; return it, or None and why not.
+
+    Run it in the write that adds the first ship, so a refusal leaves no mission and two at once make one.
+    """
+    mission = find_ship_mission(db, session_id) or find_led_mission(db, session_id)
+    if mission:
+        return (mission, None) if mission["lead"] == session_id else (None, f"That session is on {mission['name']} now, led by {mission['lead_name']}.")
+    if not read_ship(db, session_id):
+        return None, "That session isn't running."
+    if check_worker(db, session_id):
+        return None, "That session is a worker a lead started, so it can't lead a mission."
+    mission_id = db.execute(
+        "INSERT INTO missions (name, lead, started_at) VALUES (?, ?, ?)", (choose_mission_name(db, session_id), session_id, time.time()),
+    ).lastrowid
+    # Its reports, your directions and its briefing were a mission of one's, so all of them count from the start.
+    db.execute("INSERT OR REPLACE INTO mission_members (session_id, mission_id, joined_at, directions_from) VALUES (?, ?, 0, 0)", (session_id, mission_id))
+    db.execute("UPDATE briefings SET session_id = ? WHERE session_id = ?", (name_mission_subject(mission_id), session_id))
+    return find_led_open_mission(db, mission_id), None
+
+
+def add_lead_notice(db, mission):
+    add_ship_notice(
+        db, mission["lead"], f'You lead the mission "{mission["name"]}" now, since the user added a ship to your session on the bridge.'
+        " To hand out more of the work, run `agentfleet worker '<repo>' '<what to do>'`; to send a ship word, `agentfleet tell '<ship>' '<text>'`."
+        " Once the mission's work is done, run `agentfleet mission end`.", wakes=False, mission_id=mission["id"],
+    )
+
+
+def check_lead_told(db, mission, since):
+    """Whether the lead had heard that it leads before then: a ship added earlier is no reason to wake it."""
+    return not db.execute(
+        "SELECT 1 FROM ship_notices WHERE session_id = ? AND mission_id = ? AND NOT wakes AND (told_at IS NULL OR told_at >= ?)", (mission["lead"], mission["id"], since),
+    ).fetchone()
+
+
 def add_mission(db, name, repos, lead_folder, lead_prompt):
     """A mission the bridge starts: it has no lead until its lead's session starts and claims it."""
     return db.execute(
@@ -1180,7 +1229,8 @@ def claim_ship_start(db, session_id, start_id):
     mission = join_starting_session(db, session_id, start["mission_id"])
     if not mission["ended_at"]:
         add_ship_notice(db, mission["lead"], f"The user started {start['name']} in {start['repo']} on your mission from the bridge. It reports to the user,"
-                        f" and you can send it word with agentfleet tell. The user's words to it:\n{quote_lines(start['words'])}")
+                        f" and you can send it word with agentfleet tell. The user's words to it:\n{quote_lines(start['words'])}",
+                        wakes=check_lead_told(db, mission, start["started_at"]))
 
 
 def bring_ship(db, session_id, mission_id):
@@ -1204,7 +1254,8 @@ def bring_ship(db, session_id, mission_id):
     add_ship_notice(db, session_id, f'You are on the mission "{mission["name"]}" now, led by {mission["lead_name"]}{left}.'
                     " Your reports and questions still go to the user, and the lead may send you word through the bridge.", wakes=False, mission_id=mission["id"])
     came = f' from the mission "{old["name"]}"' if old else ""
-    add_ship_notice(db, mission["lead"], f"The user moved {place} onto your mission{came} on the bridge. It reports to the user, and you can send it word with agentfleet tell.")
+    add_ship_notice(db, mission["lead"], f"The user moved {place} onto your mission{came} on the bridge. It reports to the user, and you can send it word with agentfleet tell.",
+                    wakes=check_lead_told(db, mission, time.time()))
     if old and old["lead"]:
         add_ship_notice(db, old["lead"], f'The user moved {place} off your mission to the mission "{mission["name"]}" on the bridge.')
     return None
@@ -1283,6 +1334,12 @@ def list_ended_mission_members(db, session_id=None):
         " WHERE members.ending_at IS NOT NULL AND ended_at IS NOT NULL AND status != 'left' AND COALESCE(session_kind, '') != 'background'"
         " AND (? IS NULL OR members.session_id = ?)", (session_id, session_id),
     ).fetchall()
+
+
+def check_mission_ending(db, session_id):
+    return db.execute(
+        "SELECT 1 FROM mission_members JOIN missions ON missions.id = mission_id WHERE session_id = ? AND ending_at IS NOT NULL AND ended_at IS NOT NULL", (session_id,),
+    ).fetchone() is not None
 
 
 def take_ended_mission(db, session_id):

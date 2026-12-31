@@ -30,7 +30,7 @@ async function sendShipForm() {
   Object.assign(shipForm, { sending: true, notice: "" });
   drawShipForm();
   const body = mode === "start" ? { repo, what, attachments: pictures.map(({ path }) => path) } : { session_id: session };
-  const response = await callBridge(`/api/missions/${mission.id}/ships`, body).catch(() => null);
+  const response = await callBridge(mission.id ? `/api/missions/${mission.id}/ships` : `/api/ships/${mission.lead}/ships`, body).catch(() => null);
   shipForm.sending = false;
   if (!response?.ok) {
     shipForm.notice = !response ? "The bridge didn't answer. Try again."
@@ -60,7 +60,7 @@ function drawShipChoices(parent) {
     drawPictures(shipForm.pictures, drop, index => { shipForm.pictures.splice(index, 1); drawShipForm(); });
     return;
   }
-  const ships = fleet.ships.filter(ship => ship.mission !== mission.id);
+  const ships = fleet.ships.filter(ship => !mission.ships.includes(ship.session_id));
   makeElement("p", { id: "ship-sessions", class: "label", text: "Running sessions" }, parent);
   const choices = makeElement("div", { class: "repo-choices", role: "group", "aria-labelledby": "ship-sessions" }, parent);
   for (const ship of ships) {
@@ -94,7 +94,7 @@ function drawShipForm() {
   if (focused) findElement(focused)?.focus();
 }
 
-/** The ships you added that haven't joined yet, then Add a ship, at the end of an open mission's chips. */
+/** The ships you added that haven't joined yet, then Add a ship, at the end of an open mission's chips or a mission of one's. */
 function drawShipStarts(mission, chips) {
   for (const start of mission.starting_ships) {
     const chip = makeElement("div", { class: "ship-chip ship-start", "data-field": `start ${start.id}` }, chips);

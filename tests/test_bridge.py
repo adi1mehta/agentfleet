@@ -8376,7 +8376,6 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         card, form = page.locator("#card"), page.locator("#ship-form")
         open_mission(page, "footer")
         expect_text(card, "Mission of one")
-        assert card.get_by_role("button", name="Add a ship").count() == 0
         open_mission(page, "Billing")
         card.get_by_role("button", name="Add a ship").click()
         repos = form.get_by_role("group", name="Repo").get_by_role("button").all_inner_texts()
@@ -8416,6 +8415,158 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         form.get_by_role("button", name="Bring", exact=True).click()
         expect_text(card.locator(".ship-chips"), "accounts-api")
     assert [call["args"][2] for call in fleet.read_background_calls(count=3)] == ["api-1", "api-1", "infra-1"]
+
+
+def start_lone_sessions(fleet, kind="interactive"):
+    """checkout (s1) at web and search (s2) at api, each on no mission; return their folders."""
+    web, api = fleet.open_repo("web", "old1"), fleet.open_repo("api", "old2")
+    for session, folder in (("s1", web), ("s2", api)):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(folder)))
+    fleet.set_running_sessions(("s1", "checkout", str(web), "idle", kind), ("s2", "search", str(api), "idle"))
+    return web, api
+
+
+@pytest.mark.parametrize("kind", ["interactive", "background"])
+def test_add_a_ship_on_a_mission_of_ones_page_makes_it_a_mission_it_leads(fleet, open_page, kind):
+    web, api = start_lone_sessions(fleet, kind)
+    fleet.end_turn("Split payments work.", cwd=str(web))
+    fleet.file_step("Turn on refunds", session="s1")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.wait_for_ship("search")
+        card, form = page.locator("#card"), page.locator("#ship-form")
+        page.locator('[data-field="strip ss1"]').click()
+        page.locator("#rows .overview-title").click()
+        expect_text(card.locator(".kicker"), "Mission of one")
+        card.get_by_role("button", name="Add a ship").click()
+        form.get_by_role("button", name="Cancel").click()
+        assert bridge.read_fleet()["missions"] == []
+        hook = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship("checkout")
+        card.get_by_role("button", name="Add a ship").click()
+        expect_text(form, "Add a ship to checkout")
+        assert form.get_by_role("group", name="Repo").get_by_role("button").first.inner_text() == "web"
+        form.get_by_role("button", name="api", exact=True).click()
+        form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
+        form.get_by_role("button", name="Start", exact=True).click()
+        expect_text(card.locator(".ship-chips"), "api-1")
+        assert (card.locator("h2").inner_text(), card.locator(".kicker").inner_text().lower()) == ("checkout", "mission")
+        expect_text(card, "Lead at web")
+        expect_text(card, "Split payments work.")
+        assert "Turn on refunds" in list_titles(page)
+        bridge.wait_for_ship("api-1")
+        [mission] = bridge.read_fleet()["missions"]
+        assert (mission["name"], mission["lead"], len(mission["ships"])) == ("checkout", "s1", 2)
+        assert 'You work on the mission "checkout", led by checkout.' in read_first_prompt(fleet.read_background_calls()[0])
+        time.sleep(1.5)
+        assert hook.poll() is None
+        told = fleet.finish_tool(cwd=str(web))
+        assert 'You lead the mission "checkout" now' in told and "api-1 in api" in told and "> Add the refunds endpoint." in told
+        assert all(command in told for command in ("agentfleet worker", "agentfleet tell", "agentfleet mission end"))
+        assert fleet.finish_tool(cwd=str(web)) is None
+        card.get_by_role("button", name="End mission").click()
+        page.locator('[data-field="strip m1"]').wait_for(state="detached")
+        assert bridge.read_fleet()["missions"] == []
+
+
+def test_bringing_a_session_onto_a_mission_of_one_makes_one_mission_only_when_it_moves(fleet):
+    web, _ = start_two_missions(fleet)
+    ships = "/api/ships/s4/ships"
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        worker = start_worker(fleet, bridge)
+        for body, status in (({"session_id": "s1"}, 409), ({"session_id": "nobody"}, 409), ({"session_id": "s4"}, 409), ({"repo": "/nowhere", "what": "Fix it."}, 400)):
+            assert bridge.send_request(ships, "POST", body=body) == status
+        for session in (worker, "s2", "nobody"):
+            assert bridge.send_request(f"/api/ships/{session}/ships", "POST", body={"repo": str(web), "what": "Fix it."}) == 409
+        assert sorted(mission["name"] for mission in bridge.read_fleet()["missions"]) == ["Billing", "Sign-in pages"]
+        hook = fleet.start_orders_hook(session="s4")
+        bridge.wait_for_listening_ship("footer")
+        assert bridge.send_request(ships, "POST", body={"session_id": "s2"}) == 200
+        footer = find_open_mission(bridge, "footer")
+        assert (footer["lead"], footer["ships"]) == ("s4", ["s4", "s2"])
+        time.sleep(1.5)
+        assert hook.poll() is None
+        told = fleet.finish_tool(session="s4")
+        assert 'You lead the mission "footer" now' in told and 'moved accounts-api (api)' in told
+        assert bridge.send_request(ships, "POST", body={"repo": str(web), "what": "Fix the header."}) == 200
+        assert "The user started web-1 in web on your mission" in fleet.read_order(hook)
+        assert find_open_mission(bridge, "footer")["id"] == footer["id"]
+
+
+def test_a_new_lead_that_heard_before_its_ship_joined_is_not_woken_for_it(fleet):
+    web, _ = start_lone_sessions(fleet)
+    fleet.set_running_sessions(("s1", None, str(web), "idle"))
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("s1")
+        hook = fleet.start_orders_hook()
+        fleet.quiet_background_sessions()
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"repo": str(web), "what": "Fix the header."}) == 200
+        assert 'You lead the mission "s1" now' in fleet.finish_tool(cwd=str(web))
+        wait_for_waiting_start(fleet, "bg1")
+        fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web)))
+        time.sleep(1.5)
+        assert hook.poll() is None
+        assert "The user started web-1 in web on your mission" in fleet.finish_tool(cwd=str(web))
+
+
+def test_two_ships_added_at_once_make_one_mission_with_a_free_name(fleet):
+    web, api = start_lone_sessions(fleet)
+    assert fleet.run_command("mission", "Checkout", session="s2")[0] == 0
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("checkout")
+        with ThreadPoolExecutor() as pool:
+            added = [pool.submit(bridge.send_request, "/api/ships/s1/ships", "POST", body={"repo": str(web), "what": f"Part {part}."}) for part in range(3)]
+            asked = [pool.submit(fleet.run_command, "worker", "web", f"Task {task}.") for task in range(2)]
+        assert [each.result() for each in added] == [200] * 3 and [each.result()[0] for each in asked] == [0] * 2
+        assert [(mission["name"], mission["lead"]) for mission in bridge.read_fleet()["missions"]] == [("Checkout", "s2"), ("checkout 2", "s1")]
+
+
+@pytest.mark.parametrize("kind", ["interactive", "background"])
+def test_a_session_on_no_mission_leads_one_once_it_asks_for_a_worker(fleet, kind):
+    web, _ = start_lone_sessions(fleet, kind)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("checkout")
+        assert fleet.run_command("worker", "mobile", "Move the button.")[0] == 1
+        assert bridge.read_fleet()["missions"] == []
+        status, printed = fleet.run_command("worker", "web", "Move the button.")
+        assert status == 0 and "You lead the mission checkout now" in printed and "Starting web-worker-1 at web." in printed
+        bridge.wait_for_ship("web-worker-1")
+        [mission] = bridge.read_fleet()["missions"]
+        assert (mission["name"], mission["lead"], len(mission["ships"])) == ("checkout", "s1", 2)
+        assert fleet.finish_tool(cwd=str(web)) is None
+        # The user ending the mission stands: a lead still in its turn can't start another one this way.
+        fleet.send_hook(build_event("UserPromptSubmit", cwd=str(web), prompt="Go on."))
+        assert bridge.end_mission(mission) == 200
+        status, printed = fleet.run_command("worker", "web", "Move the logo.")
+        assert status == 1 and "mission ended" in printed
+        assert bridge.read_fleet()["missions"] == []
+
+
+@pytest.mark.parametrize("earlier", ["none", "ended and heard", "ended and not heard"])
+def test_a_mission_of_ones_briefing_and_reports_stay_once_it_is_a_mission(fleet, earlier):
+    web, _ = start_lone_sessions(fleet)
+    fleet.write_transcript(write_prompt("Plan the refunds first", timestamp=write_moment(-3600)))
+    if earlier != "none":
+        assert fleet.run_command("mission", "Old work")[0] == 0
+    with fleet.start_bridge() as bridge:
+        if earlier != "none":
+            assert bridge.end_mission(find_open_mission(bridge, "Old work")) == 200
+        if earlier == "ended and heard":
+            assert "The mission Old work ended" in fleet.read_order(fleet.start_orders_hook())
+        fleet.answer_model(BRIEFING_ANSWER)
+        for text in ("The plan is ready.", "Refunds are in."):
+            fleet.end_turn(text, cwd=str(web))
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.answer_model(UPDATED_ANSWER)
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"session_id": "s2"}) == 200
+        [mission] = bridge.read_fleet()["missions"]
+        briefing = bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        assert len(briefing["reports"]) == 2
+        fleet.end_turn("Old orders are listed.", cwd=str(web))
+        bridge.update_mission_briefing(mission)
+        bridge.wait_for_briefing(UPDATED, mission=mission["id"])
+    assert "Plan the refunds first" in fleet.read_model_calls()[-1]["prompt"]
 
 
 def kill_port_listeners(port):

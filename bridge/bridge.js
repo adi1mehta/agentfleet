@@ -544,8 +544,9 @@ function drawMissionPage(card, entry) {
   const counts = describeCounts(countKinds(listWaits(entry)));
   makeElement("h3", { text: counts ? `Waits on you: ${counts}, listed on the left` : "Nothing waits on you" }, page);
   const chips = entry.ships.length && drawMissionChips(entry, page);
-  // Only an open mission with its lead lists ships you started; Add a ship goes there.
+  // Only an open mission with its lead lists ships you started. A session on none starts its own with its first ship, unless it is a lead's worker.
   if (chips && entry.mission?.starting_ships) drawShipStarts(entry.mission, chips);
+  else if (chips && !entry.mission && !findShip(entry.lead).worker) drawShipStarts({ ...entry, starting_ships: [] }, chips);
   if (entry.mission?.ended?.length) drawEndedShips(entry, page);
   drawMissionReports(entry, page);
   const actions = makeElement("div", { class: "actions" }, page);
