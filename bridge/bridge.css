@@ -267,6 +267,9 @@ main[data-talking] #reader { overflow: hidden; }
 @media (max-width: 900px) {
   body { height: auto; min-height: 100vh; }
   #strip { flex-basis: 100%; order: 1; }
+  #tools { flex: 0 1 auto; min-width: 0; }
+  #summary { white-space: normal; text-align: right; }
+  #search { flex: 0 1 190px; min-width: 0; }
   main { display: flex; flex-direction: column; }
   #rows { max-height: 430px; }
   main[data-talking] #reader { height: 85vh; }

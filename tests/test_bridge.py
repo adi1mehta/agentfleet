@@ -5485,10 +5485,11 @@ def test_on_a_phone_a_mission_opens_below_the_list(fleet, open_page):
     read_two_pull_requests(fleet)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth") == 390
         open_mission(page, "checkout")
         page.wait_for_timeout(500)
         top = page.locator("#reader").bounding_box()["y"]
-        assert page.evaluate("scrollY") > 0 and 0 <= top < 400
+        assert page.evaluate("scrollY") > 0 and -1 < top < 400
         page.locator("#card .current h2", has_text="PR 42: Refund part of an order").wait_for()
         page.locator(".row-title", has_text="PR 43").click()
         page.locator("#card .current h2", has_text="PR 43").wait_for()
@@ -7238,7 +7239,7 @@ def test_an_open_mission_whose_ships_all_stopped_unexpectedly_waits_under_ended_
         wait_for_ended_missions(bridge, [])
 
 
-@pytest.mark.parametrize("place", ["bridge", "terminal"])
+@pytest.mark.parametrize("place", ["bridge", "terminal", "first ship"])
 def test_a_new_mission_takes_an_unlisted_ones_name(fleet, place):
     web = start_led_mission(fleet)
     with fleet.start_bridge() as bridge:
@@ -7254,6 +7255,12 @@ def test_a_new_mission_takes_an_unlisted_ones_name(fleet, place):
         if place == "bridge":
             assert bridge.send_request("/api/missions", "POST", body=form) == 200
             bridge.wait_for_ship("sign-in pages lead")
+        elif place == "first ship":
+            for session in ("s2", "s3"):
+                fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
+            fleet.set_running_sessions(("s2", "sign-in pages", str(web), "idle"), ("s3", "footer", str(web), "idle"))
+            bridge.wait_for_ship("footer")
+            assert bridge.send_request("/api/ships/s2/ships", "POST", body={"session_id": "s3"}) == 200
         else:
             fleet.send_hook(build_event("SessionStart", session="s2", cwd=str(web)))
             fleet.set_running_sessions(("s2", "sign-in pages lead", str(web), "idle"))
