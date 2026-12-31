@@ -6240,7 +6240,7 @@ def wait_for_waiting_start(fleet, short_id):
     raise AssertionError(f"the bridge never saved the start of {short_id}")
 
 
-def test_a_worker_the_bridge_has_yet_to_see_joins_at_its_first_hook_after_a_restart(fleet):
+def test_a_starting_worker_joins_while_the_bridge_is_down(fleet):
     web = start_led_mission(fleet)
     fleet.quiet_background_sessions()
     with fleet.start_bridge() as bridge:
@@ -6257,6 +6257,26 @@ def test_a_worker_the_bridge_has_yet_to_see_joins_at_its_first_hook_after_a_rest
         assert "Should the button sit left or right?" in fleet.read_order(fleet.start_orders_hook(session="s1"))
         ship = find_ship(bridge.read_fleet(), "web-worker-1")
         assert ship["worker"] and ship["mission"] == find_open_mission(bridge, "Sign-in pages")["id"]
+
+
+def test_an_added_ship_joins_before_its_first_hook(fleet):
+    web = start_led_mission(fleet)
+    fleet.quiet_background_sessions()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        mission = find_open_mission(bridge, "Sign-in pages")
+        assert bridge.add_ship(mission, str(web), "Move the button.") == 200
+        wait_for_waiting_start(fleet, "bg1")
+        busy = ("bg1", "web-1", str(web), "busy", "background")
+        fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), busy)
+        bridge.wait_for_ship("web-1")
+        wait_for_joined_sessions(fleet, "ship_starts", "bg1")
+        # Its mission ends before its first hook runs, which leaves the mark that stops it.
+        assert bridge.end_mission(mission) == 200
+        fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web), source="startup"))
+        fleet.send_hook(build_event("UserPromptSubmit", session="bg1", cwd=str(web), prompt="Move the button."))
+        fleet.end_turn("The button moved.", session="bg1", cwd=str(web))
+        assert "bg1" in fleet.read_stopped_sessions()
 
 
 def test_a_worker_whose_session_never_appears_fails_its_request(fleet):
@@ -6291,8 +6311,9 @@ def test_a_session_whose_mission_ends_while_it_starts_stops_with_it(fleet, kind)
         assert bridge.end_mission(mission) == 200
         fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web), source="startup"))
         fleet.send_hook(build_event("UserPromptSubmit", session="bg1", cwd=str(web), prompt="Move the button."))
+        # An unknown kind would read as a terminal's, which hears that its mission ended and is never stopped.
+        assert next(ship for ship in bridge.read_fleet()["ships"] if ship["session_id"] == "bg1")["session_kind"] == "background"
         fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), ("bg1", "started late", str(web), "busy", "background"))
-        assert fleet.read_stopped_sessions(count=0) == []
         fleet.end_turn("The button moved.", session="bg1", cwd=str(web))
         assert fleet.read_stopped_sessions() == ["bg1"]
 
