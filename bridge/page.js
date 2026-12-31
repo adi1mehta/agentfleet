@@ -116,7 +116,7 @@ async function callBridge(path, body) {
     findElement("trouble").textContent = "";
     return response;
   } catch (error) {
-    findElement("trouble").textContent = "The bridge isn't answering. Start it again with python3 bridge/serve.py.";
+    findElement("trouble").textContent = "The bridge isn't answering. Start it again with agentfleet bridge start.";
     throw error;
   }
 }
