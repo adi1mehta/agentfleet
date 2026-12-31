@@ -46,7 +46,7 @@ def test_setup_installs_the_directives_and_skills_for_codex(home):
     [backup] = (home / ".agentfleet" / "backups").glob("*/codex/AGENTS.md")
     assert backup.read_text() == "Always answer in French.\n"
     skills = {path.name: os.path.realpath(path) for path in (home / ".codex" / "skills").iterdir()}
-    assert skills == {name: str(REPO / "skills" / name) for name in ("academy", "prune-tests", "runbook")}
+    assert skills == {path.parent.name: str(path.parent) for path in (REPO / "skills").glob("*/SKILL.md")}
 
     # Codex reads a copy, so running setup again is how a new line of your log reaches it.
     captains_log = home / ".agentfleet" / "captains-log.md"
