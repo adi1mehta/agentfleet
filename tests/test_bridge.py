@@ -34,7 +34,11 @@ COMMAND = REPO / "bin" / "agentfleet"
 FAKE_CLAUDE = f"""#!{sys.executable}
 import fcntl, json, os, subprocess, sys, time, uuid
 if sys.argv[1:2] == ["agents"]:
-    sys.stdout.write(open(os.environ["FAKE_AGENTS_FILE"]).read())
+    listed = open(os.environ["FAKE_AGENTS_FILE"]).read()
+    if "--all" in sys.argv:
+        running = json.loads(listed)
+        listed = json.dumps(running + [job for id, job in json.load(open(os.environ["FAKE_AGENTS_FILE"] + ".jobs")).items() if id not in {{agent["sessionId"] for agent in running}}])
+    sys.stdout.write(listed)
     sys.stdout.flush()
     time.sleep(float(os.environ["FAKE_CLAUDE_SECONDS"]))
     sys.exit()
@@ -51,8 +55,6 @@ if args[:1] == ["stop"]:
     fcntl.flock(lock, fcntl.LOCK_EX)
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps([agent for agent in agents if agent["sessionId"] != args[1]]))
-    with open(os.environ["FAKE_AGENTS_FILE"] + ".stopped", "a") as stopped:
-        stopped.writelines(json.dumps(agent) + "\\n" for agent in agents if agent["sessionId"] == args[1])
     sys.exit()
 if "--bg" in args:
     with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
@@ -70,14 +72,17 @@ if "--bg" in args:
         print("backgrounded · bg1")
         sys.exit()
     resumed = args[args.index("--resume") + 1] if "--resume" in args else None
-    session = resumed or str(uuid.uuid4())
-    stopped = open(os.environ["FAKE_AGENTS_FILE"] + ".stopped").read().splitlines() if resumed and os.path.exists(os.environ["FAKE_AGENTS_FILE"] + ".stopped") else []
-    name = args[args.index("--name") + 1] if "--name" in args else next((json.loads(line)["name"] for line in stopped if json.loads(line)["sessionId"] == resumed), resumed)
     lock = open(os.environ["FAKE_AGENTS_FILE"] + ".lock", "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
+    # A session that ran in the background keeps its name, and any flag starts a copy of it; one from a terminal gets a made-up name unless it's passed one.
+    jobs = json.load(open(os.environ["FAKE_AGENTS_FILE"] + ".jobs"))
+    copied = resumed in jobs and args[:4] != ["--bg", "--resume", resumed, "--"]
+    session = resumed if resumed and not copied else str(uuid.uuid4())
+    name = args[args.index("--name") + 1] if "--name" in args else jobs[resumed]["name"] if resumed in jobs else "a made-up name"
     agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
     agents.append({{"id": session[:8], "sessionId": session, "name": name, "cwd": os.getcwd(), "status": "idle", "kind": "background", "pid": 1, "startedAt": 0}})
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps(agents))
+    open(os.environ["FAKE_AGENTS_FILE"] + ".jobs", "w").write(json.dumps({{**jobs, session: agents[-1]}}))
     lock.close()
     event = {{"hook_event_name": "SessionStart", "session_id": session, "cwd": os.getcwd(), "transcript_path": "/dev/null", "source": "resume" if resumed else "startup"}}
     # Claude Code starts the session in a process that was already running, with that process's variables and not the caller's.
@@ -120,6 +125,7 @@ def fleet(tmp_path):
     (bin_dir / "agentfleet").symlink_to(COMMAND)
     agents_file = tmp_path / "agents.json"
     agents_file.write_text("[]")
+    Path(f"{agents_file}.jobs").write_text("{}")
     pr_file = tmp_path / "pr.json"
     pr_file.write_text(json.dumps({"state": "OPEN", "body": REVIEW_LINE}))
     (tmp_path / "model-answer.json").write_text('{"error": "No model answers in this test."}')
@@ -164,6 +170,10 @@ class Fleet:
             {"id": sid[:8], "sessionId": sid, "name": name, "cwd": cwd, "status": status, "kind": kind[0] if kind else "interactive", "pid": 1, "startedAt": 0}
             for sid, name, cwd, status, *kind in sessions
         ]))
+        jobs = Path(f"{self.agents_file}.jobs")
+        jobs.write_text(json.dumps({
+            **json.loads(jobs.read_text()), **{agent["sessionId"]: agent for agent in json.loads(self.agents_file.read_text()) if agent["kind"] == "background"},
+        }))
 
     def describe_pull_request(self, number, title, **fields):
         """What GitHub says about one pull request from now on."""
@@ -6792,7 +6802,7 @@ def test_you_resume_a_terminal_session_you_closed_back_onto_its_ended_mission(fl
         expect_text(docs, "Closed")
         docs.get_by_role("button", name="Resume sign-in docs").click()
         [call] = fleet.read_background_calls()
-        assert call["args"][:4] == ["--bg", "--resume", "t3", "--"] and call["cwd"] == str(web)
+        assert call["args"][:6] == ["--bg", "--name", "sign-in docs", "--resume", "t3", "--"] and call["cwd"] == str(web)
         # Until the session list names it, the bridge would take it for the terminal it was and tell it, not stop it, if the mission ended again.
         for _ in range(100):
             with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
@@ -6801,9 +6811,36 @@ def test_you_resume_a_terminal_session_you_closed_back_onto_its_ended_mission(fl
                 break
             time.sleep(0.02)
         assert kind == "background"
-        bridge.wait_for_ship("t3")
+        bridge.wait_for_ship("sign-in docs")
         assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "t3"])]
         assert [ship["name"] for ship in find_open_mission(bridge, "Sign-in pages")["ended"]] == ["sign-in tests"]
+
+
+def test_resume_keeps_a_sessions_name(fleet):
+    web = start_led_mission(fleet)
+    for session in ("t2", "t3", "bg1"):
+        fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
+        assert fleet.run_command("mission", "join", "Sign-in pages", session=session)[0] == 0
+    lead = ("s1", "sign-in lead", str(web), "idle")
+    fleet.set_running_sessions(lead, ("t2", "sign-in api", str(web), "idle"), ("t3", "sign-in docs", str(web), "idle"), ("bg1", "web-worker-1", str(web), "idle", "background"))
+    prompt = {"type": "user", "cwd": str(web), "message": {"role": "user", "content": "Write the docs page."}}
+    with fleet.start_bridge() as bridge:
+        for name in ("sign-in api", "sign-in docs", "web-worker-1"):
+            bridge.wait_for_ship(name)
+        # You rename t2 and close it before the bridge reads the session list again, and rename bg1 while it runs.
+        fleet.write_transcript(prompt, {"type": "ai-title", "aiTitle": "Sign-in API"}, {"type": "custom-title", "customTitle": "payments api"}, {"type": "custom-title", "customTitle": "refunds api"}, {"type": "ai-title", "aiTitle": "Sign-in API"}, session="t2", project=web)
+        for session in ("t3", "bg1"):
+            fleet.write_transcript(prompt, session=session, project=web)
+        fleet.set_running_sessions(lead, ("bg1", "footer fixer", str(web), "idle", "background"))
+        bridge.wait_for_ship("footer fixer")
+        fleet.set_running_sessions(lead)
+        for session in ("t2", "t3", "bg1"):
+            fleet.send_hook(build_event("SessionEnd", session=session, cwd=str(web)))
+            wait_for_ship_left(bridge, session)
+            assert bridge.send_request(f"/api/ships/{session}/resume", "POST", body={}) == 200
+        for name, session in (("refunds api", "t2"), ("sign-in docs", "t3"), ("footer fixer", "bg1")):
+            bridge.wait_for_ship(name)
+            assert find_ship(bridge.read_fleet(), name)["session_id"] == session
 
 
 def test_you_end_a_mission_on_its_page_and_resume_one_of_its_ships_under_ended(fleet, open_page):
@@ -7285,7 +7322,6 @@ def test_a_worker_ended_in_its_turn_that_exits_and_you_resume_runs_on(fleet):
         fleet.agents_file.write_text(json.dumps([agent for agent in json.loads(fleet.agents_file.read_text()) if agent["sessionId"] != worker]))
         fleet.send_hook(build_event("SessionEnd", session=worker, cwd=str(web)))
         wait_for_ship_left(bridge, worker)
-        Path(fleet.env["FAKE_AGENTS_FILE"] + ".stopped").write_text(json.dumps({"sessionId": worker, "name": "web-worker-1"}) + "\n")
         assert bridge.send_request(f"/api/ships/{worker}/resume", "POST", body={}) == 200
         bridge.wait_for_ship("web-worker-1")
         fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt=transcript.RESUME_PROMPT))

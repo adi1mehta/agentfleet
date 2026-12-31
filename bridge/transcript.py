@@ -95,6 +95,16 @@ def read_project_folder(path):
     return next((record["cwd"] for _, record in records if isinstance(record.get("cwd"), str) and re.sub(r"[^A-Za-z0-9]", "-", record["cwd"]) == project), None)
 
 
+def read_given_name(path):
+    """The name you last gave the session, or None; Claude Code writes it again as the transcript grows."""
+    try:
+        size = os.path.getsize(path)
+        names = [record.get("customTitle") for _, record in read_records(path, max(0, size - TAIL_BYTES), size)]
+    except OSError:
+        return None
+    return next(filter(None, reversed(names)), None)
+
+
 def check_turn_running(path):
     """Whether the transcript's last turn goes on: Esc ends one with a line of its own, which prompts can follow."""
     try:

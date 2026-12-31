@@ -110,9 +110,9 @@ CHECKS_NOTICE = (
 CONFLICT_NOTICE = "{url} conflicts with {base}. Fetch, merge the latest {base} from GitHub into your branch, resolve the conflicts, run the tests and push. Never rebase."
 
 
-def read_running_sessions():
+def read_session_list(*flags):
     try:
-        result = subprocess.run(["claude", "agents", "--json"], capture_output=True, text=True, timeout=20)
+        result = subprocess.run(["claude", "agents", "--json", *flags], capture_output=True, text=True, timeout=20)
         return json.loads(result.stdout) if result.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
@@ -120,7 +120,7 @@ def read_running_sessions():
 
 def refresh_ships(db):
     asked_at = time.time()
-    sessions = read_running_sessions()
+    sessions = read_session_list()
     if sessions is None:
         return
     # What a hook wrote since is newer than this list, and the lock keeps another from writing meanwhile.
@@ -400,16 +400,22 @@ def resume_session(session_id):
     # One at a time, so a second press finds the session the first one started.
     with RESUME_LOCK:
         db = fleet_log.open_log()
-        ship = db.execute("SELECT status FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+        ship = db.execute("SELECT status, name FROM ships WHERE session_id = ?", (session_id,)).fetchone()
         db.close()
         path = transcript.find_transcript(session_id)
-        folder, sessions = path and transcript.read_project_folder(path), read_running_sessions()
+        folder, sessions = path and transcript.read_project_folder(path), read_session_list()
         # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
         if not ship or ship["status"] != "left" or sessions is None or any(session.get("sessionId") == session_id for session in sessions):
             return "It runs, or the bridge can't tell whether it does."
         if not (folder and os.path.isdir(folder)):
             return "The folder it ran in is gone, so Claude Code can't find its conversation."
-        _, error = launch_session(["claude", "--bg", "--resume", session_id, "--", transcript.RESUME_PROMPT], folder)
+        background = read_session_list("--all")
+        if background is None:
+            return "The bridge can't read Claude Code's list of sessions. Try again."
+        # Claude Code keeps the name of a session that ran in the background, and any flag would start a copy of it; one from a terminal gets a new name unless it's passed its own.
+        kept = any(session.get("sessionId") == session_id for session in background)
+        name = None if kept else transcript.read_given_name(path) or ship["name"]
+        _, error = launch_session(["claude", "--bg", *(["--name", name] if name else []), "--resume", session_id, "--", transcript.RESUME_PROMPT], folder)
         if not error:
             db = fleet_log.open_log()
             with db:
