@@ -4227,15 +4227,15 @@ def test_a_session_closes_a_step_with_a_reason(fleet):
         status, printed = fleet.run_command("step", "close", str(step["id"]), "Again", session="s2")
         assert status == 0 and re.search(rf"Step {step['id']} was already closed on \d\d \w+ at \d\d:\d\d: The key no longer works, I tried it", printed)
         fleet.file_step()
-        [step] = list_steps(bridge.read_fleet())
-        assert bridge.finish_step(step) == 200
-        status, printed = fleet.run_command("step", "close", str(step["id"]), "It is gone", session="s2")
-        assert status == 0 and f"The user already did step {step['id']} on " in printed
+        [done] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(done) == 200
+        status, printed = fleet.run_command("step", "close", str(done["id"]), "It is gone", session="s2")
+        assert status == 0 and f"The user already did step {done['id']} on " in printed
         fleet.file_step("Delete the old key")
-        [step] = list_steps(bridge.read_fleet())
-        assert bridge.resolve(step) == 200
-        status, printed = fleet.run_command("step", "close", str(step["id"]), "It is gone", session="s2")
-        assert status == 0 and f"The user already dismissed step {step['id']} on " in printed
+        [dropped] = list_steps(bridge.read_fleet())
+        assert bridge.resolve(dropped) == 200
+        status, printed = fleet.run_command("step", "close", str(dropped["id"]), "It is gone", session="s2")
+        assert status == 0 and f"The user already dismissed step {dropped['id']} on " in printed
         status, printed = fleet.run_command("step", "close", "9999", "It is gone", session="s2")
         assert status == 1 and "isn't open" in printed
     with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as db:
