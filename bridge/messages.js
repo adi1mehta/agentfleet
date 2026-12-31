@@ -84,7 +84,7 @@ function drawReply(card, actions, reply, waiting) {
 function splitNumberedParts(text) {
   const parts = [];
   let start = 0;
-  for (const match of text.matchAll(/`[^`\n]+`|(?:^|\s)(\d+)\.\s+/g)) {
+  for (const match of text.matchAll(/```[^]*?```|`[^`\n]+`|(?:^|\s)(\d+)\.\s+/g)) {
     if (Number(match[1]) !== parts.length + 1) continue;
     parts.push(text.slice(start, match.index).trim());
     start = match.index + match[0].length;
@@ -102,25 +102,32 @@ function drawStepText(title, text, card) {
   for (const part of parts) drawStepLine(part, makeElement("li", {}, list));
 }
 
-/** Shows a pull request's address as its number, and each command and other address with a button that copies it as shown. */
+/** Shows an address as a link, a command as text you click to copy, and a ``` block as text with one Copy button. */
 function drawStepLine(text, line) {
-  text.split(/(`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
+  text.split(/(\s*```[^]*?```\s*|`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
     if (index % 2 === 0) return line.append(part);
-    const written = part.replaceAll("`", ""), address = /^https?:\/\//i.test(written) && URL.canParse(written) && new URL(written);
-    const pullRequest = written.match(/^https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)$/);
-    if (pullRequest) {
-      makeElement("a", { href: written, target: "_blank", rel: "noopener noreferrer", text: `${pullRequest[1]}#${pullRequest[2]}` }, line);
+    const block = part.match(/```(?:\w*\n)?([^]*?)```/);
+    if (block) {
+      const written = block[1].trim(), frame = makeElement("div", { class: "paste" }, line);
+      makeElement("pre", { text: written }, frame);
+      const copy = makeButton("Copy", async () => {
+        await navigator.clipboard.writeText(written);
+        copy.textContent = "Copied";
+      }, {}, frame);
       return;
     }
-    // A lookalike letter or a tab can make an address read as another site, so that one shows as the browser opens it.
-    const copied = address && !written.toLowerCase().startsWith(`${address.protocol}//${address.host}`) ? address.href : written;
-    const item = makeElement("span", { class: "copied" }, line), code = makeElement("code", {}, item);
-    if (address) makeElement("a", { href: copied, target: "_blank", rel: "noopener noreferrer", text: copied }, code);
-    else code.append(copied);
-    const copy = makeButton("Copy", async () => {
-      await navigator.clipboard.writeText(copied);
-      copy.textContent = copy.ariaLabel = "Copied";
-    }, { "aria-label": `Copy ${copied}` }, item);
+    const written = part.replaceAll("`", ""), address = /^https?:\/\//i.test(written) && URL.canParse(written) && new URL(written);
+    if (address) {
+      const pullRequest = written.match(/^https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)$/);
+      // A lookalike letter or a tab can make an address read as another site, so that one shows as the browser opens it.
+      const href = written.toLowerCase().startsWith(`${address.protocol}//${address.host}`) ? written : address.href;
+      makeElement("a", { href, target: "_blank", rel: "noopener noreferrer", text: pullRequest ? `${pullRequest[1]}#${pullRequest[2]}` : href }, line);
+      return;
+    }
+    const command = makeButton(written, async () => {
+      await navigator.clipboard.writeText(written);
+      command.ariaLabel = "Copied";
+    }, { class: "command", title: "Click to copy", "aria-label": `Copy ${written}` }, line);
   });
 }
 
