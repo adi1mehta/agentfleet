@@ -95,15 +95,14 @@ def read_project_folder(path):
     return next((record["cwd"] for _, record in records if isinstance(record.get("cwd"), str) and re.sub(r"[^A-Za-z0-9]", "-", record["cwd"]) == project), None)
 
 
-def read_session_name(path):
-    """The name you last gave the session, or else the title Claude Code gave it; it writes both again as the transcript grows."""
+def read_given_name(path):
+    """The name you last gave the session, or None; Claude Code writes it again as the transcript grows."""
     try:
         size = os.path.getsize(path)
-        records = [record for _, record in read_records(path, max(0, size - TAIL_BYTES), size)]
+        names = [record.get("customTitle") for _, record in read_records(path, max(0, size - TAIL_BYTES), size)]
     except OSError:
         return None
-    names = [record.get(field) for field in ("customTitle", "aiTitle") for record in reversed(records)]
-    return next(filter(None, names), None)
+    return next(filter(None, reversed(names)), None)
 
 
 def check_turn_running(path):

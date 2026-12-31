@@ -6679,7 +6679,7 @@ def test_you_resume_a_terminal_session_you_closed_back_onto_its_ended_mission(fl
         assert [ship["name"] for ship in find_open_mission(bridge, "Sign-in pages")["ended"]] == ["sign-in tests"]
 
 
-def test_resume_keeps_the_name_a_session_had_when_it_ended(fleet):
+def test_resume_keeps_a_sessions_name(fleet):
     web = start_led_mission(fleet)
     for session in ("t2", "t3", "bg1"):
         fleet.send_hook(build_event("SessionStart", session=session, cwd=str(web)))
@@ -6691,7 +6691,7 @@ def test_resume_keeps_the_name_a_session_had_when_it_ended(fleet):
         for name in ("sign-in api", "sign-in docs", "web-worker-1"):
             bridge.wait_for_ship(name)
         # You rename t2 and close it before the bridge reads the session list again, and rename bg1 while it runs.
-        fleet.write_transcript(prompt, {"type": "ai-title", "aiTitle": "Sign-in API"}, {"type": "custom-title", "customTitle": "refunds api"}, {"type": "ai-title", "aiTitle": "Sign-in API"}, session="t2", project=web)
+        fleet.write_transcript(prompt, {"type": "ai-title", "aiTitle": "Sign-in API"}, {"type": "custom-title", "customTitle": "payments api"}, {"type": "custom-title", "customTitle": "refunds api"}, {"type": "ai-title", "aiTitle": "Sign-in API"}, session="t2", project=web)
         for session in ("t3", "bg1"):
             fleet.write_transcript(prompt, session=session, project=web)
         fleet.set_running_sessions(lead, ("bg1", "footer fixer", str(web), "idle", "background"))

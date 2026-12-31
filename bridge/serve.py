@@ -424,7 +424,7 @@ def resume_session(session_id):
             return "The bridge can't read Claude Code's list of sessions. Try again."
         # Claude Code keeps the name of a session that ran in the background, and any flag would start a copy of it; one from a terminal gets a new name unless it's passed its own.
         kept = any(session.get("sessionId") == session_id for session in background)
-        name = None if kept else transcript.read_session_name(path) or ship["name"]
+        name = None if kept else transcript.read_given_name(path) or ship["name"]
         error = launch_session(["claude", "--bg", *(["--name", name] if name else []), "--resume", session_id, "--", transcript.RESUME_PROMPT], folder, {})
         if not error:
             db = fleet_log.open_log()
