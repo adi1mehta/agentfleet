@@ -8292,6 +8292,7 @@ def test_bring_refuses_a_lead_a_worker_and_a_session_on_the_mission_already(flee
         fleet.finish_tool(session=worker)
         assert bridge.end_mission(find_open_mission(bridge, "Sign-in pages")) == 200
         assert bridge.bring_ship(billing, worker) == 409 and b"web-worker-1 is a worker a lead started" in bridge.last_body
+        assert bridge.send_request(f"/api/ships/{worker}/ships", "POST", body={"session_id": "s4"}) == 409 and b"is a worker" in bridge.last_body
         assert bridge.bring_ship(billing, "s2") == 409 and b"on Billing already" in bridge.last_body
         assert bridge.bring_ship(billing, "nobody") == 409
         assert bridge.add_ship(billing, repo_folder(fleet, "nowhere"), "Add the refunds page.") == 400
@@ -8445,6 +8446,9 @@ def test_add_a_ship_on_a_mission_of_ones_page_makes_it_a_mission_it_leads(fleet,
         bridge.wait_for_listening_ship("checkout")
         card.get_by_role("button", name="Add a ship").click()
         expect_text(form, "Add a ship to checkout")
+        form.get_by_role("button", name="Bring a running session").click()
+        assert form.get_by_role("group", name="Running sessions").get_by_role("button").all_inner_texts() == ["search"]
+        form.get_by_role("button", name="Start a session").click()
         assert form.get_by_role("group", name="Repo").get_by_role("button").first.inner_text() == "web"
         form.get_by_role("button", name="api", exact=True).click()
         form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
