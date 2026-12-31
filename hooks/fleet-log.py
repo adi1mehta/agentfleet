@@ -22,7 +22,10 @@ import transcript  # noqa: E402
 import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
-PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*gh[ \t]+pr[ \t]+create\b", re.M)
+PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*(?:gh[ \t]+pr[ \t]+create|(?P<gstack>[\"']?(?:[^\s;&|()<>]*/)?gstack-post[\"']?)[ \t]+pr-create)\b", re.M)
+# In the output as JSON, where a line break is \\n.
+GSTACK_POSTED = re.compile(r"(https://[^\s\"\\]+)\\nPOSTED: pr-create\b")
+GSTACK_REFUSAL = re.compile(r"gstack-post(?: pr-create)?: ")
 CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
 GIT_PUSH = re.compile(r"(?:^|[;&|(])[ \t]*git(?:[ \t]+-C[ \t]+(?P<folder>[^\s;&|()<>]+)|[ \t]+-c[ \t]+\S+)*[ \t]+push\b", re.M)
 GITHUB_REPO = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
@@ -137,15 +140,22 @@ def find_command_folder(command, start, cwd):
 
 def record_pull_request(db, session, event):
     command = str(event.get("tool_input", {}).get("command", ""))
-    creates = [match.start() for match in PR_CREATE.finditer(command)]
-    if not creates:
+    creates, posts = [], []
+    for match in PR_CREATE.finditer(command):
+        (posts if match["gstack"] else creates).append(match.start())
+    if not (creates or posts):
         return
-    urls = list(dict.fromkeys(PR_URL.findall(json.dumps(event.get("tool_response", "")))))[:len(creates)]
-    if len(urls) < len(creates):
+    output = json.dumps(event.get("tool_response", ""))
+    # After a refusal, the only link gstack-post or a later command prints is an older pull request's.
+    posted = GSTACK_POSTED.findall(output) if posts else []
+    urls = list(dict.fromkeys(PR_URL.findall(GSTACK_POSTED.sub("", output) if posts else output)))[:len(creates)]
+    unknown = (creates if len(urls) < len(creates) else []) + (posts if len(posted) < len(posts) and not GSTACK_REFUSAL.search(output) else [])
+    urls += filter(PR_URL.fullmatch, posted)
+    if unknown:
         # Ask GitHub with no transaction open: every other session's hook waits on the write lock meanwhile.
         db.commit()
         # The output doesn't say which create printed a link, so each one is asked about.
-        urls += [look_up_pull_request(command[start:], find_command_folder(command, start, event.get("cwd"))) for start in creates]
+        urls += [look_up_pull_request(command[start:], find_command_folder(command, start, event.get("cwd"))) for start in unknown]
     for url in dict.fromkeys(filter(None, urls)):
         if not db.execute("SELECT 1 FROM entries WHERE url = ? AND resolved_at IS NULL", (url,)).fetchone():
             fleet_log.add_entry(db, session, "pr", "", url=url)

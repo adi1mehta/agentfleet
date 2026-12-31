@@ -119,6 +119,29 @@ answers = os.environ["FAKE_PR_STATE_FILE"]
 named = [f"{{answers}}.{{name.split('/')[-1]}}" for name in (*sys.argv[1:], os.getcwd())]
 sys.stdout.write(open(next(filter(os.path.exists, named), answers)).read())
 """
+# Prints and refuses as gstack-post does: what gh prints and then POSTED, or why it sent nothing.
+FAKE_GSTACK_POST = f"""#!{sys.executable}
+import os, sys
+sys.path.insert(0, {str(REPO / "tests")!r})
+import stand_in_options
+if error := stand_in_options.check_gstack_post_arguments(sys.argv[1:]):
+    print(f"gstack-post: {{error}} (gstack-post --help shows usage)", file=sys.stderr)
+    sys.exit(64)
+answers = open(os.environ["FAKE_GSTACK_ANSWERS"]).read().splitlines()
+open(os.environ["FAKE_GSTACK_ANSWERS"], "w").write("\\n".join(answers[1:]))
+answer, _, link = answers[0].partition(" ")
+print("REPO_VISIBILITY: private", flush=True)
+if answer == "refused":
+    print("HIGH RULE: aws-key LINE: 3 PART: body", flush=True)
+    print("gstack-post: refused, HIGH finding (aws-key). Remove the value at its source and rotate it if it is a credential; no confirmation can post it.", file=sys.stderr)
+    sys.exit(1)
+if answer == "exists":
+    print("gstack-post: gh failed (exit 1); nothing more was sent.", file=sys.stderr)
+    print(f'a pull request for branch "feat/refunds" into branch "develop" already exists:\\n{{link}}', file=sys.stderr)
+    sys.exit(3)
+print(link)
+print("POSTED: pr-create")
+"""
 REVIEW_LINE = "Review: full at abc1234"
 FAKE_BROWSER = """#!/bin/sh
 echo "$1" >> "$FAKE_OPENED_PAGES"
@@ -998,6 +1021,85 @@ def test_every_pull_request_one_command_opens_asks_to_dock(fleet):
     assert sorted(pull_request["url"] for pull_request in list_pull_requests(state)) == [
         "https://github.com/acme/app/pull/6", "https://github.com/acme/docs/pull/5", "https://github.com/acme/search/pull/3", "https://github.com/acme/web/pull/9",
     ]
+
+
+def run_gstack_post(fleet, command, *answers):
+    """Run a command as a ship's Bash call, with what each gstack-post in it answers, and send the hook what it printed."""
+    script = fleet.tmp_path / "gstack" / "bin" / "gstack-post"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(FAKE_GSTACK_POST)
+    script.chmod(0o755)
+    fleet.env.update(HOME=str(fleet.tmp_path), FAKE_GSTACK_ANSWERS=str(fleet.tmp_path / "gstack-answers"))
+    Path(fleet.env["FAKE_GSTACK_ANSWERS"]).write_text("\n".join(answers))
+    # Claude Code gives a hook what went to stderr in stdout too, in the order it came.
+    ran = subprocess.run(["bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=fleet.env, cwd=fleet.tmp_path, timeout=10)
+    fleet.send_hook(build_event(
+        "PostToolUse", cwd=str(fleet.tmp_path), tool_name="Bash", tool_input={"command": command}, tool_response={"stdout": ran.stdout, "stderr": ""},
+    ))
+    return ran.stdout
+
+
+def save_recent_pull_request(fleet, name, number, repo="web"):
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60))
+    Path(f"{fleet.pr_file}.{name}").write_text(json.dumps({"url": f"https://github.com/acme/{repo}/pull/{number}", "state": "OPEN", "createdAt": now}))
+
+
+def read_docking_links(fleet):
+    with fleet.start_bridge() as bridge:
+        return sorted(pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet()))
+
+
+GSTACK_CREATE = "~/gstack/bin/gstack-post pr-create --draft --base develop --title-file title.txt --body-file body.md"
+
+
+def test_a_pull_request_opened_with_gstack_post_asks_to_dock(fleet):
+    fleet.set_running_sessions(("s1", "checkout", str(fleet.tmp_path), "idle"))
+    save_recent_pull_request(fleet, "search", 4)
+    printed = run_gstack_post(
+        fleet, f'D=/tmp/pr; {GSTACK_CREATE} --head feat/refunds; echo "exit $?"; gh pr view feat/search --json number,url', "posted https://github.com/acme/web/pull/66",
+    )
+    assert "pull/66\nPOSTED: pr-create\nexit 0" in printed and "pull/4" in printed
+    both = f'"$HOME"/gstack/bin/gstack-post pr-create --base main --head=develop --title-file a --body-file b && {GSTACK_CREATE} --head feat/api'
+    run_gstack_post(fleet, both, "posted https://github.com/acme/web/pull/67", "posted https://github.com/acme/web/pull/68")
+    assert read_docking_links(fleet) == [f"https://github.com/acme/web/pull/{number}" for number in (66, 67, 68)]
+
+
+def test_a_gstack_post_whose_link_was_cut_asks_github_from_its_folder(fleet):
+    fleet.set_running_sessions(("s1", "checkout", str(fleet.tmp_path), "idle"))
+    for name, number, repo in (("refunds", 9, "web"), ("search", 3, "search")):
+        (fleet.tmp_path / name).mkdir()
+        save_recent_pull_request(fleet, name, number, repo)
+    printed = run_gstack_post(fleet, f"{GSTACK_CREATE} --head feat/refunds 2>&1 | tail -1", "posted https://github.com/acme/web/pull/9")
+    assert printed == "POSTED: pr-create\n"
+    assert run_gstack_post(fleet, f"cd ~/search && {GSTACK_CREATE} > /dev/null", "posted https://github.com/acme/search/pull/3") == ""
+    assert read_docking_links(fleet) == ["https://github.com/acme/search/pull/3", "https://github.com/acme/web/pull/9"]
+
+
+@pytest.mark.parametrize(("option", "answer", "why"), [
+    ("", "refused", "refused, HIGH finding"), ("", "exists https://github.com/acme/web/pull/7", "already exists"), ("--repo acme/web", "", "unknown option"),
+])
+def test_a_gstack_post_that_opens_nothing_docks_no_older_pull_request(fleet, option, answer, why):
+    fleet.set_running_sessions(("s1", "checkout", str(fleet.tmp_path), "idle"))
+    save_recent_pull_request(fleet, "refunds", 7)
+    printed = run_gstack_post(fleet, f'{GSTACK_CREATE} --head feat/refunds {option}; echo "exit $?"; gh pr view feat/refunds --json url', answer)
+    assert why in printed and "https://github.com/acme/web/pull/7" in printed
+    assert read_docking_links(fleet) == []
+
+
+def test_only_a_gstack_post_command_that_creates_asks_to_dock(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    for command, printed in (
+        ("~/gstack/bin/gstack-post pr-body 8 --body-file body.md; gh pr view 8 --json url", "POSTED: pr-body 8\n{\"url\": \"https://github.com/acme/web/pull/8\"}\n"),
+        ("grep -h 'gstack-post pr-create' logs/*.txt", "gstack-post pr-create\nhttps://github.com/acme/web/pull/8\nPOSTED: pr-create\n"),
+    ):
+        fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response={"stdout": printed, "stderr": ""}))
+    assert read_docking_links(fleet) == []
+    # gh's own create in the same command keeps its link.
+    fleet.send_hook(build_event(
+        "PostToolUse", tool_name="Bash", tool_input={"command": f"{GSTACK_CREATE}; gh pr create --draft --fill"},
+        tool_response={"stdout": "https://github.com/acme/web/pull/10\nPOSTED: pr-create\nhttps://github.com/acme/web/pull/11\n", "stderr": ""},
+    ))
+    assert read_docking_links(fleet) == ["https://github.com/acme/web/pull/10", "https://github.com/acme/web/pull/11"]
 
 
 def test_other_ships_report_while_a_hook_waits_on_github(fleet):
