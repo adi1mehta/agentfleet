@@ -1,6 +1,8 @@
 import json
 import os
+import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -58,3 +60,69 @@ def test_setup_installs_the_directives_and_skills_for_codex(home):
     assert written == [*directives, "", *captains_log.read_text().splitlines()]
     assert len(list((home / ".agentfleet" / "backups").iterdir())) == 1
     assert not (home / ".claude").exists()
+
+
+@pytest.fixture
+def run_bridge_command(home, monkeypatch):
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        monkeypatch.setenv("AGENTFLEET_BRIDGE_PORT", str(free.getsockname()[1]))
+    monkeypatch.setenv("BROWSER", "true")
+    monkeypatch.setenv("PATH", f"{home}/.local/bin:/usr/sbin:/usr/bin:/bin")
+
+    def run(word):
+        command = [sys.executable, str(REPO / "bin" / "agentfleet"), "bridge", word]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        assert (result.returncode, result.stderr) == (0, "")
+        return result.stdout
+
+    yield run
+    run("stop")
+
+
+@pytest.mark.parametrize("word", ["start", "restart"])
+def test_starting_the_bridge_sets_up_what_a_pull_added(home, run_bridge_command, word):
+    run_setup("claude")
+    run_setup("codex")
+    claude, codex, ignored = home / ".claude", home / ".codex", home / ".agentfleet" / ".gitignore"
+    installed = {path: path.read_text() for path in (claude / "settings.json", ignored)}
+    # What the pull adds is missing from the home, as it is before setup runs again.
+    settings = json.loads(installed[claude / "settings.json"])
+    settings["permissions"]["allow"].remove("Bash(agentfleet steps)")
+    (claude / "settings.json").write_text(json.dumps(settings))
+    ignored.write_text(installed[ignored].replace("bridge.log\n", ""))
+    for folder in (claude, codex):
+        (folder / "skills" / "runbook").unlink()
+    (codex / "AGENTS.md").write_text((codex / "AGENTS.md").read_text().replace("Plain language", "Fancy language"))
+
+    printed = run_bridge_command(word)
+    assert "added to settings.json: permission for agentfleet steps" in printed and "linked skills/runbook" in printed
+    assert "linked codex/skills/runbook" in printed and "wrote AGENTS.md" in printed and "/#pair=" in printed
+    assert "Bash(agentfleet steps)" in json.loads((claude / "settings.json").read_text())["permissions"]["allow"]
+    assert sorted(ignored.read_text().split()) == sorted(installed[ignored].split())
+    assert all((folder / "skills" / "runbook" / "SKILL.md").exists() for folder in (claude, codex))
+    assert "Fancy language" not in (codex / "AGENTS.md").read_text()
+
+    [address, pairing] = run_bridge_command("restart").splitlines()[-2:]
+    assert "/#pair=" in pairing
+    assert run_bridge_command("start").splitlines() == [f"The bridge already runs at http://127.0.0.1:{os.environ['AGENTFLEET_BRIDGE_PORT']}."]
+
+
+@pytest.mark.parametrize("other_checkout", [False, True], ids=["nothing set up", "set up from another checkout"])
+def test_starting_the_bridge_leaves_a_home_it_did_not_set_up_alone(home, run_bridge_command, other_checkout):
+    if other_checkout:
+        for folder in (".claude", ".codex"):
+            (home / "other" / "skills" / "academy").mkdir(parents=True, exist_ok=True)
+            (home / folder / "skills").mkdir(parents=True)
+            (home / folder / "skills" / "academy").symlink_to(home / "other" / "skills" / "academy")
+    before = sorted(home.glob(".c*/**/*"))
+    assert "/#pair=" in run_bridge_command("start")
+    assert sorted(home.glob(".c*/**/*")) == before
+
+
+def test_the_bridge_starts_when_setup_fails(home, run_bridge_command):
+    run_setup("claude")
+    (home / ".claude" / "settings.json").write_text("{not json")
+    printed = run_bridge_command("start")
+    assert f"Run {REPO}/setup --host claude" in printed and "JSONDecodeError" in printed and "/#pair=" in printed
+    assert (home / ".claude" / "settings.json").read_text() == "{not json"

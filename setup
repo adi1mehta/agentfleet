@@ -126,17 +126,21 @@ install_claude() {
 }
 
 write_codex_agents() {
-  local target="$CODEX_DIR/AGENTS.md"
-  if [ -s "$target" ] && [ "$(head -1 "$target")" != "$CODEX_MARKER" ]; then
-    back_up "$target" "codex/AGENTS.md"
-  fi
-  mkdir -p "$CODEX_DIR"
+  local target="$CODEX_DIR/AGENTS.md" written
+  written="$(mktemp)"
   {
     echo "$CODEX_MARKER"
     grep -v '^@~/.agentfleet/captains-log.md$' "$REPO/prime-directives/AGENTS.md"
     echo
     cat "$FLEET_HOME/captains-log.md"
-  } > "$target"
+  } > "$written"
+  if cmp -s "$written" "$target"; then rm "$written"; return; fi
+  if [ -s "$target" ] && [ "$(head -1 "$target")" != "$CODEX_MARKER" ]; then
+    back_up "$target" "codex/AGENTS.md"
+  fi
+  mkdir -p "$CODEX_DIR"
+  cat "$written" > "$target"
+  rm "$written"
   echo "  wrote AGENTS.md from the prime directives and your captain's log"
 }
 

@@ -3,6 +3,7 @@
 workers, and to start, stop and restart the bridge."""
 import argparse
 import fcntl
+import glob
 import os
 import re
 import shlex
@@ -67,7 +68,7 @@ It gets your words at its next tool call, or once it ends its turn, marked as th
 
 `agentfleet bridge start` runs the bridge on its own, so closing the terminal or ending the session that started it leaves it running.
 It prints the pairing link and opens it in the default browser. `agentfleet bridge stop` stops it, and after pulling main,
-`agentfleet bridge restart` runs the new code."""
+`agentfleet bridge restart` runs the new code. Both also run setup, so new hooks, skills and permissions are installed, and print what it changed."""
 
 
 def write_date(seconds):
@@ -349,6 +350,27 @@ def stop_bridge():
     return 0
 
 
+def find_installed_hosts():
+    """The hosts whose skills link into this checkout, so a worktree's command doesn't point them at the worktree."""
+    folders = {"claude": os.environ.get("CLAUDE_HOME") or "~/.claude", "codex": os.environ.get("CODEX_HOME") or "~/.codex"}
+    skills = os.path.join(REPO, "skills", "")
+    return [
+        host for host, folder in folders.items()
+        if any(os.path.realpath(link).startswith(skills) for link in glob.glob(os.path.join(os.path.expanduser(folder), "skills", "*")))
+    ]
+
+
+def refresh_setup():
+    """Install what a pull added since setup last ran, and print only what changed."""
+    for host in find_installed_hosts():
+        setup = [os.path.join(REPO, "setup"), "--host", host]
+        result = subprocess.run(setup, capture_output=True, text=True)
+        if result.returncode:
+            print(f"Setup failed. Run {' '.join(setup)} once this is fixed:", *result.stderr.strip().splitlines()[-1:], sep="\n")
+        elif "\n  " in result.stdout:
+            print(result.stdout, end="")
+
+
 def run_bridge_command(word):
     home = fleet_log.find_fleet_home()
     os.makedirs(home, mode=0o700, exist_ok=True)
@@ -356,6 +378,8 @@ def run_bridge_command(word):
     # lock until it listens, so a command stopped before then doesn't let another start a second one.
     with open(os.path.join(home, "bridge.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if word != "stop":
+            refresh_setup()
         return {"start": lambda: start_bridge(lock), "stop": stop_bridge, "restart": lambda: stop_bridge() or start_bridge(lock)}[word]()
 
 
