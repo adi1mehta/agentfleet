@@ -75,7 +75,15 @@ def list_leftovers(tmp_path):
     run_git(open_repo(tmp_path / "projects" / "web"), "branch", "fix/refunds")
     gh = tmp_path / "bin" / "gh"
     gh.parent.mkdir()
-    gh.write_text("""#!/bin/sh\n[ "$1 $2 $3 $4" = "pr list --state merged" ] || exit 1\necho '[{"headRefName": "fix/refunds", "number": 42}]'\n""")
+    gh.write_text(f"""#!{sys.executable}
+import sys
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+import stand_in_options
+stand_in_options.check_gh_arguments(sys.argv[1:])
+if sys.argv[1:5] != ["pr", "list", "--state", "merged"]:
+    sys.exit(1)
+print('[{{"headRefName": "fix/refunds", "number": 42}}]')
+""")
     gh.chmod(0o755)
     return lambda prompt: run_hook("list-merged-worktrees.py", {"prompt": prompt}, HOME=str(tmp_path), PATH=f"{gh.parent}:/usr/bin:/bin")
 
