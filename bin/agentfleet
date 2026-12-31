@@ -43,6 +43,8 @@ When the user does one, every session waiting on it gets an order to check it.
   Filing a title already open in this repo joins that step.
 - A step about this machine rather than this repo, like signing in to a tool, takes --machine.
 - File each step on its own, in single quotes. Inside them, put `backticks` around each command or address to copy.
+  Number the parts when there are several, like '1. Open the dashboard. 2. Delete the key.': the bridge shows them as a list, and a
+  GitHub pull request's link as its number.
 - A step that has to wait says so in its title: 'After PR 12 merges: delete the old secret'. One that waits for a release goes on that
   release's checklist instead, since the user can't do it until the release ships. Pin that checklist with
   `agentfleet checklist '<link>'`: it shows at the bottom of your mission on the bridge, with a button that opens it. When the user

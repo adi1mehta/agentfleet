@@ -162,7 +162,9 @@ a.ship-link { color: var(--text); }
 [data-paused] :is(.actions, .copied button) { opacity: .5; }
 .step { display: flex; flex-direction: column; gap: 6px; }
 .step h3 { font: 400 24px/1 var(--pixel); color: var(--step); }
-.step p { white-space: pre-line; line-height: 1.9; }
+.step :is(p, li) { white-space: pre-line; line-height: 1.9; }
+.step ol { max-width: 75ch; margin: 0; padding-left: 32px; overflow-wrap: anywhere; }
+.step li::marker { color: var(--step); font-weight: 700; }
 .step .copied { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 2px 0; vertical-align: middle; }
 .step code { min-width: 0; white-space: pre-wrap; padding: 3px 7px; background: var(--bg); font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .step button { flex: none; min-height: 28px; line-height: 1.3; padding: 0 10px; border: 2px solid var(--edge); background: none; font-size: 14px; }

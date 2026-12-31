@@ -80,14 +80,38 @@ function drawReply(card, actions, reply, waiting) {
 
 // Steps
 
-/** Shows a step's text with a button that copies each command and address, exactly as it is shown. */
+/** The text before "1." and then each numbered part. A text without a second part stays whole. */
+function splitNumberedParts(text) {
+  const parts = [];
+  let start = 0;
+  for (const match of text.matchAll(/`[^`\n]+`|(?:^|\s)(\d+)\.\s+/g)) {
+    if (Number(match[1]) !== parts.length + 1) continue;
+    parts.push(text.slice(start, match.index).trim());
+    start = match.index + match[0].length;
+  }
+  return parts.length > 1 ? [...parts, text.slice(start)] : [text];
+}
+
+/** Shows a step's text, its numbered parts as a list. */
 function drawStepText(title, text, card) {
   const section = makeElement("section", { class: "step" }, card);
   makeElement("h3", { text: title }, section);
-  const line = makeElement("p", {}, section);
-  revealHiddenCharacters(text).split(/(`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
+  const [before, ...parts] = splitNumberedParts(revealHiddenCharacters(text));
+  if (before) drawStepLine(before, makeElement("p", {}, section));
+  const list = parts.length && makeElement("ol", {}, section);
+  for (const part of parts) drawStepLine(part, makeElement("li", {}, list));
+}
+
+/** Shows a pull request's address as its number, and each command and other address with a button that copies it as shown. */
+function drawStepLine(text, line) {
+  text.split(/(`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
     if (index % 2 === 0) return line.append(part);
     const written = part.replaceAll("`", ""), address = /^https?:\/\//i.test(written) && URL.canParse(written) && new URL(written);
+    const pullRequest = written.match(/^https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)$/);
+    if (pullRequest) {
+      makeElement("a", { href: written, target: "_blank", rel: "noopener noreferrer", text: `${pullRequest[1]}#${pullRequest[2]}` }, line);
+      return;
+    }
     // A lookalike letter or a tab can make an address read as another site, so that one shows as the browser opens it.
     const copied = address && !written.toLowerCase().startsWith(`${address.protocol}//${address.host}`) ? address.href : written;
     const item = makeElement("span", { class: "copied" }, line), code = makeElement("code", {}, item);

@@ -4971,6 +4971,24 @@ def test_an_address_in_a_step_shows_the_site_it_opens(fleet, open_page, written,
         assert (link.inner_text(), link.get_attribute("href")) == (shown, shown)
 
 
+@pytest.mark.parametrize("how, before, parts", [
+    ("Merge these in order. 1. `https://github.com/acme/checkout/pull/12` (refunds). 2. https://github.com/acme/checkout/pull/9, then wait.",
+     "Merge these in order.", ["checkout#12 (refunds).", "checkout#9, then wait."]),
+    ("1. Open the dashboard\n2. Run `log 1. 3. old`\n3. Delete version 1.2", None, ["Open the dashboard", "Run\nlog 1. 3. old\nCopy", "Delete version 1.2"]),
+    ("Open page 1. Then delete the key.", "Open page 1. Then delete the key.", []),
+])
+def test_numbered_parts_of_a_step_show_as_a_list(fleet, open_page, how, before, parts):
+    start_two_ships(fleet)
+    fleet.file_step(how=how)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        step = page.locator("#card .step").first
+        step.wait_for()
+        assert [" ".join(part.split()) for part in step.locator("li").all_inner_texts()] == [" ".join(part.split()) for part in parts]
+        assert step.locator("p").all_inner_texts() == ([before] if before else [])
+        links = step.locator("li a").evaluate_all("links => links.map(link => link.href)")
+        assert links == [f"https://github.com/acme/checkout/pull/{number}" for number in (12, 9) if f"checkout#{number}" in " ".join(parts)]
+
+
 def test_a_pull_request_card_its_ship_writes_about_again_ignores_the_next_click(fleet, open_page):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     describe_review(fleet, "full at 3333333", isDraft=True)
