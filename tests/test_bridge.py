@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -33,6 +34,9 @@ COMMAND = REPO / "bin" / "agentfleet"
 
 FAKE_CLAUDE = f"""#!{sys.executable}
 import fcntl, json, os, subprocess, sys, time, uuid
+sys.path.insert(0, {str(REPO / "tests")!r})
+import stand_in_options
+stand_in_options.check_claude_arguments(sys.argv[1:])
 if sys.argv[1:2] == ["agents"]:
     if "--all" not in sys.argv:
         with open(os.environ["FAKE_AGENTS_FILE"] + ".reads", "a") as reads:
@@ -106,10 +110,14 @@ if "--json-schema" in args and not reply["is_error"]:
     reply["result"] = json.dumps(reply["structured_output"])
 print(json.dumps(reply))
 """
-FAKE_GH = """#!/bin/sh
-for arg; do [ -e "$FAKE_PR_STATE_FILE.${arg##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${arg##*/}"; done
-[ -e "$FAKE_PR_STATE_FILE.${PWD##*/}" ] && exec cat "$FAKE_PR_STATE_FILE.${PWD##*/}"
-cat "$FAKE_PR_STATE_FILE"
+FAKE_GH = f"""#!{sys.executable}
+import os, sys
+sys.path.insert(0, {str(REPO / "tests")!r})
+import stand_in_options
+stand_in_options.check_gh_arguments(sys.argv[1:])
+answers = os.environ["FAKE_PR_STATE_FILE"]
+named = [f"{{answers}}.{{name.split('/')[-1]}}" for name in (*sys.argv[1:], os.getcwd())]
+sys.stdout.write(open(next(filter(os.path.exists, named), answers)).read())
 """
 REVIEW_LINE = "Review: full at abc1234"
 FAKE_BROWSER = """#!/bin/sh
@@ -565,6 +573,49 @@ def write_tool_result(content, **fields):
             "isSidechain": False, "timestamp": "2026-12-15T09:02:00.000Z", **fields}
 
 
+@pytest.mark.parametrize(("command", "error"), [
+    (["claude", "agnets", "--json"], "unknown option '--json'"),
+    (["claude", "agents", "--jsn"], "unknown option '--jsn'"),
+    (["claude", "agents", "--json", "extra"], "too many arguments for 'agents'"),
+    (["claude", "agents", "--json", "--cwd"], "option '--cwd <path>' argument missing"),
+    (["claude", "stop"], "Usage: claude stop <id>"),
+    (["claude", "stop", "--force", "s1"], "unknown option '--force'"),
+    (["claude", "--background-session", "--", "Fix it"], "unknown option '--background-session'"),
+    (["claude", "--bg", "--resume", "s1", "--nmae", "checkout", "--", "Fix it"], "unknown option '--nmae'"),
+    (["claude", "-p", "--safe-mode=on"], "unknown option '--safe-mode=on'"),
+    (["claude", "-p", "--output-format", "jsn"], "argument 'jsn' is invalid"),
+    (["claude", "-p", "--tools", "", "--system-prompt"], "option '--system-prompt <prompt>' argument missing"),
+    (["gh", "pr", "veiw", "42", "--json", "url"], 'unknown command "veiw" for "gh pr"'),
+    (["gh", "pr", "view", "42", "--jsn", "url"], "unknown flag: --jsn"),
+    (["gh", "pr", "view", "42", "-Z"], "unknown shorthand flag: 'Z' in -Z"),
+    (["gh", "pr", "view", "42", "--json"], "flag needs an argument: --json"),
+    (["gh", "pr", "view", "42", "--json", "state,titel"], 'Unknown JSON field: "titel"'),
+    (["gh", "pr", "view", "42", "43", "--json", "url"], "accepts at most 1 arg(s), received 2"),
+    (["gh", "pr", "view", "--repo", "acme/api", "--json", "url", "--"], "argument required when using the --repo flag"),
+    (["gh", "pr", "view", "42", "--jq", ".url"], "cannot use `--jq` without specifying `--json`"),
+    (["gh", "pr", "list", "--limit", "0"], "invalid value for --limit: 0"),
+    (["gh", "pr", "list", "--state", "mergd"], 'invalid argument "mergd" for "-s, --state" flag'),
+    (["gh", "pr", "list", "42"], 'unknown argument "42"'),
+])
+def test_the_stand_ins_refuse_what_the_real_programs_refuse(fleet, command, error):
+    refused = subprocess.run([fleet.bin_dir / command[0], *command[1:]], env=fleet.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert (refused.returncode, error in refused.stderr) == (1, True), refused.stderr
+
+
+@pytest.mark.parametrize("command", [
+    ["claude", "agents", "--all", "--json", "--cwd=/work"],
+    ["claude", "--bg", "-n", "checkout", "-r", "--add-dir=/work", "--", "--not-an-option"],
+    ["claude", "-p", "--tools", "Read", "Edit", "--allowed-tools=Bash", "-nreview", "--output-format", "json", "Say hello"],
+    ["gh", "pr", "view", "-Racme/api", "--json=state,url", "-q", "--not-a-flag", "--", "feat/import"],
+    ["gh", "pr", "view", "--comments=false", "42"],
+])
+def test_the_stand_ins_take_every_way_to_write_an_option(fleet, command):
+    fleet.answer_model({"directions": [], "stands": "Done."})
+    fleet.quiet_background_sessions()
+    ran = subprocess.run([fleet.bin_dir / command[0], *command[1:]], env=fleet.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert (ran.returncode, ran.stderr) == (0, "")
+
+
 def test_running_sessions_appear_as_ships_at_their_repo(fleet):
     fleet.set_running_sessions(
         ("s1", "checkout", "/work/projects/api/.claude/worktrees/feat-checkout", "busy"),
@@ -903,6 +954,28 @@ def test_a_pull_request_opened_from_another_repos_folder_asks_to_dock(fleet):
     assert sorted(pull_request["url"] for pull_request in list_pull_requests(state)) == [
         "https://github.com/acme/search/pull/3", "https://github.com/acme/web/pull/9",
     ]
+
+
+def test_a_pull_request_created_with_repo_and_no_head_asks_to_dock(fleet):
+    checkout = make_checkout(fleet, "web", "acme/web", "feat/refunds")
+    fleet.set_running_sessions(("s1", "checkout", str(checkout), "idle"))
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 5))
+    Path(f"{fleet.pr_file}.refunds").write_text(json.dumps({"url": "https://github.com/acme/web/pull/9", "state": "OPEN", "createdAt": now}))
+    # The real gh refuses `gh pr view --repo` that names no pull request or branch.
+    answer = shutil.copy(fleet.bin_dir / "gh", fleet.bin_dir / "answer-gh")
+    (fleet.bin_dir / "gh").write_text(f"""#!/bin/sh\nfor last; do :; done\n[ "$last" = -- ] && exit 1\nexec "{answer}" "$@"\n""")
+    create = build_event(
+        "PostToolUse", cwd=str(checkout), tool_name="Bash", tool_input={"command": "gh pr create --repo acme/web --draft --fill 2>&1 | tail -1"},
+        tool_response={"stdout": "  - See `gh event listen --help` for other event types.", "stderr": ""},
+    )
+    run_git(checkout, "checkout", "-q", "--detach")
+    fleet.send_hook(create)
+    with fleet.start_bridge() as bridge:
+        assert list_pull_requests(bridge.read_fleet()) == []
+    run_git(checkout, "checkout", "-q", "feat/refunds")
+    fleet.send_hook(create)
+    with fleet.start_bridge() as bridge:
+        assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == ["https://github.com/acme/web/pull/9"]
 
 
 def test_every_pull_request_one_command_opens_asks_to_dock(fleet):
@@ -1317,7 +1390,8 @@ def test_messages_are_listed_by_what_they_need_and_hails_by_the_longest_wait(fle
 def test_a_session_can_report_while_the_bridge_waits_on_github(fleet):
     stop = fleet.tmp_path / "stop.json"
     stop.write_text(json.dumps(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed.")))
-    (fleet.bin_dir / "gh").write_text(f'#!/bin/sh\n"{sys.executable}" "{HOOK}" < "{stop}"\ncat "$FAKE_PR_STATE_FILE"\n')
+    gh = shutil.copy(fleet.bin_dir / "gh", fleet.bin_dir / "answer-gh")
+    (fleet.bin_dir / "gh").write_text(f'#!/bin/sh\n"{sys.executable}" "{HOOK}" < "{stop}"\nexec "{gh}" "$@"\n')
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "busy"))
     fleet.send_hook(build_event(
         "PostToolUse", tool_name="Bash", tool_input={"command": "gh pr create --draft"},

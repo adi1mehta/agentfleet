@@ -115,11 +115,12 @@ def look_up_pull_request(command, cwd):
             repo = ["--repo", value if equals else after]
         elif name in ("--head", "-H"):
             head = [value if equals else after]
+    run = lambda *args: subprocess.run(args, capture_output=True, text=True, timeout=5, cwd=cwd if os.path.isdir(cwd or "") else None)
     try:
-        found = subprocess.run(
-            ["gh", "pr", "view", *repo, "--json", "url,state,createdAt", "--", *head], capture_output=True, text=True, timeout=5,
-            cwd=cwd if os.path.isdir(cwd or "") else None,
-        )
+        if repo and not head:
+            # `gh pr create --repo` takes the folder's branch, but `gh pr view --repo` must be given one.
+            head = run("git", "branch", "--show-current").stdout.split()
+        found = run("gh", "pr", "view", *repo, "--json", "url,state,createdAt", "--", *head)
         pull_request = json.loads(found.stdout) if found.returncode == 0 else {}
         age = time.time() - calendar.timegm(time.strptime(pull_request.get("createdAt", ""), "%Y-%m-%dT%H:%M:%SZ"))
     except (OSError, ValueError, subprocess.TimeoutExpired):
