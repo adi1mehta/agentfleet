@@ -39,7 +39,8 @@ CONTENT_POLICY = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
-SESSION_VARIABLES = ("AGENTFLEET_MISSION", "AGENTFLEET_WORKER", "AGENTFLEET_SHIP")
+STARTED_SESSION = re.compile(r"^backgrounded · (\w+)", re.MULTILINE)
+START_LIST_SECONDS = 30
 PR_FIELDS = "state,title,body,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
 REVIEW_LINE = re.compile(r"^Review:(.*)$", re.MULTILINE)
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
@@ -327,48 +328,68 @@ def attach_screenshots(prompt, attachments):
     return prompt + (f"\n\nScreenshots: {', '.join(attachments)}" if attachments else "")
 
 
-def launch_session(command, folder, variables):
-    """Run `claude --bg` in the folder; return why it failed, or None."""
-    # A bridge started from a session's shell has that session's variables, which would put every session it starts on that mission.
-    inherited = {name: value for name, value in os.environ.items() if name not in SESSION_VARIABLES}
+def launch_session(command, folder):
+    """Run `claude --bg` in the folder; return what it printed, and why it failed or None."""
     try:
-        result = subprocess.run(command, cwd=folder, env={**inherited, **variables}, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
     except (OSError, subprocess.TimeoutExpired) as failure:
-        error = str(failure)
-    return error and error[-2000:]
+        return "", str(failure)[-2000:]
+    return result.stdout, error and error[-2000:]
+
+
+def start_session(name, folder, prompt):
+    """Start a session in the background; return its id, or None and why the bridge has none."""
+    printed, error = launch_session(["claude", "--bg", "--name", name, "--", prompt], folder)
+    if error:
+        return None, error
+    # The session runs with the variables of a process Claude Code already had, not the bridge's, so only the short id printed here tells it apart.
+    started = STARTED_SESSION.search(printed)
+    if not started:
+        return None, f"claude --bg didn't print the session it started: {printed.strip()[-1000:]}"
+    # One read of the list can miss a running session.
+    for _ in range(START_LIST_SECONDS):
+        found = next((session["sessionId"] for session in read_running_sessions() or [] if session.get("id") == started.group(1)), None)
+        if found:
+            return found, None
+        time.sleep(1)
+    return None, f"Claude Code started session {started.group(1)} but doesn't list it as running. Run `claude logs {started.group(1)}` to see why."
 
 
 def start_lead(mission_id, name, folder, prompt):
-    """Start the lead in the background; its SessionStart hook reads the mission from the variable and claims it."""
-    command = ["claude", "--bg", "--name", f"{name} lead", "--", prompt]
-    error = launch_session(command, folder, {"AGENTFLEET_MISSION": str(mission_id)})
-    if error:
-        db = fleet_log.open_log()
-        with db:
+    """Start the lead in the background and give it the mission."""
+    session_id, error = start_session(f"{name} lead", folder, prompt)
+    db = fleet_log.open_log()
+    with db:
+        if error:
             fleet_log.save_mission_error(db, mission_id, error)
-        db.close()
+        else:
+            fleet_log.claim_mission(db, session_id, mission_id)
+    db.close()
 
 
 def start_ship(start, folder, prompt):
-    """Start a ship you added in the background; its SessionStart hook reads the start from the variable and joins the mission."""
-    error = launch_session(["claude", "--bg", "--name", start["name"], "--", prompt], folder, {"AGENTFLEET_SHIP": str(start["id"])})
-    if error:
-        db = fleet_log.open_log()
-        with db:
+    """Start a ship you added in the background and put it on the mission."""
+    session_id, error = start_session(start["name"], folder, prompt)
+    db = fleet_log.open_log()
+    with db:
+        if error:
             fleet_log.fail_ship_start(db, start["id"], error)
-        db.close()
+        else:
+            fleet_log.claim_ship_start(db, session_id, start["id"])
+    db.close()
 
 
 def start_worker(worker):
-    # The worker's SessionStart hook reads the request id from the variable and joins the mission.
     prompt = WORKER_PROMPT.format(task=worker["task"], mission=worker["mission"], lead=worker["lead"])
-    error = launch_session(["claude", "--bg", "--name", worker["name"], "--", prompt], worker["folder"], {"AGENTFLEET_WORKER": str(worker["id"])})
-    if error:
-        db = fleet_log.open_log()
-        with db:
+    session_id, error = start_session(worker["name"], worker["folder"], prompt)
+    db = fleet_log.open_log()
+    with db:
+        if error:
             fleet_log.fail_worker_request(db, worker["id"], error)
-        db.close()
+        else:
+            fleet_log.claim_worker(db, session_id, worker["id"])
+    db.close()
 
 
 def stop_session(session_id):
@@ -419,7 +440,7 @@ def resume_session(session_id):
             return "It runs, or the bridge can't tell whether it does."
         if not (folder and os.path.isdir(folder)):
             return "The folder it ran in is gone, so Claude Code can't find its conversation."
-        error = launch_session(["claude", "--bg", "--resume", session_id, "--", transcript.RESUME_PROMPT], folder, {})
+        _, error = launch_session(["claude", "--bg", "--resume", session_id, "--", transcript.RESUME_PROMPT], folder)
         if not error:
             db = fleet_log.open_log()
             with db:

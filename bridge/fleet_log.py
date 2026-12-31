@@ -1065,7 +1065,7 @@ def take_failed_start(db, mission_id):
 
 
 def claim_mission(db, session_id, mission_id):
-    # Only a mission still waiting for its lead, so a session that resumes or compacts stays on the mission it moved to.
+    # Only a mission still waiting for its lead: another session can take it with `agentfleet mission` while this one starts.
     if db.execute("UPDATE missions SET lead = ? WHERE id = ? AND lead = '' AND ended_at IS NULL", (session_id, mission_id)).rowcount:
         join_mission(db, session_id, mission_id)
 
@@ -1127,10 +1127,8 @@ def list_ship_starts(db, mission_id):
 
 
 def claim_ship_start(db, session_id, start_id):
-    # Joins once, so a ship moved off its mission stays where it is when it resumes or compacts.
-    if not db.execute("UPDATE ship_starts SET session_id = ? WHERE id = ? AND session_id IS NULL", (session_id, start_id)).rowcount:
-        return
-    # Only `claude --bg` sets the variable, and the session list may not name the session yet.
+    db.execute("UPDATE ship_starts SET session_id = ? WHERE id = ?", (session_id, start_id))
+    # The bridge started it with `claude --bg`, and may not have saved the session list's kind yet.
     save_ship(db, session_id, session_kind="background")
     start = db.execute("SELECT * FROM ship_starts WHERE id = ?", (start_id,)).fetchone()
     mission = db.execute("SELECT * FROM missions WHERE id = ?", (start["mission_id"],)).fetchone()
@@ -1433,12 +1431,9 @@ def mark_worker_request_told(db, request):
 
 
 def claim_worker(db, session_id, request_id):
-    # Joins once, so a resumed or compacted worker stays on whatever mission it is on.
     request = read_worker_request(db, request_id)
-    if request and request["outcome"] == "started" and db.execute(
-        "INSERT OR IGNORE INTO workers (session_id, request_id) VALUES (?, ?)", (session_id, request_id),
-    ).rowcount:
-        join_mission(db, session_id, request["options"]["mission"])
+    db.execute("INSERT INTO workers (session_id, request_id) VALUES (?, ?)", (session_id, request_id))
+    join_mission(db, session_id, request["options"]["mission"])
 
 
 def check_worker(db, session_id):
