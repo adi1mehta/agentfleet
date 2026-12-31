@@ -8514,6 +8514,57 @@ def test_a_new_lead_that_heard_before_its_ship_joined_is_not_woken_for_it(fleet)
         assert "The user started web-1 in web on your mission" in fleet.finish_tool(cwd=str(web))
 
 
+def test_a_mission_that_ends_before_its_new_lead_hears_leaves_no_line_for_it(fleet):
+    web, _ = start_lone_sessions(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("search")
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"session_id": "s2"}) == 200
+        assert bridge.end_mission(find_open_mission(bridge, "checkout")) == 200
+        assert "mission from" not in (fleet.finish_tool(cwd=str(web)) or "") and "onto your mission" not in (fleet.finish_tool(cwd=str(web)) or "")
+        # Resuming a ship of a mission that ended today opens that mission, so another one can't take its name.
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"session_id": "s2"}) == 200
+        assert [mission["name"] for mission in bridge.read_fleet()["missions"]] == ["checkout 2"]
+
+
+def test_a_new_lead_that_moves_before_it_hears_is_told_of_later_ships(fleet):
+    web, _ = start_lone_sessions(fleet)
+    fleet.send_hook(build_event("SessionStart", session="s3", cwd=str(web)))
+    fleet.set_running_sessions(("s1", "checkout", str(web), "idle"), ("s2", "search", str(web), "idle"), ("s3", "footer", str(web), "idle"))
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"session_id": "s2"}) == 200
+        assert fleet.run_command("mission", "Billing")[0] == 0
+        assert bridge.bring_ship(find_open_mission(bridge, "checkout"), "s3") == 200
+        assert "moved footer (web) onto your mission" in fleet.read_order(fleet.start_orders_hook())
+
+
+def test_a_lead_left_on_an_ended_mission_goes_back_to_its_own_with_a_new_ship(fleet):
+    web, _ = start_two_missions(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("footer")
+        assert fleet.run_command("mission", "join", "Billing")[0] == 0
+        assert bridge.end_mission(find_open_mission(bridge, "Billing")) == 200
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"session_id": "s4"}) == 200
+        assert find_open_mission(bridge, "Sign-in pages")["ships"] == ["s1", "s4"]
+
+
+def test_a_briefing_being_written_when_a_ship_is_added_is_written_for_the_mission(fleet):
+    web, _ = start_lone_sessions(fleet)
+    for text in ("The plan is ready.", "Refunds are in."):
+        fleet.end_turn(text, cwd=str(web))
+    fleet.answer_model(BRIEFING_ANSWER, seconds=3)
+    with fleet.start_bridge() as bridge:
+        for _ in range(100):
+            if fleet.read_model_calls():
+                break
+            time.sleep(0.05)
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"session_id": "s2"}) == 200
+        mission = find_open_mission(bridge, "checkout")
+        bridge.wait_for_briefing(BRIEFING, mission=mission["id"])
+        assert bridge.end_mission(mission) == 200
+        bridge.wait_for_briefing(BRIEFING)
+
+
 def test_two_ships_added_at_once_make_one_mission_with_a_free_name(fleet):
     web, api = start_lone_sessions(fleet)
     assert fleet.run_command("mission", "Checkout", session="s2")[0] == 0

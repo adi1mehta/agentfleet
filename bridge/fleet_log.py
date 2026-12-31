@@ -1065,7 +1065,8 @@ def name_mission_subject(mission_id):
 def choose_mission_name(db, session_id):
     name = taken = read_ship(db, session_id)["name"] or session_id[:8]
     number = 1
-    while find_open_mission(db, taken):
+    # Resuming a ship of a mission that ended today opens it again under its name, so that name is taken too.
+    while db.execute("SELECT 1 FROM missions WHERE name = ? COLLATE NOCASE AND (ended_at IS NULL OR ended_at >= ?)", (taken, find_day_start(time.time()))).fetchone():
         number += 1
         taken = f"{name} {number}"
     return taken
@@ -1076,7 +1077,9 @@ def lead_own_mission(db, session_id):
 
     Run it in the write that adds the first ship, so a refusal leaves no mission and two at once make one.
     """
-    mission = find_ship_mission(db, session_id) or find_led_mission(db, session_id)
+    mission = find_ship_mission(db, session_id)
+    if not mission and (mission := find_led_mission(db, session_id)):
+        join_mission(db, session_id, mission["id"])
     if mission:
         return (mission, None) if mission["lead"] == session_id else (None, f"That session is on {mission['name']} now, led by {mission['lead_name']}.")
     if not read_ship(db, session_id):
@@ -1088,7 +1091,12 @@ def lead_own_mission(db, session_id):
     ).lastrowid
     # Its reports, your directions and its briefing were a mission of one's, so all of them count from the start.
     db.execute("INSERT OR REPLACE INTO mission_members (session_id, mission_id, joined_at, directions_from) VALUES (?, ?, 0, 0)", (session_id, mission_id))
-    db.execute("UPDATE briefings SET session_id = ? WHERE session_id = ?", (name_mission_subject(mission_id), session_id))
+    # Copied, so the session has its own back once the mission ends, and as last tried when written, since one being written now goes to the session.
+    db.execute(
+        "INSERT INTO briefings (session_id, day, text, sections, item_order, covered_until, written_at, tried_at)"
+        " SELECT ?, day, text, sections, item_order, covered_until, written_at, written_at FROM briefings WHERE session_id = ? AND sections IS NOT NULL",
+        (name_mission_subject(mission_id), session_id),
+    )
     return find_led_open_mission(db, mission_id), None
 
 
@@ -1100,11 +1108,13 @@ def add_lead_notice(db, mission):
     )
 
 
-def check_lead_told(db, mission, since):
-    """Whether the lead had heard that it leads before then: a ship added earlier is no reason to wake it."""
-    return not db.execute(
-        "SELECT 1 FROM ship_notices WHERE session_id = ? AND mission_id = ? AND NOT wakes AND (told_at IS NULL OR told_at >= ?)", (mission["lead"], mission["id"], since),
+def add_lead_news(db, mission, text, added_at):
+    """Tell a mission's lead of a ship, without waking one that hadn't heard yet that it leads when you added the ship."""
+    unheard = db.execute(
+        "SELECT 1 FROM ship_notices JOIN mission_members USING (session_id, mission_id) WHERE session_id = ? AND mission_id = ? AND NOT wakes"
+        " AND (ship_notices.told_at IS NULL OR ship_notices.told_at >= ?)", (mission["lead"], mission["id"], added_at),
     ).fetchone()
+    add_ship_notice(db, mission["lead"], text, wakes=not unheard, mission_id=mission["id"] if unheard else None)
 
 
 def add_mission(db, name, repos, lead_folder, lead_prompt):
@@ -1228,9 +1238,8 @@ def claim_ship_start(db, session_id, start_id):
     start = db.execute("SELECT * FROM ship_starts WHERE id = ?", (start_id,)).fetchone()
     mission = join_starting_session(db, session_id, start["mission_id"])
     if not mission["ended_at"]:
-        add_ship_notice(db, mission["lead"], f"The user started {start['name']} in {start['repo']} on your mission from the bridge. It reports to the user,"
-                        f" and you can send it word with agentfleet tell. The user's words to it:\n{quote_lines(start['words'])}",
-                        wakes=check_lead_told(db, mission, start["started_at"]))
+        add_lead_news(db, mission, f"The user started {start['name']} in {start['repo']} on your mission from the bridge. It reports to the user,"
+                      f" and you can send it word with agentfleet tell. The user's words to it:\n{quote_lines(start['words'])}", start["started_at"])
 
 
 def bring_ship(db, session_id, mission_id):
@@ -1254,8 +1263,8 @@ def bring_ship(db, session_id, mission_id):
     add_ship_notice(db, session_id, f'You are on the mission "{mission["name"]}" now, led by {mission["lead_name"]}{left}.'
                     " Your reports and questions still go to the user, and the lead may send you word through the bridge.", wakes=False, mission_id=mission["id"])
     came = f' from the mission "{old["name"]}"' if old else ""
-    add_ship_notice(db, mission["lead"], f"The user moved {place} onto your mission{came} on the bridge. It reports to the user, and you can send it word with agentfleet tell.",
-                    wakes=check_lead_told(db, mission, time.time()))
+    add_lead_news(db, mission, f"The user moved {place} onto your mission{came} on the bridge. It reports to the user, and you can send it word with agentfleet tell.",
+                  time.time())
     if old and old["lead"]:
         add_ship_notice(db, old["lead"], f'The user moved {place} off your mission to the mission "{mission["name"]}" on the bridge.')
     return None
