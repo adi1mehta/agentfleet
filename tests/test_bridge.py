@@ -6415,7 +6415,7 @@ def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lea
         assert status == 1 and "No ship called mobile-worker-1 is on Sign-in pages. Its ships: sign-in lead, web-worker-1." in printed
 
 
-def test_the_lead_hears_once_that_an_api_error_lost_its_message_and_the_worker_still_stops_after_its_merge(fleet):
+def test_a_lead_hears_that_an_api_error_lost_its_message(fleet):
     web = start_led_mission(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
@@ -7095,7 +7095,7 @@ def test_an_open_mission_whose_ships_all_stopped_unexpectedly_waits_under_ended_
 
 
 @pytest.mark.parametrize("place", ["bridge", "terminal"])
-def test_a_new_mission_takes_the_name_of_one_no_longer_listed(fleet, place):
+def test_a_new_mission_takes_an_unlisted_ones_name(fleet, place):
     web = start_led_mission(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
