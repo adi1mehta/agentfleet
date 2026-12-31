@@ -5485,7 +5485,8 @@ def test_on_a_phone_a_mission_opens_below_the_list(fleet, open_page):
     read_two_pull_requests(fleet)
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         page.set_viewport_size({"width": 390, "height": 844})
-        assert page.evaluate("document.documentElement.scrollWidth") == 390
+        search, new_mission = page.locator("#search").bounding_box(), page.locator("#new-mission").bounding_box()
+        assert search["x"] >= 10 and new_mission["x"] + new_mission["width"] <= 380 and new_mission["height"] == search["height"]
         open_mission(page, "checkout")
         page.wait_for_timeout(500)
         top = page.locator("#reader").bounding_box()["y"]
