@@ -47,7 +47,8 @@ When the user does one, every session waiting on it gets an order to check it.
   release's checklist instead, since the user can't do it until the release ships. Pin that checklist with
   `agentfleet checklist '<link>'`: it shows at the bottom of your mission on the bridge, with a button that opens it. When the user
   says the release is out, run `agentfleet checklist close '<link>'`.
-- Not for a question or an approval, reviewing or merging a pull request, or a step for somebody else.
+- Not for a question or an approval, reviewing or merging a pull request, or a step for somebody else. The exception: once five or
+  more pull requests wait for the user to merge, file one step that lists them in merge order.
 
 A mission groups the sessions working on one piece of work, so the bridge shows them together and writes one briefing for them.
 - When the user's prompt says you lead a mission, run `agentfleet mission '<name>'`. Tell each session you hand work to that it's on
