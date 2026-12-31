@@ -21,7 +21,7 @@ Run either `setup` line, or both. Your sessions load the files in this clone, so
 - **Codex:** `~/.codex/AGENTS.md` is written from the prime directives plus your captain's log, and the skills are linked into `~/.codex/skills/`. The path rules, `linear.md` and the hooks are Claude Code only.
 - **What it replaces:** each file it swaps out is moved to `~/.agentfleet/backups/<time>/`. Running `setup` again changes nothing.
 
-To update, `git pull` in the clone; Codex also needs `./setup --host codex` again, since its `AGENTS.md` is a copy. To undo, delete the links and move the files back from `~/.agentfleet/backups/`; the hooks `setup` registered in `~/.claude/settings.json` then do nothing until you remove them.
+To update, `git pull` in the clone, then run `agentfleet bridge restart`. It also runs `setup` for each host this clone is set up for, which installs new hooks, skills and permissions and refreshes Codex's `AGENTS.md`, a copy, and prints what changed. Without the bridge, run your `setup` lines again. To undo, delete the links and move the files back from `~/.agentfleet/backups/`; the hooks `setup` registered in `~/.claude/settings.json` then do nothing until you remove them.
 
 ## Bridge
 
@@ -29,7 +29,7 @@ To update, `git pull` in the clone; Codex also needs `./setup --host codex` agai
 agentfleet bridge start
 ```
 
-It runs on its own, so closing the terminal or ending the session that started it leaves it running; nothing starts it at login or after a crash. It opens its page in your default browser, which lets that browser answer, and each restart pairs that browser again. A session that starts it sees the pairing link too, which `docs/architecture.md` covers. After pulling a change to the bridge, run `./setup --host claude` again and `agentfleet bridge restart`; `agentfleet bridge stop` stops it. Each Claude Code session is a ship, and the ships on one piece of work are a mission. The list holds the missions by what waits on you: questions, the steps only you can do, pull requests and reports; open one to read its briefing and answer what waits. New mission starts a lead session in the background, with screenshots if you paste them. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
+It runs on its own, so closing the terminal or ending the session that started it leaves it running; nothing starts it at login or after a crash. It opens its page in your default browser, which lets that browser answer, and each restart pairs that browser again. A session that starts it sees the pairing link too, which `docs/architecture.md` covers. `agentfleet bridge stop` stops it. Each Claude Code session is a ship, and the ships on one piece of work are a mission. The list holds the missions by what waits on you: questions, the steps only you can do, pull requests and reports; open one to read its briefing and answer what waits. New mission starts a lead session in the background, with screenshots if you paste them. Answer a picker, allow or deny a command, read a ship's conversation or send it orders there. `docs/bridge.md` says what each message means, where it comes from and what clears it.
 
 ## Prime directives
 

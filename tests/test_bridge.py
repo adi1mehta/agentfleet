@@ -137,6 +137,7 @@ def fleet(tmp_path):
         **os.environ,
         "AGENTFLEET_HOME": str(tmp_path / "home"),
         "CLAUDE_HOME": str(tmp_path / "claude"),
+        "CODEX_HOME": str(tmp_path / "codex"),
         "TMPDIR": str(tmp_path / "temp"),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "FAKE_AGENTS_FILE": str(agents_file),
