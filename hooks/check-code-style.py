@@ -21,7 +21,7 @@ JS_NAME = re.compile(
     r"|const\s+([A-Z][A-Z0-9_]+)\s*=|(?:interface|type|enum)\s+(\w+))"
 )
 COMMIT_FOLDER = re.compile(
-    r"""\bgit[ \t]+(?:-c[ \t]+\S+[ \t]+)*-C[ \t]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))[^|;&\n]*\bcommit\b"""
+    r"""\bgit[ \t]+(?:-c[ \t]+(?:'[^']*'|"[^"]*"|[^\s'"])+[ \t]+)*-C[ \t]+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))[^|;&\n]*\bcommit\b"""
 )
 RATIO_LIMIT = 0.15
 NAMES_SHOWN = 30

@@ -55,12 +55,12 @@ def test_a_commit_gets_its_new_names_reported_whatever_its_command_holds(tmp_pat
     assert "New names: pay_refund." in run_hook("check-code-style.py", {"tool_input": {"command": command}, "cwd": str(repo)})
 
 
-@pytest.mark.parametrize("folder", ["{home}/web", '"{home}/web"', "~/web"])
-def test_a_commit_in_another_folder_gets_that_repo_reported(tmp_path, folder):
+@pytest.mark.parametrize("options", ["-C {home}/web", '-C "{home}/web"', "-C ~/web", "-c user.name='A B' -C {home}/web"])
+def test_a_commit_in_another_folder_gets_that_repo_reported(tmp_path, options):
     commit_function(open_repo(tmp_path / "web"), "pay_refund")
     here = open_repo(tmp_path / "api")
     commit_function(here, "list_orders")
-    command = f"git -C {folder.format(home=tmp_path)} commit -F - <<'EOF'\nRefunds can't be paid twice\nEOF"
+    command = f"git {options.format(home=tmp_path)} commit -F - <<'EOF'\nRefunds can't be paid twice\nEOF"
     assert "New names: pay_refund." in run_hook("check-code-style.py", {"tool_input": {"command": command}, "cwd": str(here)}, HOME=str(tmp_path))
 
 
