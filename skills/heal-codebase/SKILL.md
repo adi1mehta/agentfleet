@@ -55,8 +55,8 @@ wrote down.
    before the lock and not repeated. A state with no way out. A combination of values the
    code has no name for. This finds most of the bugs.
 4. **Build a model of the two or three with several writers.** `search_states.py`, next to
-   this file, tries every order of events and prints the shortest path to a broken rule; its
-   first lines say how to write a model. Keep the fields as the code stores them, split a read from
+   this file, tries every order of events and prints the shortest path to a broken rule. Its
+   first lines say how to write a model; copy it beside yours. Keep the fields as the code stores them, split a read from
    its write where the code does, and add late events, a date passing and a failure between
    two writes. Then remove one guard: a model that cannot fail has checked nothing.
 5. **Drive each bad path through the API, tool, command or page.** The model checks the
