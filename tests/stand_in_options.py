@@ -1,0 +1,209 @@
+"""What the real `claude` (2.1.358) and `gh` accept, copied from their `--help`, so the tests' stand-ins refuse the rest.
+
+An option's value is required in <>, optional in [], and repeats when it ends in "...".
+"""
+import re
+import sys
+
+CLAUDE = """
+--add-dir <directories...>
+--agent <agent>
+--agents <json-or-file>
+--allow-account-switch
+--allow-dangerously-skip-permissions
+--allowedTools, --allowed-tools <tools...>
+--append-system-prompt <prompt>
+--autocompact <auto|tokens>
+--ax-screen-reader
+--bg, --background
+--bare
+--betas <betas...>
+--brief
+--chrome
+--cloud [description|session_id|url]
+-c, --continue
+--dangerously-skip-permissions
+-d, --debug [filter]
+--debug-file <path>
+--desktop
+--disable-slash-commands
+--disallowedTools, --disallowed-tools <tools...>
+--effort <level>
+--environment <environment_id>
+--exclude-dynamic-system-prompt-sections
+--fallback-model <model>
+--file <specs...>
+--fork-session
+--forward-subagent-text
+--from-pr [value]
+-h, --help
+--ide
+--include-hook-events
+--include-partial-messages
+--input-format <format>
+--json-schema <schema>
+--max-budget-usd <amount>
+--mcp-config <configs...>
+--model <model>
+-n, --name <name>
+--no-chrome
+--no-session-persistence
+--output-format <format>
+--permission-mode <mode>
+--permission-prompts <target>
+--plugin-dir <path>
+--plugin-url <url>
+-p, --print
+--prompt-suggestions [value]
+--remote-control [name]
+--remote-control-session-name-prefix <prefix>
+--replay-user-messages
+--restricted
+-r, --resume [value]
+--safe-mode
+--session-id <uuid>
+--setting-sources <sources>
+--settings <file-or-json>
+--strict-mcp-config
+--system-prompt <prompt>
+--system-prompt-snapshot <on|off>
+--teleport [session]
+--tmux
+--tools <tools...>
+--verbose
+-v, --version
+-w, --worktree [name]
+"""
+CLAUDE_AGENTS = """
+--add-dir <directory>
+--agent <agent>
+--all
+--allow-dangerously-skip-permissions
+--cwd <path>
+--dangerously-skip-permissions
+--effort <level>
+-h, --help
+--json
+--mcp-config <config>
+--model <model>
+--permission-mode <mode>
+--plugin-dir <path>
+--restricted
+--setting-sources <sources>
+--settings <file-or-json>
+--strict-mcp-config
+"""
+CLAUDE_OUTPUT_FORMATS = ("text", "json", "stream-json")
+GH_PR_VIEW = """
+-c, --comments
+-q, --jq <expression>
+--json <fields>
+-t, --template <string>
+-w, --web
+--help
+-R, --repo <[HOST/]OWNER/REPO>
+"""
+GH_PR_FIELDS = """
+additions assignees author autoMergeRequest baseRefName baseRefOid body changedFiles closed closedAt closingIssuesReferences comments commits
+createdAt deletions files fullDatabaseId headRefName headRefOid headRepository headRepositoryOwner id isCrossRepository isDraft labels
+latestReviews maintainerCanModify mergeCommit mergeStateStatus mergeable mergedAt mergedBy milestone number potentialMergeCommit projectCards
+projectItems reactionGroups reviewDecision reviewRequests reviews state statusCheckRollup title updatedAt url
+""".split()
+
+
+def read_options(usage):
+    """Each spelling of an option, with its usage line and what follows it: "", "<", "[" or "<...>"."""
+    options = {}
+    for line in usage.split("\n"):
+        value = line.partition(" <")[1] or line.partition(" [")[1]
+        kind = value.strip() + ("...>" if line.endswith("...>") else "")
+        options.update({name: (line, kind) for name in re.findall(r"(?:^|, )(--?[\w-]+)", line)})
+    return options
+
+
+def parse_claude_options(args, usage):
+    options, operands, args = read_options(usage), [], list(args)
+    while args:
+        arg = args.pop(0)
+        if arg == "--":
+            return operands + args
+        if not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+            continue
+        name, equals, value = arg.partition("=")
+        line, kind = options.get(name, ("", ""))
+        if not line and options.get(arg[:2], ("", ""))[0]:
+            name, value = arg[:2], arg[2:]
+            line, kind = options[name]
+            if not kind:
+                args.insert(0, f"-{value}")
+                continue
+            equals = "="
+        if not line or (equals and not kind):
+            sys.exit(f"error: unknown option '{arg}'")
+        if kind.startswith("<") and not equals:
+            if not args:
+                sys.exit(f"error: option '{line}' argument missing")
+            value = args.pop(0)
+        elif kind == "[" and not equals and args and not args[0].startswith("-"):
+            args.pop(0)
+        while kind == "<...>" and not equals and args and not args[0].startswith("-"):
+            args.pop(0)
+        if name == "--output-format" and value not in CLAUDE_OUTPUT_FORMATS:
+            sys.exit(f"error: option '{line}' argument '{value}' is invalid. Allowed choices are {', '.join(CLAUDE_OUTPUT_FORMATS)}.")
+    return operands
+
+
+def check_claude_arguments(args):
+    if args[:1] == ["agents"]:
+        extra = parse_claude_options(args[1:], CLAUDE_AGENTS)
+        if extra:
+            sys.exit(f"error: too many arguments for 'agents'. Expected 0 arguments but got {len(extra)}.")
+    elif args[:1] == ["stop"]:
+        if not args[1:] or args[1].startswith("-"):
+            sys.exit((f"unknown option '{args[1]}'\n" if args[1:] else "") + "Usage: claude stop <id>")
+    else:
+        parse_claude_options(args, CLAUDE)
+        if not {"-p", "--print", "--bg", "--background"} & set(args):
+            sys.exit("The stand-in for claude only stands in for agents, stop, --bg and -p.")
+
+
+def check_gh_arguments(args):
+    if args[:1] != ["pr"]:
+        sys.exit(f'unknown command "{"".join(args[:1])}" for "gh"')
+    if args[1:2] != ["view"]:
+        sys.exit(f'unknown command "{"".join(args[1:2])}" for "gh pr", or one the stand-in for gh doesn\'t do')
+    options, operands, given, args = read_options(GH_PR_VIEW), [], {}, args[2:]
+    while args:
+        arg = args.pop(0)
+        if arg == "--":
+            operands += args
+            break
+        if not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+            continue
+        name, equals, value = arg.partition("=")
+        if not arg.startswith("--"):
+            name, equals, value = arg[:2], arg[2:], arg[2:].removeprefix("=")
+        if name not in options:
+            sys.exit(f"unknown flag: {name}" if arg.startswith("--") else f"unknown shorthand flag: '{name[1:]}' in {arg}")
+        line, kind = options[name]
+        if kind and not equals:
+            if not args:
+                sys.exit(f"flag needs an argument: {name}")
+            value = args.pop(0)
+        elif not kind and equals and value not in ("true", "false"):
+            sys.exit(f'invalid argument "{value}" for "{line}" flag: must be true or false')
+        given[re.search(r"--(\w+)", line)[1]] = value
+    if len(operands) > 1:
+        sys.exit(f"accepts at most 1 arg(s), received {len(operands)}")
+    unknown = [field for field in given.get("json", "").split(",") if field and field not in GH_PR_FIELDS]
+    if unknown:
+        sys.exit(f'Unknown JSON field: "{unknown[0]}"')
+    for name in ("jq", "template"):
+        if name in given and "json" not in given:
+            sys.exit(f"cannot use `--{name}` without specifying `--json`")
+    if "web" in given and "json" in given:
+        sys.exit("cannot use `--web` with `--json`")
+    if "repo" in given and not operands:
+        sys.exit("argument required when using the --repo flag")
