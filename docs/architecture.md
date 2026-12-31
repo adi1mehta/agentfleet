@@ -19,6 +19,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Report | A turn's final message that isn't a question; a ship can have several unread |
 | Briefing | What the bridge writes of a ship's reports of the day once it has two, with a model call that has no tools; read or not, the reports stay under it |
 | Saved prune verdicts | `~/.agentfleet/prune-tests/<owner>/<repo>/verdicts.json`: why the last prune kept each test, so the next one can skip it |
+| Heal reports | `~/.agentfleet/heal/<owner>/<repo>.md`, with proofs beside it: what `/heal-codebase` found, what was fixed or declined, and the commit it scanned, so the next run reports only what is new |
 | Fleet log | `~/.agentfleet/fleet.db`, the SQLite file the hooks write and the bridge reads |
 | Pairing link | The one-time link `serve.py` opens in your default browser and prints when it starts; the browser that opens it can read conversations, answer, dismiss and send orders |
 

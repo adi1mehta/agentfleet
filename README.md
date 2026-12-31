@@ -55,6 +55,7 @@ Examples in them are neutral. Your own repo names, teammates and real examples g
 |---|---|
 | `skills/runbook/` | Plans or runs a multi-PR project from a Linear runbook |
 | `skills/prune-tests/` | Deletes unit tests that wouldn't catch a bug the flow tests miss |
+| `skills/heal-codebase/` | Scans a repo for wrong results, hidden states and gaps in its tests, proves each one, and fixes the ones you pick |
 | `hooks/` | Claude Code hooks: the fleet log the bridge reads, the two that bring back your answers and orders, a naming and comment check after each commit, a list of merged worktrees when you say "merged", and a reminder of the writing rules after compaction |
 | `bin/agentfleet` | The command a session runs to file, list or close a step only you can do, and to start, join or end a mission; `agentfleet --help` explains it |
 | `bridge/` | The bridge server, its page and pixel art, the transcript reader and the fleet log |
