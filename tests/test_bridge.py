@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -1351,7 +1352,7 @@ def test_messages_are_listed_by_what_they_need_and_hails_by_the_longest_wait(fle
 def test_a_session_can_report_while_the_bridge_waits_on_github(fleet):
     stop = fleet.tmp_path / "stop.json"
     stop.write_text(json.dumps(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed.")))
-    gh = (fleet.bin_dir / "gh").rename(fleet.bin_dir / "answer-gh")
+    gh = shutil.copy(fleet.bin_dir / "gh", fleet.bin_dir / "answer-gh")
     (fleet.bin_dir / "gh").write_text(f'#!/bin/sh\n"{sys.executable}" "{HOOK}" < "{stop}"\nexec "{gh}" "$@"\n')
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "busy"))
     fleet.send_hook(build_event(
