@@ -6524,6 +6524,27 @@ def test_the_lead_tells_a_worker_what_to_do_and_the_worker_hears_it_from_the_lea
         assert status == 1 and "No ship called mobile-worker-1 is on Sign-in pages. Its ships: sign-in lead, web-worker-1." in printed
 
 
+def test_a_lead_hears_that_an_api_error_lost_its_message(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="Move the sign-in button under the logo."))
+        assert fleet.run_command("tell", "web-worker-1", "Keep the old margin.\nAnd the old size.")[0] == 0
+        fleet.send_hook(build_event("StopFailure", session=worker, cwd=str(web), error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+        told = wait_for_handover(fleet, "web-worker-1 (web) never got your message", session="s1")
+        assert told.startswith(transcript.SHIP_NEWS_INTRODUCTION) and "> Keep the old margin.\n> And the old size." in told
+        fleet.send_hook(build_event("StopFailure", session=worker, cwd=str(web), error="rate_limit", last_assistant_message="API Error: Rate limit reached"))
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    hook = wake_for_merge(fleet, 42, worker)
+    with fleet.start_bridge() as bridge:
+        assert "pull/42" in fleet.read_order(hook)
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="<task-notification>Merged</task-notification>"))
+        fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+        assert fleet.read_stopped_sessions() == [worker]
+        assert "never got your message" not in (fleet.finish_tool(session="s1") or "")
+
+
 def test_a_fifth_worker_waits_for_you_while_four_run(fleet):
     start_led_mission(fleet)
     with fleet.start_bridge() as bridge:
@@ -7180,6 +7201,33 @@ def test_an_open_mission_whose_ships_all_stopped_unexpectedly_waits_under_ended_
         assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
         age_log(fleet, "UPDATE missions SET ended_at = ended_at - ?", 86400)
         wait_for_ended_missions(bridge, [])
+
+
+@pytest.mark.parametrize("place", ["bridge", "terminal"])
+def test_a_new_mission_takes_an_unlisted_ones_name(fleet, place):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        fleet.send_hook(build_event("SessionEnd", session="s1", cwd=str(web)))
+        fleet.set_running_sessions()
+        wait_for_ship_left(bridge, "s1")
+        form = {"what": "Fix the sign-in page", "name": "sign-in pages", "repos": [str(web)], "attachments": []}
+        assert bridge.send_request("/api/missions", "POST", body=form) == 409
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
+        age_log(fleet, "UPDATE ships SET status_since = status_since - ?", 86400)
+        assert (bridge.read_fleet()["missions"], read_ended_missions(bridge)) == ([], [])
+        if place == "bridge":
+            assert bridge.send_request("/api/missions", "POST", body=form) == 200
+            bridge.wait_for_ship("sign-in pages lead")
+        else:
+            fleet.send_hook(build_event("SessionStart", session="s2", cwd=str(web)))
+            fleet.set_running_sessions(("s2", "sign-in pages lead", str(web), "idle"))
+            status, printed = fleet.run_command("mission", "sign-in pages", session="s2")
+            assert status == 0 and "You lead the mission sign-in pages." in printed
+        wait_for_joined_sessions(fleet, "mission_members", None)
+        [mission] = bridge.read_fleet()["missions"]
+        assert (mission["name"], mission["ended"]) == ("sign-in pages", [])
+        assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
 
 
 def test_a_ship_of_a_mission_that_ended_days_ago_waits_alone_after_it_restarts_and_crashes(fleet):
