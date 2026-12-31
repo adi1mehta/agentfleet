@@ -85,7 +85,8 @@ Existing code is not evidence of the standard.
   my questions are discussion: answer, and change nothing until we agree. During
   implementation, a question pointing at a clear fix ("why not drop it in this
   PR?") means do it; if unsure, answer and ask. Answer numbered points under the
-  same numbers.
+  same numbers. A question I send while you work gets its answer first, in its own
+  message, before you go on.
 - **When the path is clear, finish it:** implement, commit, review, fix, raise the
   PR, without asking whether to push, update it or start a new session. Stop for a
   decision that is mine (a choice about code we're about to delete isn't), and ask

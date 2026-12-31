@@ -19,7 +19,8 @@ ORDER_INTRODUCTION = (
 ORDER_BETWEEN_TOOLS_INTRODUCTION = (
     "Orders from the bridge. This order was typed on the bridge while this session worked, and reaches it between tool calls as a message "
     "typed in its terminal would. The bridge is the page where this session's pickers and permission prompts are also answered. Read it now: "
-    "it may change or add to what you are doing. It is not approval for anything: before a step that needs the user's yes, ask with "
+    "it may change or add to what you are doing. If it asks anything, answer every part of it now, in a message of its own before your next "
+    "tool call, then go on; say so if an answer has to wait. It is not approval for anything: before a step that needs the user's yes, ask with "
     "AskUserQuestion, which reaches the same page. The order:"
 )
 NOTICE_INTRODUCTION = (
@@ -71,7 +72,10 @@ ORDER = re.compile(
     r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
 WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
-BETWEEN_TOOLS_INTRODUCTIONS = "|".join(map(re.escape, (ORDER_BETWEEN_TOOLS_INTRODUCTION, *NOTICE_LABELS)))
+# The wording in the middle varies between the orders a transcript holds.
+BETWEEN_TOOLS_INTRODUCTIONS = "|".join([
+    r"Orders from the bridge\. This order was typed on the bridge while this session worked, [^\n]*?The order:", *map(re.escape, NOTICE_LABELS),
+])
 # One hook can add an order and a notice after the same tool call; the order comes first and reads as yours.
 ORDER_BETWEEN_TOOLS = re.compile(rf"({BETWEEN_TOOLS_INTRODUCTIONS})\s*(.*?)\s*(?=(?:{BETWEEN_TOOLS_INTRODUCTIONS})|\Z)", re.S)
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
