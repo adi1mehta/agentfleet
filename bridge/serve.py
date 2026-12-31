@@ -110,7 +110,7 @@ CHECKS_NOTICE = (
 CONFLICT_NOTICE = "{url} conflicts with {base}. Fetch, merge the latest {base} from GitHub into your branch, resolve the conflicts, run the tests and push. Never rebase."
 
 
-def read_running_sessions(*flags):
+def read_session_list(*flags):
     try:
         result = subprocess.run(["claude", "agents", "--json", *flags], capture_output=True, text=True, timeout=20)
         return json.loads(result.stdout) if result.returncode == 0 else None
@@ -120,7 +120,7 @@ def read_running_sessions(*flags):
 
 def refresh_ships(db):
     asked_at = time.time()
-    sessions = read_running_sessions()
+    sessions = read_session_list()
     if sessions is None:
         return
     # What a hook wrote since is newer than this list, and the lock keeps another from writing meanwhile.
@@ -413,13 +413,13 @@ def resume_session(session_id):
         ship = db.execute("SELECT status, name FROM ships WHERE session_id = ?", (session_id,)).fetchone()
         db.close()
         path = transcript.find_transcript(session_id)
-        folder, sessions = path and transcript.read_project_folder(path), read_running_sessions()
+        folder, sessions = path and transcript.read_project_folder(path), read_session_list()
         # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
         if not ship or ship["status"] != "left" or sessions is None or any(session.get("sessionId") == session_id for session in sessions):
             return "It runs, or the bridge can't tell whether it does."
         if not (folder and os.path.isdir(folder)):
             return "The folder it ran in is gone, so Claude Code can't find its conversation."
-        background = read_running_sessions("--all")
+        background = read_session_list("--all")
         if background is None:
             return "The bridge can't read Claude Code's list of sessions. Try again."
         # Claude Code keeps the name of a session that ran in the background, and any flag would start a copy of it; one from a terminal gets a new name unless it's passed its own.
