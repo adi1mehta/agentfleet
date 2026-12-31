@@ -1059,9 +1059,12 @@ def test_a_pull_request_opened_with_gstack_post_asks_to_dock(fleet):
         fleet, f'D=/tmp/pr; {GSTACK_CREATE} --head feat/refunds; echo "exit $?"; gh pr view feat/search --json number,url', "posted https://github.com/acme/web/pull/66",
     )
     assert "pull/66\nPOSTED: pr-create\nexit 0" in printed and "pull/4" in printed
-    both = f'"$HOME"/gstack/bin/gstack-post pr-create --base main --head=develop --title-file a --body-file b && {GSTACK_CREATE} --head feat/api'
-    run_gstack_post(fleet, both, "posted https://github.com/acme/web/pull/67", "posted https://github.com/acme/web/pull/68")
-    assert read_docking_links(fleet) == [f"https://github.com/acme/web/pull/{number}" for number in (66, 67, 68)]
+    several = " && ".join(
+        f"{path} pr-create --base main --head=develop --title-file a --body-file b"
+        for path in ('"$HOME"/gstack/bin/gstack-post', '"$HOME/gstack/bin/gstack-post"', "PATH=~/gstack/bin:$PATH; gstack-post")
+    )
+    run_gstack_post(fleet, several, *(f"posted https://github.com/acme/web/pull/{number}" for number in (67, 68, 69)))
+    assert read_docking_links(fleet) == [f"https://github.com/acme/web/pull/{number}" for number in (66, 67, 68, 69)]
 
 
 def test_a_gstack_post_whose_link_was_cut_asks_github_from_its_folder(fleet):
@@ -1090,7 +1093,7 @@ def test_only_a_gstack_post_command_that_creates_asks_to_dock(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     for command, printed in (
         ("~/gstack/bin/gstack-post pr-body 8 --body-file body.md; gh pr view 8 --json url", "POSTED: pr-body 8\n{\"url\": \"https://github.com/acme/web/pull/8\"}\n"),
-        ("grep -h 'gstack-post pr-create' logs/*.txt", "gstack-post pr-create\nhttps://github.com/acme/web/pull/8\nPOSTED: pr-create\n"),
+        ("cat > find.py <<'EOF'\nfor command in ('gstack-post pr-create', 'gh pr create'):\nEOF\ngrep -h 'x' logs/*.txt", "gstack-post pr-create\nhttps://github.com/acme/web/pull/8\nPOSTED: pr-create\n"),
     ):
         fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response={"stdout": printed, "stderr": ""}))
     assert read_docking_links(fleet) == []

@@ -22,8 +22,11 @@ import transcript  # noqa: E402
 import waiting  # noqa: E402
 
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
-PR_CREATE = re.compile(r"(?:^|[;&|(])[ \t]*(?:gh[ \t]+pr[ \t]+create|(?P<gstack>[\"']?(?:[^\s;&|()<>]*/)?gstack-post[\"']?)[ \t]+pr-create)\b", re.M)
-# In the output as JSON, where a line break is \\n.
+PR_CREATE = re.compile(
+    r"(?:^|[;&|(])[ \t]*(?:gh[ \t]+pr[ \t]+create"
+    r"|(?P<gstack>(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>\"'])+)(?:(?<=gstack-post)|(?<=gstack-post[\"']))[ \t]+pr-create)\b", re.M,
+)
+# In the output as JSON, where a line break is \n.
 GSTACK_POSTED = re.compile(r"(https://[^\s\"\\]+)\\nPOSTED: pr-create\b")
 GSTACK_REFUSAL = re.compile(r"gstack-post(?: pr-create)?: ")
 CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
