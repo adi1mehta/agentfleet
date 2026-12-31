@@ -1075,13 +1075,20 @@ def name_mission_subject(mission_id):
 
 
 def choose_mission_name(db, session_id):
-    name = taken = read_ship(db, session_id)["name"] or session_id[:8]
+    name = free = read_ship(db, session_id)["name"] or session_id[:8]
     number = 1
-    # Resuming a ship of a mission that ended today opens it again under its name, so that name is taken too.
-    while db.execute("SELECT 1 FROM missions WHERE name = ? COLLATE NOCASE AND (ended_at IS NULL OR ended_at >= ?)", (taken, find_day_start(time.time()))).fetchone():
+    while not free_mission_name(db, free):
         number += 1
-        taken = f"{name} {number}"
-    return taken
+        free = f"{name} {number}"
+    return free
+
+
+def free_mission_name(db, name):
+    # Resuming a ship of a mission that ended today opens it again under its name, so that name is taken too.
+    if db.execute("SELECT 1 FROM missions WHERE name = ? COLLATE NOCASE AND ended_at >= ?", (name, find_day_start(time.time()))).fetchone():
+        return False
+    end_unlisted_mission(db, name)
+    return not find_open_mission(db, name)
 
 
 def lead_own_mission(db, session_id):
