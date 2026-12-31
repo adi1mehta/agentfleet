@@ -229,6 +229,8 @@ def settle_typed_prompt(db, session, path, cwd):
 def record_event(db, event):
     """Record the event; return a reason when the ship should go on with its turn."""
     session, name, cwd = event["session_id"], event["hook_event_name"], event.get("cwd")
+    # Before the event is read, so a worker's first report already goes to its lead.
+    fleet_log.claim_started_sessions(db)
     if name in (*TOOL_EVENTS, "Stop", "StopFailure") and not event.get("agent_id"):
         settle_typed_prompt(db, session, event.get("transcript_path"), cwd)
     # A Stop hook can send a ship back to work with no prompt; a background agent's tools say nothing about its turn.
@@ -243,15 +245,10 @@ def record_event(db, event):
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
             fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None, expected_stop_at=None, dismissed_at=None)
-            fleet_log.clear_stop_marks(db, session)
+            # The bridge can put a new ship on a mission that ended meanwhile before this runs, and the mark that stops the ship stays.
+            if event.get("source") != "startup":
+                fleet_log.clear_stop_marks(db, session)
             fleet_log.return_orders(db, session)
-        # After the marks clear, so a ship that joins a mission ended meanwhile keeps the mark that stops it.
-        if os.environ.get("AGENTFLEET_MISSION", "").isdigit():
-            fleet_log.claim_mission(db, session, int(os.environ["AGENTFLEET_MISSION"]))
-        if os.environ.get("AGENTFLEET_WORKER", "").isdigit():
-            fleet_log.claim_worker(db, session, int(os.environ["AGENTFLEET_WORKER"]))
-        if os.environ.get("AGENTFLEET_SHIP", "").isdigit():
-            fleet_log.claim_ship_start(db, session, int(os.environ["AGENTFLEET_SHIP"]))
     elif name == "UserPromptSubmit":
         # The bridge's prompt to a session it resumed reads none of the ship's reports, as a waking message doesn't.
         prompt = event.get("prompt", "")
