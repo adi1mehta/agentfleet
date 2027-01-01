@@ -104,6 +104,8 @@ ENDED_MISSION_NOTICE = (
     "the user closes this session when they're ready."
 )
 RESUME_LOCK = threading.Lock()
+# The parked ships being started, whose SessionStart hook runs before the start returns.
+STARTING = set()
 STOPPING = set()
 CLOSED_NOTICE = (
     "Closed without merging. If you closed it yourself, do the cleanup that matches why and say which in one line. "
@@ -128,6 +130,10 @@ def read_session_list(*flags):
         return None
 
 
+def check_process_stopped(session):
+    return session.get("kind") == "background" and not session.get("pid")
+
+
 def refresh_ships(db):
     asked_at = time.time()
     sessions = read_session_list()
@@ -144,6 +150,8 @@ def refresh_ships(db):
             db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude", session_kind=session.get("kind"),
             # A session waiting on a prompt is still in its turn.
             status="working" if session.get("status") in ("busy", "waiting") else "idle",
+            # Claude Code stops the process of a background session that sits idle, and lists it while it waits for you.
+            parked=check_process_stopped(session),
         )
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
         if row["session_id"] not in seen:
@@ -303,6 +311,8 @@ def refresh_fleet(orders, new_pull_requests_only):
     refresh_pull_requests(db, new_pull_requests_only)
     decide_workers(db)
     stop_ending_sessions(db)
+    for session_id in fleet_log.list_ships_to_start(db) - STARTING:
+        threading.Thread(target=start_parked_ship, args=(session_id, orders), daemon=True).start()
     orders.note_notices(fleet_log.list_notice_sessions(db))
     db.close()
 
@@ -469,6 +479,58 @@ def resume_session(session_id):
                 fleet_log.reopen_mission(db, session_id)
             db.close()
         return error
+
+
+def start_parked_ship(session_id, desk, order=None):
+    """Start a ship whose process Claude Code stopped, with your order or else what waits for it as its prompt; return whether it started, and why it can't or None."""
+    # One at a time, so a second order finds the ship the first one started and waits for it there.
+    with RESUME_LOCK:
+        db, sessions = fleet_log.open_log(), read_session_list()
+        try:
+            ship, listed = fleet_log.read_ship(db, session_id), next((session for session in sessions or [] if session["sessionId"] == session_id), None)
+            if not ship or not ship["parked"]:
+                return False, None
+            # One read of the list can miss a running session, and starting one that runs starts a copy.
+            if not listed:
+                return False, "The bridge can't find it in Claude Code's list of sessions. Try again."
+            if not check_process_stopped(listed):
+                return False, None
+            path = transcript.find_transcript(session_id)
+            folder = path and transcript.read_project_folder(path)
+            if not (folder and os.path.isdir(folder)):
+                return False, "The folder it ran in is gone, so Claude Code can't find its conversation."
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                prompt, step, tells = take_start_prompt(db, session_id, order)
+            if not prompt:
+                return False, None
+            STARTING.add(session_id)
+            # Any flag would start a copy.
+            _, error = launch_session(["claude", "--bg", "--resume", session_id, "--", prompt], folder)
+            with db:
+                if error:
+                    fleet_log.save_ship(db, session_id, start_error=error)
+                    fleet_log.restore_messages_untold(db, session_id, step, tells, f"Claude Code couldn't start it again: {error}")
+                else:
+                    fleet_log.save_ship(db, session_id, parked=False, start_error=None)
+                    if order:
+                        fleet_log.save_last_order(db, session_id, order)
+                    desk.note_listener(session_id)
+            return not error, error
+        finally:
+            STARTING.discard(session_id)
+            db.close()
+
+
+def take_start_prompt(db, session_id, order):
+    if order:
+        return f"{transcript.ORDER_INTRODUCTION}\n\n{write_order(order)}", None, []
+    if step := fleet_log.take_step_message(db, session_id):
+        introduction = transcript.ORDER_INTRODUCTION if step["outcome"] == "done" else transcript.STEP_NOTICE_INTRODUCTION
+        return f"{introduction}\n\n{write_step_message(step)}", step, []
+    if tells := fleet_log.take_tells(db, session_id):
+        return f"{transcript.TELL_INTRODUCTION}\n\n{write_tells(tells)}", None, tells
+    return None, None, []
 
 
 def stop_ending_sessions(db):
@@ -642,11 +704,23 @@ def write_step_message(step):
     return CLOSED_STEP_NOTICE.format(quote=quote, reason=fleet_log.quote_lines(step["outcome"].removeprefix("closed: ")))
 
 
+def write_order(order):
+    return "\n\n".join(filter(None, (order["about"], order["text"])))
+
+
+def write_tells(tells):
+    return "\n\n".join(f"From {tell['sender_name']}:\n{fleet_log.quote_lines(tell['text'])}" for tell in tells)
+
+
 def describe_step_order(step):
     return {
         "id": f"step-{step['step_id']}-{step['session_id']}", "session_id": step["session_id"], "step_id": step["step_id"],
         "notice": step["outcome"] != "done", "ship": step["ship"], "returned": bool(step["returned"]), "text": write_step_message(step),
     }
+
+
+def make_order(session_id, text, about):
+    return {"id": secrets.token_hex(8), "session_id": session_id, "text": text, "about": about, "sent_at": time.time()}
 
 
 class OrderDesk:
@@ -667,7 +741,7 @@ class OrderDesk:
 
     def add_order(self, session_id, text, about=None):
         with self.lock:
-            self.orders.append({"id": secrets.token_hex(8), "session_id": session_id, "text": text, "about": about, "sent_at": time.time()})
+            self.orders.append(make_order(session_id, text, about))
 
     def list_orders(self):
         with self.lock:
@@ -755,7 +829,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             if wait and wait["request_key"] == message["request_key"] and wait["session_id"] == message["session_id"]:
                 message["request"] = {key: wait[key] for key in ("key", "tool_name", "tool_input")}
         for ship in state["ships"]:
-            ship["listening"] = self.server.orders.check_listening(ship["session_id"])
+            ship["listening"] = ship["parked"] or self.server.orders.check_listening(ship["session_id"])
         self.send_json(200, state)
 
     def send_messages(self, session_id, direction, offset):
@@ -815,8 +889,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not answerable")
         elif ORDERS_PATH.match(self.path):
             session_id, cancel = ORDERS_PATH.match(self.path).groups()
-            status = self.cancel_order(session_id, body.get("id")) if cancel else self.queue_order(session_id, body.get("text"), body.get("entry_id"))
-            self.send_body(status, "text/plain", b"ok" if status == 200 else b"refused")
+            status, error = (self.cancel_order(session_id, body.get("id")), None) if cancel else self.queue_order(session_id, body.get("text"), body.get("entry_id"))
+            self.send_body(status, "text/plain", (error or ("ok" if status == 200 else "refused")).encode())
         elif STEP_DONE_PATH.match(self.path):
             self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
         elif WORKER_PATH.match(self.path):
@@ -911,7 +985,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
     def take_next_message(self, db, session_id):
         if order := self.server.orders.take_order(session_id, since=fleet_log.read_ship(db, session_id)["orders_returned_at"] or 0):
             fleet_log.save_last_order(db, session_id, order)
-            return {"order": "\n\n".join(filter(None, (order["about"], order["text"])))}
+            return {"order": write_order(order)}
         if notice := fleet_log.take_notice(db, session_id):
             return {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
         if fixes := fleet_log.take_fix_notice(db, session_id):
@@ -923,23 +997,27 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if news := fleet_log.take_ship_notices(db, session_id):
             return {"order": news, "notice": "ships"}
         if tells := fleet_log.take_tells(db, session_id):
-            return {"order": "\n\n".join(f"From {tell['sender_name']}:\n{fleet_log.quote_lines(tell['text'])}" for tell in tells), "notice": "tell"}
+            return {"order": write_tells(tells), "notice": "tell"}
         if mission := fleet_log.take_ended_mission(db, session_id):
             return {"order": ENDED_MISSION_NOTICE.format(name=mission["name"]), "notice": "mission"}
         return {}
 
     def queue_order(self, session_id, text, entry_id=None):
-        """Queue an order you typed; one typed on a card names what the card shows, since the ship may have written it long ago."""
+        """Queue an order you typed, or start a stopped ship with it; one typed on a card names what the card shows, since the ship may have written it long ago."""
         if not (isinstance(text, str) and text.strip() and (entry_id is None or type(entry_id) is int and 0 < entry_id < 2 ** 63)):
-            return 400
+            return 400, None
         db = fleet_log.open_log()
-        running = fleet_log.check_ship_running(db, session_id)
+        ship = fleet_log.read_ship(db, session_id)
         about = entry_id and fleet_log.describe_order_subject(db, entry_id)
         db.close()
-        if not (running and self.server.orders.check_listening(session_id)):
-            return 409
+        if ship and (ship["parked"] or session_id in STARTING):
+            started, error = start_parked_ship(session_id, self.server.orders, make_order(session_id, text.strip(), about))
+            if started or error:
+                return (200, None) if started else (409, error)
+        if not (ship and self.server.orders.check_listening(session_id)):
+            return 409, None
         self.server.orders.add_order(session_id, text.strip(), about)
-        return 200
+        return 200, None
 
     def cancel_order(self, session_id, order_id):
         if isinstance(order_id, str) and re.fullmatch(r"notice(-\d{1,18})+", order_id):

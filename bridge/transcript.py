@@ -76,6 +76,8 @@ ORDER = re.compile(
     rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
     r"\s*(.*?)\s*</system-reminder>\s*", re.S,
 )
+# The prompt of a ship the bridge starts again with an order or a message.
+STARTING_PROMPT = re.compile(rf"({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})\s*(.*?)\s*", re.S)
 WAKING_PROMPT = re.compile(r"\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message)\b")
 # The wording in the middle varies between the orders a transcript holds.
 BETWEEN_TOOLS_INTRODUCTIONS = "|".join([
@@ -263,6 +265,10 @@ def read_prompt(record):
     return " ".join(filter(None, command.groups())) if command else text
 
 
+def check_bridge_prompt(prompt):
+    return bool(WAKING_PROMPT.match(prompt) or STARTING_PROMPT.fullmatch(prompt)) or prompt == RESUME_PROMPT
+
+
 def match_order(record):
     """An order or a notice from the bridge: its introduction and its text."""
     queued = record.get("attachment")
@@ -271,7 +277,8 @@ def match_order(record):
         # One record can hold what several hooks added after the same tool call.
         return next(filter(None, (ORDER_BETWEEN_TOOLS.match(str(part)) for part in ([added] if isinstance(added, str) else added or []))), None)
     source, content = (queued, queued.get("prompt")) if queued else (record, record["message"].get("content"))
-    return (source.get("origin") or {}).get("kind") == "task-notification" and ORDER.fullmatch(join_text(content))
+    text, origin = join_text(content), (source.get("origin") or {}).get("kind")
+    return ORDER.fullmatch(text) if origin == "task-notification" else origin in (None, "human") and STARTING_PROMPT.fullmatch(text)
 
 
 def read_answers(record):

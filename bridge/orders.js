@@ -28,12 +28,14 @@ function returnLostOrders(nextFleet) {
   }
 }
 
-async function sendOrder({ session_id: session, name }) {
+async function sendOrder(ship) {
+  const { session_id: session, name } = ship;
   const box = findOrderBox(session);
-  if (box.saving) return;
+  if (box.saving || box.starting) return;
   const text = [readDraft(session), describePictures(box.pictures)].filter(Boolean).join("\n\n");
   const subject = !view.talking && view.open ? { entry_id: view.open.id } : {};
   if (!text) return;
+  if (ship.parked) return startWithOrder(ship, text, subject);
   saveDraft(session, "");
   Object.assign(box, makeTyping());
   delete drawn["order-box"];
@@ -69,12 +71,30 @@ async function takeBackOrder(order, button) {
   await refreshBridge();
 }
 
+/** Starts a stopped ship with the order, which stays in its box until the ship has it, since a start takes seconds and can fail. */
+async function startWithOrder({ session_id: session, name }, text, subject) {
+  const box = findOrderBox(session);
+  Object.assign(box, { starting: true, notice: `Starting ${name} with your order.` });
+  drawBridge();
+  const response = await callBridge(`/api/ships/${session}/orders`, { text, ...subject }).catch(() => null);
+  const reason = response && !response.ok ? await response.text() : "";
+  box.starting = false;
+  box.notice = !response ? `The bridge stopped answering. The conversation of ${name} shows whether it got your order.` : response.ok ? "" : `${name} didn't start, so your order is still here: ${reason}`;
+  if (response?.ok) {
+    saveDraft(session, "");
+    box.pictures = [];
+  }
+  delete drawn["order-box"];
+  await refreshBridge();
+  drawBridge();
+}
+
 const listQueuedOrders = session => fleet.orders.filter(order => order.session_id === session && !order.returned);
 
 function drawQueuedOrders(ship, list) {
   for (const order of listQueuedOrders(ship.session_id)) {
     const row = makeElement("div", { class: "queued-order" }, list);
-    makeElement("b", { text: order.notice ? "From the bridge" : ship.in_turn ? "Queued" : "Sending" }, row);
+    makeElement("b", { text: order.notice ? "From the bridge" : ship.in_turn ? "Queued" : ship.parked ? "Waiting" : "Sending" }, row);
     makeElement("span", { text: order.text }, row);
     const label = order.notice ? "Don't send" : "Take back", title = order.notice ? "Don't tell the ship" : order.step_id ? "Put the step back in the list" : "Put it back in the box";
     makeButton("×", ({ currentTarget }) => takeBackOrder(order, currentTarget), { "aria-label": `${label}: ${order.text}`, title, "data-field": `take back ${order.id}` }, row);
@@ -96,17 +116,21 @@ function drawReturnedOrders() {
 }
 
 function drawOrderBox(ship, box, leading) {
-  const { session_id: session, name } = ship, { pictures, saving, notice } = findOrderBox(session);
+  const { session_id: session, name, parked, start_error: error } = ship, { pictures, saving, starting, notice } = findOrderBox(session);
   if (leading) makeElement("p", { class: "hint", text: `To ${name}, who leads the mission.` }, box);
   if (notice) makeElement("p", { class: "hint", role: "status", text: notice }, box);
+  if (parked && !notice) {
+    const failed = error ? ` The last start failed: ${error}` : "";
+    makeElement("p", { class: "hint", text: `Claude Code stopped ${name} while it waited. Your order starts it again, which takes a few seconds longer.${failed}` }, box);
+  }
   if (!ship.listening) {
     if (readDraft(session)) makeElement("p", { class: "kept-draft", text: readDraft(session) }, box);
     makeElement("p", { class: "hint", text: `Reply in the terminal. ${name} takes orders from here after your next prompt there.` }, box);
     return;
   }
-  const typed = makeElement("textarea", { class: "typed", rows: 1, "aria-label": `Orders for ${name}`, "data-field": `orders ${session}` }, box);
+  const typed = makeElement("textarea", { class: "typed", rows: 1, "aria-label": `Orders for ${name}`, "data-field": `orders ${session}`, ...(starting ? { readonly: "" } : {}) }, box);
   const send = makeButton("Send", () => sendOrder(ship), { "data-field": `send orders ${session}` }, box);
-  const updateSend = () => { send.disabled = Boolean(saving) || (!typed.value.trim() && !pictures.length); };
+  const updateSend = () => { send.disabled = Boolean(saving || starting) || (!typed.value.trim() && !pictures.length); };
   typed.value = readDraft(session);
   updateSend();
   typed.addEventListener("input", () => {
@@ -133,11 +157,11 @@ function drawOrders(ship, leading) {
   const shown = Boolean(fleet.paired && ship && !answering);
   findElement("orders").hidden = !shown;
   if (!shown) return;
-  const { session_id: session, name, listening } = ship, queued = listQueuedOrders(session);
+  const { session_id: session, name, listening, parked, start_error: error } = ship, queued = listQueuedOrders(session);
   pauseClicks("queued-orders", queued.map(({ id }) => id));
-  redrawElement("queued-orders", [session, queued, ship.in_turn], list => drawQueuedOrders(ship, list));
-  const { pictures, saving, notice } = findOrderBox(session);
-  redrawElement("order-box", [session, name, listening, notice, leading, pictures.map(({ path }) => path), saving], box => drawOrderBox(ship, box, leading));
+  redrawElement("queued-orders", [session, queued, ship.in_turn, parked], list => drawQueuedOrders(ship, list));
+  const { pictures, saving, starting, notice } = findOrderBox(session);
+  redrawElement("order-box", [session, name, listening, parked, error, starting, notice, leading, pictures.map(({ path }) => path), saving], box => drawOrderBox(ship, box, leading));
   const typed = findElement("order-box").querySelector("textarea");
   if (typed) typed.placeholder = `${ship.in_turn ? `Orders for ${name}, at its next tool call` : `Orders for ${name}`}. Paste a screenshot to attach it.`;
 }

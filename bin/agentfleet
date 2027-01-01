@@ -278,6 +278,11 @@ def tell_ship(db, session_id, name, text):
         print(f"No ship called {name} is on {mission['name']}. Its ships: {', '.join(ships)}.")
         return 1
     fleet_log.add_tell(db, ship["session_id"], session_id, text)
+    if ship["parked"]:
+        print(f"Claude Code stopped {ship['name'] or name} while it waited. "
+              + (f"Starting it again failed: {ship['start_error']}. It gets your message once it runs." if ship["start_error"]
+                 else "The bridge starts it again with your message, marked as from you."))
+        return 0
     print(f"{ship['name'] or name} gets it at its next tool call, or once it ends its turn, marked as from you." if ship["orders_hook"]
           else f"{ship['name'] or name} can't take orders right now; it gets it once it can.")
     return 0
