@@ -31,6 +31,7 @@ ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
     ("ships", "orders_returned_at", "REAL"), ("entries", "repo", "TEXT"), ("entries", "outcome", "TEXT"),
+    ("step_waiters", "edit_told_at", "REAL"),
     ("ships", "used_steps", "INTEGER"), ("entries", "told_at", "REAL"), ("missions", "repos", "TEXT"), ("missions", "error", "TEXT"),
     ("ships", "queue_offset", "INTEGER"), ("ships", "bridge_order", "TEXT"), ("briefings", "item_order", "TEXT"), ("briefings", "sections", "TEXT"),
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
@@ -95,6 +96,13 @@ CREATE TABLE IF NOT EXISTS step_waiters (
     joined_at REAL NOT NULL,
     told_at REAL,
     PRIMARY KEY (step_id, session_id)
+);
+CREATE TABLE IF NOT EXISTS step_edits (
+    step_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    parts TEXT NOT NULL,
+    reason TEXT,
+    edited_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS briefings (
     session_id TEXT NOT NULL,
@@ -1113,6 +1121,9 @@ def read_last_report(db, session_id):
 
 # Steps only you can do
 
+# The waiters no hook can tell of a change to their step.
+UNREACHABLE_WAITER = "session_id NOT IN (SELECT session_id FROM ships WHERE status != 'left' AND orders_hook IS NOT NULL)"
+
 
 def find_session_repo(db, session_id, cwd):
     ship = db.execute("SELECT repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
@@ -1121,7 +1132,7 @@ def find_session_repo(db, session_id, cwd):
 
 
 def list_open_steps(db):
-    """Every open step, oldest first, with the ships that wait on it."""
+    """Every open step, oldest first, with the ships that wait on it and its edits."""
     rows = db.execute(
         "SELECT entries.*, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ship FROM entries LEFT JOIN ships USING (session_id)"
         " WHERE kind = 'step' AND resolved_at IS NULL ORDER BY created_at, entries.id"
@@ -1132,10 +1143,17 @@ def list_open_steps(db):
         " FROM step_waiters JOIN entries ON entries.id = step_id LEFT JOIN ships ON ships.session_id = step_waiters.session_id"
         " WHERE entries.resolved_at IS NULL ORDER BY joined_at, step_waiters.rowid"
     ).fetchall()
+    edits = db.execute(
+        "SELECT step_edits.*, COALESCE(ships.name, substr(session_id, 1, 8)) AS ship FROM step_edits LEFT JOIN ships USING (session_id)"
+        " WHERE step_id IN (SELECT id FROM entries WHERE kind = 'step' AND resolved_at IS NULL) ORDER BY step_edits.rowid"
+    ).fetchall()
     return [
         {**describe_message(row), "waiters": [
             {"session_id": waiter["session_id"], "ship": waiter["ship"], "running": bool(waiter["running"]), "listening": bool(waiter["listening"])}
             for waiter in waiters if waiter["step_id"] == row["id"]
+        ], "edits": [
+            {"ship": edit["ship"], "parts": json.loads(edit["parts"]), "reason": edit["reason"], "edited_at": edit["edited_at"]}
+            for edit in edits if edit["step_id"] == row["id"]
         ]}
         for row in rows
     ]
@@ -1143,7 +1161,7 @@ def list_open_steps(db):
 
 def file_step(db, session_id, place, title, options):
     """File a step, or join the open one with its title and give it your text; a title you dismissed stays dismissed."""
-    title, options = " ".join(title.split()), json.dumps(options)
+    title = " ".join(title.split())
     last = db.execute(
         "SELECT * FROM entries WHERE kind = 'step' AND repo = ? AND text = ? COLLATE NOCASE ORDER BY resolved_at IS NULL DESC, id DESC",
         (place, title),
@@ -1151,12 +1169,13 @@ def file_step(db, session_id, place, title, options):
     if last and last["outcome"] == "dismissed":
         return "dismissed", last
     if last and last["resolved_at"] is None:
-        db.execute("UPDATE entries SET session_id = ?, text = ?, options = ? WHERE id = ?", (session_id, title, options, last["id"]))
+        db.execute("UPDATE entries SET session_id = ?, text = ? WHERE id = ?", (session_id, title, last["id"]))
         add_waiter(db, last, session_id)
+        edit_step(db, session_id, find_open_step(db, last["id"]), options)
         return "joined", last
     db.execute(
         "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'step', ?, ?, ?, ?)",
-        (session_id, title, options, place, time.time()),
+        (session_id, title, json.dumps(options), place, time.time()),
     )
     step = db.execute("SELECT * FROM entries WHERE id = last_insert_rowid()").fetchone()
     add_waiter(db, step, session_id)
@@ -1196,6 +1215,31 @@ def leave_step(db, session_id, step_id, reason):
     return "closed"
 
 
+def edit_step(db, session_id, step, changes, reason=None):
+    """Change an open step's title, how or check; with a reason, each other ship waiting on it is told, unless no hook of it waits for orders."""
+    old = {"title": step["text"], **step["options"]}
+    new = {**old, **changes}
+    parts = [part for part in new if new[part] != old[part]]
+    if not parts:
+        return "unchanged", step
+    holder = db.execute(
+        "SELECT * FROM entries WHERE kind = 'step' AND resolved_at IS NULL AND repo = ? AND text = ? COLLATE NOCASE AND id != ?",
+        (step["repo"], new["title"], step["id"]),
+    ).fetchone()
+    if holder:
+        return "title taken", holder
+    now = time.time()
+    db.execute("UPDATE entries SET text = ?, options = ? WHERE id = ?", (new["title"], json.dumps({"how": new["how"], "check": new["check"]}), step["id"]))
+    db.execute(
+        "INSERT INTO step_edits (step_id, session_id, parts, reason, edited_at) VALUES (?, ?, ?, ?, ?)",
+        (step["id"], session_id, json.dumps(parts), reason, now),
+    )
+    db.execute(
+        f"UPDATE step_waiters SET edit_told_at = ? WHERE step_id = ? AND (session_id = ? OR {UNREACHABLE_WAITER})", (now, step["id"], session_id),
+    )
+    return "edited", step
+
+
 def find_open_step(db, step_id):
     return next((step for step in list_open_steps(db) if step["id"] == step_id), None)
 
@@ -1223,8 +1267,7 @@ def settle_step(db, step_id, outcome, session_id=None):
     now = time.time()
     db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (now, outcome, step_id))
     db.execute(
-        "UPDATE step_waiters SET told_at = ? WHERE step_id = ? AND told_at IS NULL AND (session_id IS ?"
-        " OR session_id NOT IN (SELECT session_id FROM ships WHERE status != 'left' AND orders_hook IS NOT NULL))",
+        f"UPDATE step_waiters SET told_at = ? WHERE step_id = ? AND told_at IS NULL AND (session_id IS ? OR {UNREACHABLE_WAITER})",
         (now, step_id, session_id),
     )
 
@@ -1234,10 +1277,24 @@ def mark_step_told(db, session_id, step_id):
     return told.rowcount > 0
 
 
+def mark_step_edit_told(db, session_id, step_id):
+    told = db.execute("UPDATE step_waiters SET edit_told_at = ? WHERE step_id = ? AND session_id = ?", (time.time(), step_id, session_id))
+    return told.rowcount > 0
+
+
 def list_untold_steps(db, session_id=None):
-    """What ships waiting on a settled step have yet to hear: a check when you did it, the reason when a session closed it."""
-    return db.execute(
-        "SELECT step_id, step_waiters.session_id, entries.text AS title, entries.options, entries.outcome,"
+    """What ships waiting on a step have yet to hear: a check when you did it, the reason when a session closed it, and while it is open,
+    with no outcome, why sessions edited it."""
+    edits = db.execute(
+        "SELECT step_id, step_waiters.session_id, entries.text AS title, entries.options, NULL AS outcome,"
+        " COALESCE(ships.name, substr(step_waiters.session_id, 1, 8)) AS ship, MAX(edited_at) < COALESCE(ships.orders_returned_at, 0) AS returned,"
+        " json_group_array(reason) AS reasons"
+        " FROM step_waiters JOIN entries ON entries.id = step_id JOIN ships ON ships.session_id = step_waiters.session_id JOIN step_edits USING (step_id)"
+        " WHERE entries.resolved_at IS NULL AND reason IS NOT NULL AND edited_at > MAX(joined_at, COALESCE(edit_told_at, 0))"
+        " AND (? IS NULL OR step_waiters.session_id = ?) GROUP BY step_id, step_waiters.session_id ORDER BY MAX(edited_at), step_id", (session_id, session_id),
+    ).fetchall()
+    return edits + db.execute(
+        "SELECT step_id, step_waiters.session_id, entries.text AS title, entries.options, entries.outcome, NULL AS reasons,"
         " COALESCE(ships.name, substr(step_waiters.session_id, 1, 8)) AS ship, entries.resolved_at < COALESCE(ships.orders_returned_at, 0) AS returned"
         " FROM step_waiters JOIN entries ON entries.id = step_id JOIN ships ON ships.session_id = step_waiters.session_id"
         " WHERE step_waiters.told_at IS NULL AND entries.resolved_at IS NOT NULL AND entries.outcome != 'dismissed'"
@@ -1246,16 +1303,17 @@ def list_untold_steps(db, session_id=None):
 
 
 def list_ships_to_start(db):
-    """The ships whose process Claude Code stopped that start again for what waits: a merged or closed pull request, a step to check, a worker's news, a lead's message or a merge step to file."""
+    """The ships whose process Claude Code stopped that start again for what waits: a merged or closed pull request, a step to check or that changed, a worker's news, a lead's message or a merge step to file."""
     parked = {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE parked AND start_error IS NULL AND status != 'left'")}
-    settled = [*list_untold_pull_requests(db), *list_untold_steps(db)]
-    return parked & ({row["session_id"] for row in settled if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]} | set(list_merge_step_notices(db)))
+    waiting = [*list_untold_pull_requests(db), *list_untold_steps(db)]
+    return parked & ({row["session_id"] for row in waiting if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]} | set(list_merge_step_notices(db)))
 
 
 def restore_untold_messages(db, session_id, taken_at, reason):
     """Undo taking the messages a failed start carried, so they wait for the next one; each lead gets what it told the ship back, with the reason."""
     for table in ("mission_notices", "step_waiters", "tells"):
         db.execute(f"UPDATE {table} SET told_at = NULL WHERE session_id = ? AND told_at >= ?", (session_id, taken_at))
+    db.execute("UPDATE step_waiters SET edit_told_at = NULL WHERE session_id = ? AND edit_told_at >= ?", (session_id, taken_at))
     db.execute("UPDATE entries SET told_at = NULL WHERE session_id = ? AND kind IN ('pr', 'worker') AND told_at >= ?", (session_id, taken_at))
     db.execute(
         "UPDATE entries SET told_at = NULL WHERE kind = 'report' AND told_at >= ? AND session_id IN (SELECT members.session_id FROM mission_members AS members"
@@ -1268,7 +1326,9 @@ def restore_untold_messages(db, session_id, taken_at, reason):
 
 def take_step_message(db, session_id):
     row = next((row for row in list_untold_steps(db, session_id) if not row["returned"]), None)
-    if row:
+    if row and not row["outcome"]:
+        mark_step_edit_told(db, session_id, row["step_id"])
+    elif row:
         mark_step_told(db, session_id, row["step_id"])
         # The message asks the ship to file the step again if it isn't done, so a step it filed earlier in the turn no longer counts.
         save_ship(db, session_id, used_steps=None)

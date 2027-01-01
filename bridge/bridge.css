@@ -160,6 +160,7 @@ a.ship-link { color: var(--text); }
 .request, .said code { font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
 [data-paused] { pointer-events: none; }
 [data-paused] :is(.actions, .paste button) { opacity: .5; }
+.step-edits { padding: 8px 12px; border-left: 4px solid var(--step); background: var(--bg); overflow-wrap: anywhere; }
 .step { display: flex; flex-direction: column; gap: 6px; }
 .step h3 { font: 400 24px/1 var(--pixel); color: var(--step); }
 .step :is(p, li) { white-space: pre-line; line-height: 1.9; }

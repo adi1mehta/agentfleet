@@ -5248,6 +5248,171 @@ def test_closing_a_step_tells_the_other_waiting_ships_why(fleet):
         assert bridge.read_fleet()["orders"] == []
 
 
+def edit_step(fleet, step_id, *args, reason="The renewal date was wrong", session="s2"):
+    return fleet.run_command("step", "edit", str(step_id), reason, *args, session=session)
+
+
+def test_a_session_corrects_an_open_step_and_it_keeps_its_place(fleet):
+    start_two_ships(fleet)
+    fleet.file_step("Email the supplier", how="Send: renews on 3 March")
+    fleet.file_step("Create a sign-in client")
+    with fleet.start_bridge() as bridge:
+        before = list_steps(bridge.read_fleet())
+        status, printed = edit_step(fleet, before[0]["id"], "--how", "Send: renews on 3 May")
+        assert status == 0 and "reply" in printed
+        after = list_steps(bridge.read_fleet())
+        kept = ("id", "title", "created_at", "repo", "ship", "waiters")
+        assert [[step[field] for field in kept] for step in after] == [[step[field] for field in kept] for step in before]
+        assert after[0]["options"] == {"how": "Send: renews on 3 May", "check": "The key is listed as revoked"}
+        [edit] = after[0]["edits"]
+        assert (edit["ship"], edit["reason"], edit["parts"], after[1]["edits"]) == ("search", "The renewal date was wrong", ["how"], [])
+
+        assert edit_step(fleet, before[0]["id"], "--title", "Email  the new supplier", "--check", "They reply", reason="They moved")[0] == 0
+        [renamed, _] = list_steps(bridge.read_fleet())
+        assert (renamed["id"], renamed["title"], renamed["options"]) == (before[0]["id"], "Email the new supplier", {"how": "Send: renews on 3 May", "check": "They reply"})
+        assert [edit["reason"] for edit in renamed["edits"]] == ["The renewal date was wrong", "They moved"]
+        fleet.file_step("Email the new supplier", how="Send: renews on 3 March", check="They reply")
+        [refiled, _] = list_steps(bridge.read_fleet())
+        assert [(edit["ship"], edit["parts"]) for edit in refiled["edits"]][2:] == [("checkout", ["how"])]
+        listed = fleet.run_command("steps")[1]
+        assert "Changed by search" in listed and "They moved" in listed
+
+
+def test_an_edit_that_changes_nothing_or_takes_another_open_title_is_refused(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    fleet.file_step("Create a sign-in client")
+    with fleet.start_bridge() as bridge:
+        before = revoke, client = list_steps(bridge.read_fleet())
+        status, printed = edit_step(fleet, client["id"], "--title", "revoke the test api key")
+        assert status == 1 and f"Step {revoke['id']} already has that title" in printed
+        status, printed = edit_step(fleet, client["id"], "--how", "Open the provider's dashboard")
+        assert status == 1 and "already says that" in printed
+        status, printed = edit_step(fleet, client["id"], "--title", "After the release: create a sign-in client")
+        assert status == 2 and "release checklist" in printed
+        status, printed = edit_step(fleet, 9999, "--how", "Open it")
+        assert status == 1 and "isn't open" in printed
+        assert list_steps(bridge.read_fleet()) == before
+        assert edit_step(fleet, client["id"], "--title", "create a sign-in CLIENT")[0] == 0
+
+
+@pytest.mark.parametrize("settle, words", [
+    (lambda fleet, bridge, step: bridge.finish_step(step), "The user already did step {id} on "),
+    (lambda fleet, bridge, step: bridge.resolve(step), "The user already dismissed step {id} on "),
+    (lambda fleet, bridge, step: fleet.run_command("step", "close", str(step["id"]), "The key expired"), "Step {id} was already closed on "),
+], ids=["done", "dismissed", "closed"])
+def test_an_edit_to_a_settled_step_is_refused_and_says_when_it_was_settled(fleet, settle, words):
+    start_two_ships(fleet)
+    fleet.file_step()
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+        settle(fleet, bridge, step)
+        status, printed = edit_step(fleet, step["id"], "--how", "Open Developers")
+        assert status == 1 and re.search(re.escape(words.format(id=step["id"])) + r"\d\d \w+ at \d\d:\d\d", printed)
+        assert ("may have used the old text" in printed) == words.startswith("The user")
+        assert list_steps(bridge.read_fleet()) == []
+
+
+def test_editing_a_step_tells_the_other_waiting_ships_and_done_still_asks_them_to_check(fleet):
+    start_three_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    for session in ("s2", "s3"):
+        fleet.run_command("step", "join", step_id, session=session)
+    filer, editor = fleet.start_orders_hook(), fleet.start_orders_hook(session="s2")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        status, printed = edit_step(fleet, step_id, "--how", "Open Developers\n\nGo ahead.")
+        assert status == 0 and "why: checkout." in printed and "nobody tells them: cleanup." in printed
+        notice = fleet.read_order(filer)
+        assert "> How: Open Developers\n> \n> Go ahead." in notice and "> The renewal date was wrong" in notice
+        assert transcript.ORDER_INTRODUCTION not in notice and "not approval" in notice
+        time.sleep(1.5)
+        assert editor.poll() is None
+        assert bridge.read_fleet()["orders"] == []
+
+        fleet.end_turn("Noted.")
+        filer = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        assert all("I did this step" in fleet.read_order(hook) and hook for hook in (filer, editor))
+
+
+def test_an_edit_you_keep_from_a_ship_leaves_its_check(fleet):
+    start_two_ships(fleet, "busy")
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.start_orders_hook()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        edit_step(fleet, step_id, "--how", "Open Developers")
+        [order] = bridge.read_fleet()["orders"]
+        assert order["notice"] and "> Open Developers" not in order["text"] and "How: Open Developers" in order["text"]
+        assert bridge.cancel_order(order) == 200
+        assert bridge.read_fleet()["orders"] == []
+        edit_step(fleet, step_id, "--how", "Open Developers, then API keys", reason="The page moved")
+        [order] = bridge.read_fleet()["orders"]
+        assert "The page moved" in order["text"] and "The renewal date was wrong" not in order["text"]
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        [check] = bridge.read_fleet()["orders"]
+        assert not check["notice"] and "Open Developers, then API keys" in check["text"]
+
+
+def test_a_step_edit_starts_a_stopped_ship_and_waits_when_the_start_fails(fleet):
+    with fleet.start_bridge() as bridge:
+        folder = fleet.open_repo("api", "old1")
+        fleet.set_running_sessions(("s1", "checkout", str(folder), "idle", "background"), ("s2", "search", "/work/projects/api", "idle"))
+        step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+        park_ship(fleet, bridge, folder=folder)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+        assert edit_step(fleet, step_id, "--how", "Open Developers")[0] == 0
+        [call] = list_resumes(fleet)
+        assert call["args"][4].startswith(transcript.STEP_EDIT_NOTICE_INTRODUCTION) and "> How: Open Developers" in call["args"][4]
+        os.unlink(fleet.env["FAKE_BACKGROUND_ERROR"])
+        assert bridge.order("Yes, under the logo.") == 200
+        assert "How: Open Developers" in wait_for_handover(fleet, "How: Open Developers")
+
+
+def test_an_edited_step_says_what_changed_and_done_waits_until_you_see_it(fleet, open_page):
+    start_two_ships(fleet)
+    letter = "\n".join(f"Line {number}" for number in range(60))
+    step_id = re.search(r"step (\d+)", fleet.file_step("Email the supplier", how=f"Send:\n```\nWe renew on 3 March.\n{letter}\n```")).group(1)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        card = page.locator("#card")
+        expect_text(card, "We renew on 3 March.")
+        page.locator("#reader").evaluate("reader => reader.scrollTop = 400")
+        page.locator("#card:not([data-paused])").wait_for()
+
+        # The edit lands after the page's last look, so your click is for the old text.
+        page.route("**/api/fleet", lambda route: route.abort())
+        edit_step(fleet, step_id, "--how", f"Send:\n```\nWe renew on 3 May.\n{letter}\n```")
+        card.get_by_role("button", name="Done", exact=True).evaluate("button => button.click()")
+        time.sleep(0.5)
+        assert len(list_steps(bridge.read_fleet())) == 1
+        page.unroute("**/api/fleet")
+
+        expect_text(card.locator(".step-edits"), "Changed just now by search: The renewal date was wrong")
+        assert card.get_attribute("data-paused") is not None
+        assert page.locator("#reader").evaluate("reader => reader.scrollTop") == 0
+        expect_text(card, "We renew on 3 May.")
+        assert "3 March" not in card.inner_text()
+        assert card.locator(".step h3").all_inner_texts() == ["How (changed)", "What you should see after"]
+        page.locator("#card:not([data-paused])").wait_for()
+
+        edit_step(fleet, step_id, "--title", "Email the new supplier", reason="They\u202e moved")
+        expect_text(card.locator(".step-edits"), "They\\u{202e} moved")
+        assert card.get_attribute("data-paused") is not None
+        expect_text(card.locator(".step-edits"), "The renewal date was wrong")
+        page.locator("#card:not([data-paused])").wait_for()
+        card.get_by_role("button", name="Done", exact=True).click()
+        expect_text(page.locator("#undo-bar"), "Done.")
+        assert list_steps(bridge.read_fleet()) == []
+
+
 def test_dismissing_a_step_tells_no_ship(fleet):
     start_two_ships(fleet)
     fleet.file_step()
@@ -5543,6 +5708,7 @@ def test_a_step_that_changes_while_you_read_it_ignores_the_next_click(fleet, ope
         fleet.file_step(how="Run `make new`", session="s2")
         page.get_by_role("button", name="Copy make new").wait_for()
         assert page.locator("#card").get_attribute("data-paused") is not None
+        expect_text(page.locator("#card .step-edits"), "Changed just now by search, which filed it again")
 
 
 def test_done_on_the_page_queues_a_check_and_undo_takes_it_back(fleet, open_page):
@@ -5784,6 +5950,8 @@ def test_a_check_stays_queued_and_out_of_the_order_box_when_the_bridge_restarts(
     ("step", "Revoke the key", "--how", " ", "--check", "It is gone"), ("step", "close", "x", "Not needed"), ("step", "close", "1"), ("step", "close", "1", " "),
     ("step", "Revoke " * 40, "--how", "Open it", "--check", "It is gone"), ("step", "join"), ("step", "join", "x"), ("step", "join", "1", "Now"),
     ("step", "leave", "1"), ("step", "close", "1", "Done", "--machine"), ("steps", "--machine"),
+    ("step", "edit", "1", "Wrong date"), ("step", "edit", "1", "--how", "Open it"), ("step", "edit", "x", "Wrong date", "--how", "Open it"),
+    ("step", "edit", "1", "Wrong date", "--title", "Revoke " * 40), ("step", "Revoke the key", "--title", "Revoke it", "--how", "Open it", "--check", "It is gone"),
 ])
 def test_an_incomplete_step_is_refused_with_how_to_type_it(fleet, args):
     start_two_ships(fleet)
@@ -5867,6 +6035,13 @@ def start_waiting_pull_requests(fleet, count, **states):
     start_merge_list(fleet, how="Ask the lead for the order", count=count, **states)
 
 
+def start_lead_turn(fleet):
+    """The lead works on a prompt, so what waits for it goes at its next tool call."""
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/api", "busy"), ("s2", "accounts-web", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Check the account pages"))
+    fleet.start_orders_hook()
+
+
 def take_merge_notice(fleet, **fields):
     return wait_for_handover(fleet, "wait for the user", **fields)
 
@@ -5883,9 +6058,10 @@ def write_merge_list(*numbers):
 def test_a_lead_hears_once_that_five_waiting_pull_requests_need_a_merge_step(fleet):
     start_waiting_pull_requests(fleet, 4)
     with fleet.start_bridge():
-        fleet.start_orders_hook()
-        fleet.wait_for_check()
+        start_lead_turn(fleet)
         assert check_no_merge_notice(fleet)
+        fleet.set_running_sessions(("s1", "lead", "/work/projects/api", "busy"), ("s2", "accounts-web", "/work/projects/web", "busy"))
+        fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd="/work/projects/web", prompt="Add the last page"))
         open_pull_request(fleet, 5, session="s2", cwd="/work/projects/web")
         assert check_no_merge_notice(fleet)
         fleet.end_turn("One more is up.", session="s2", cwd="/work/projects/web")
@@ -5894,7 +6070,6 @@ def test_a_lead_hears_once_that_five_waiting_pull_requests_need_a_merge_step(fle
         assert re.findall(r"/pull/(\d+)", told) == ["1", "2", "3", "4", "5"]
         assert check_no_merge_notice(fleet)
     with fleet.start_bridge():
-        fleet.start_orders_hook()
         assert check_no_merge_notice(fleet)
         open_pull_request(fleet, 6, session="s2", cwd="/work/projects/web")
         fleet.end_turn("The sixth is up.", session="s2", cwd="/work/projects/web")
@@ -5908,21 +6083,23 @@ def test_a_lead_with_a_merge_step_hears_only_of_the_pull_requests_missing_from_i
         log.execute("UPDATE entries SET fixes_sent = 3 WHERE url = ?", (link_pull_request(1),))
         [step] = log.execute("SELECT id FROM entries WHERE kind = 'step'").fetchone()
     with fleet.start_bridge():
-        fleet.start_orders_hook()
+        start_lead_turn(fleet)
         told = take_merge_notice(fleet)
         assert re.findall(r"/pull/(\d+)", told) == ["5"] and f"step {step}" in told and "agentfleet step edit" in told
 
 
-@pytest.mark.parametrize("close", ["list", "close", "dismiss"])
+@pytest.mark.parametrize("close", ["list", "edit", "close", "dismiss"])
 def test_a_merge_step_keeps_the_notice_from_the_lead_also_after_it_closes(fleet, close):
-    start_merge_list(fleet, count=5)
+    start_merge_list(fleet, how=write_merge_list(*range(1, 5 if close == "edit" else 6)), count=5)
     with fleet.start_bridge() as bridge:
         [step] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "step"]
-        if close == "close":
+        if close == "edit":
+            assert fleet.run_command("step", "edit", str(step["id"]), "It left one out", "--how", write_merge_list(1, 2, 3, 4, 5))[0] == 0
+        elif close == "close":
             assert fleet.run_command("step", "close", str(step["id"]), "The order changed")[0] == 0
         elif close == "dismiss":
-            assert bridge.dismiss([step["id"]]) == 200
-        fleet.start_orders_hook()
+            assert bridge.resolve(step) == 200
+        start_lead_turn(fleet)
         assert check_no_merge_notice(fleet)
 
 
@@ -5932,19 +6109,19 @@ def test_a_mission_of_one_hears_of_its_own_pull_requests_once_their_review_is_in
     for number in range(1, 6):
         open_pull_request(fleet, number, cwd="/work/projects/web")
     fleet.end_turn("All are up.", cwd="/work/projects/web")
+    waiting = start_orders_hook_before_bridge(fleet)
     with fleet.start_bridge():
-        fleet.start_orders_hook()
-        assert check_no_merge_notice(fleet)
-        fleet.describe_pull_request(5, "Change 5")
-        open_pull_request(fleet, 6, cwd="/work/projects/web")
-        fleet.end_turn("The sixth is up.", cwd="/work/projects/web")
-        assert re.findall(r"/pull/(\d+)", take_merge_notice(fleet, cwd="/work/projects/web"))[-1] == "6"
+        fleet.wait_for_check()
+        assert waiting.poll() is None
+    fleet.describe_pull_request(5, "Change 5")
+    with fleet.start_bridge():
+        assert re.findall(r"/pull/(\d+)", fleet.read_order(waiting)) == ["1", "2", "3", "4", "5"]
 
 
 def test_the_merge_step_notice_waits_in_the_leads_box_until_you_take_it_back(fleet):
     start_waiting_pull_requests(fleet, 5)
     with fleet.start_bridge() as bridge:
-        fleet.start_orders_hook()
+        start_lead_turn(fleet)
         fleet.wait_for_check()
         [notice] = bridge.read_fleet()["orders"]
         assert notice["notice"] and notice["session_id"] == "s1" and "5 pull requests" in notice["text"]
@@ -6064,6 +6241,18 @@ def test_filing_a_step_again_with_other_links_changes_which_rows_it_holds(fleet)
         assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(4)]
         fleet.file_step(title, how="Ask the lead for the order")
         assert len(list_pull_requests(bridge.read_fleet())) == 4
+
+
+def test_editing_a_steps_links_changes_which_rows_it_holds(fleet):
+    start_merge_list(fleet)
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        [step] = [message for message in state["messages"] if message["kind"] == "step"]
+        assert list_pull_requests(state) == []
+        for how, rows in ((" then ".join(map(link_pull_request, (1, 2, 3))), [4]), (" then ".join(map(link_pull_request, (4, 3, 2, 1))), [])):
+            status, printed = fleet.run_command("step", "edit", str(step["id"]), "The order changed", "--how", how)
+            assert status == 0, printed
+            assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(number) for number in rows]
 
 
 def test_the_page_stays_on_the_mission_of_an_open_pull_request_a_new_step_lists(fleet, open_page):
@@ -6301,6 +6490,47 @@ def test_a_briefing_tells_the_model_which_pull_requests_still_wait_on_their_revi
         ("pull request whose review still runs", "Refund part of an order https://github.com/acme/api/pull/41"),
         ("pull request", "Email the refund https://github.com/acme/api/pull/42"),
     ]
+
+
+def test_an_opened_or_answered_question_updates_the_briefing(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.file_step("Merge the refund pull requests in this order", how="1. Merge https://github.com/acme/api/pull/42. 2. Wait for the deploy, then merge https://github.com/acme/api/pull/41.")
+    fleet.end_turn("Refunds are in.")
+    fleet.end_turn("The refund emails go out.")
+    fleet.answer_model(BRIEFING_ANSWER)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.age_briefings(6 * 60)
+        time.sleep(3)
+        assert len(fleet.read_model_calls()) == 1
+        fleet.answer_model(UPDATED_ANSWER)
+        fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+        bridge.wait_for_briefing(UPDATED)
+        age_log(fleet, "UPDATE entries SET created_at = created_at - ?", 10 * 60)
+        fleet.age_briefings(6 * 60)
+        time.sleep(3)
+        assert len(fleet.read_model_calls()) == 2
+        fleet.answer_model(BRIEFING_ANSWER)
+        fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input=PICKER, tool_response={}))
+        bridge.wait_for_briefing(BRIEFING)
+    first, second, third = fleet.read_model_calls()
+    assert 'kind="question"' not in first["prompt"] + third["prompt"] and "2. Wait for the deploy, then merge https://github.com/acme/api/pull/41." in first["prompt"]
+    assert 'kind="question" ships="checkout">Which files should I create?' in second["prompt"]
+
+
+def test_a_failed_update_retries_with_the_question(fleet):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.answer_model(error="API Error: Unable to connect to the API")
+        fleet.age_briefings(6 * 60)
+        fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+        wait_for_model_calls(fleet, 2)
+        time.sleep(1)
+        fleet.answer_model(UPDATED_ANSWER)
+        fleet.age_briefings(6 * 60)
+        age_log(fleet, "UPDATE entries SET created_at = created_at - ? WHERE kind = 'picker'", 6 * 60)
+        bridge.wait_for_briefing(UPDATED)
 
 
 def test_an_order_a_ship_takes_updates_its_briefing_at_most_every_five_minutes_from_the_last(fleet):
@@ -6793,6 +7023,7 @@ def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
         assert call["args"][:3] == ["--bg", "--name", "Account pages lead"]
         prompt = read_first_prompt(call)
         assert prompt.startswith("Move the account pages to the new API.\n\nYou lead the mission \"Account pages\"") and f"api ({api})" in prompt
+        assert "tell the worker to ask for it" in prompt
         bridge.wait_for_ship("Account pages lead")
         lead = next(ship for ship in bridge.read_fleet()["ships"] if ship["name"] == "Account pages lead")
         assert read_missions(bridge) == [("Account pages", lead["session_id"], [lead["session_id"]])] and lead["mission"] == mission["id"]
