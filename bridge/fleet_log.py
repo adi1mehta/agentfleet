@@ -738,11 +738,12 @@ def close_pull_request(db, pull_request, state):
 def list_untold_pull_requests(db, session_id=None):
     """Each ship's pull requests that merged or closed, and its mission's that its lead hears of, with the session that opened them."""
     return db.execute(
-        "SELECT entries.id, entries.session_id, url, outcome, ships.name AS ship, NULL AS member, 0 AS worker,"
+        "SELECT entries.id, entries.session_id, url, outcome, ships.name AS ship, NULL AS member, 0 AS worker, 0 AS ended,"
         " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) AS returned"
         " FROM entries JOIN ships USING (session_id) WHERE kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL AND (? IS NULL OR entries.session_id = ?)"
         " UNION ALL SELECT entries.id, notices.session_id, url, outcome, ships.name, COALESCE(members.name, substr(entries.session_id, 1, 8)),"
         " entries.session_id IN (SELECT session_id FROM workers) AND COALESCE(members.status, 'left') != 'left',"
+        " COALESCE(members.status, 'left') = 'left',"
         " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) FROM mission_notices AS notices JOIN entries ON entries.id = entry_id"
         " JOIN ships ON ships.session_id = notices.session_id LEFT JOIN ships AS members ON members.session_id = entries.session_id"
         " WHERE notices.told_at IS NULL AND (? IS NULL OR notices.session_id = ?) ORDER BY id", (session_id, session_id, session_id, session_id),

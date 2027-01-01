@@ -7053,6 +7053,7 @@ def test_the_lead_hears_the_bridge_stops_a_worker_whose_pull_request_merged(flee
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged: https://github.com/acme/web/pull/42" in notice
     assert "The bridge stops web-worker-1 after the turn that does its merge steps, which frees its place." in notice and "agentfleet worker end" not in notice
+    assert "are yours" not in notice
 
 
 def add_worktree(repo, name):
@@ -7264,6 +7265,7 @@ def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open
     with fleet.start_bridge():
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged" in notice and "The bridge stops" not in notice
+    assert "web-worker-1 ended, so its steps for a pull request that merged or closed are yours" in notice
 
 
 def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_a_terminal(fleet, open_page):

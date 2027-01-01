@@ -79,8 +79,8 @@ def main():
     if not report:
         return
     context = (
-        "Local leftovers whose pull request has merged. Remove the ones from your work this turn "
-        "(worktree, then branch, then its test databases); ask before removing another session's:\n" + "\n".join(report)
+        "Local leftovers whose pull request has merged. Remove the ones from your work, and from ships that ended on a mission you lead, "
+        "this turn (worktree, then branch, then its test databases); ask before removing another session's:\n" + "\n".join(report)
     )
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": context}}))
 

@@ -94,7 +94,8 @@ print('[{{"headRefName": "fix/refunds", "number": 42}}]')
     wrap_hook_output(transcript.NOTICE_INTRODUCTION, "Merged. Do your steps for a merge:\nhttps://github.com/acme/web/pull/42"),
 ], ids=["typed in the terminal", "typed on the bridge", "the bridge's merge notice"])
 def test_word_of_a_merge_lists_the_leftovers_it_made(list_leftovers, prompt):
-    assert LEFTOVER in list_leftovers(prompt)
+    listed = list_leftovers(prompt)
+    assert LEFTOVER in listed and "from ships that ended on a mission you lead" in listed
 
 
 @pytest.mark.parametrize("prompt", [

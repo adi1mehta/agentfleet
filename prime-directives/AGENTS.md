@@ -216,7 +216,8 @@ remove the worktree, branch and test databases; pull `develop`; move the issue t
 Dev Done, and the runbook row if there is one; mark each page it finishes as done, with
 a banner at the top; then name the next agreed item and wait for my go (fail: "wait dont
 just start the next issue! let me merge stuff").
-Other sessions' branches and worktrees are theirs to clean. **When one closes
+Other sessions' branches and worktrees are theirs to clean, except a ship's that ended on
+a mission you lead: those are yours, without asking. **When one closes
 without merging,** ask me why in the picker, unless you closed it, and clean up to
 match: replaced by another PR, remove its worktree and branch; the approach is
 dropped, also move the issue back to where it was before work started; dropped
