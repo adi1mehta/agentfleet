@@ -62,15 +62,13 @@ Existing code is not evidence of the standard.
 1. Committed and pushed.
 2. Lint is clean on changed files before review, counting only findings new against
    `develop` (Python with no linter: `uvx ruff check --select F,E9`).
-3. **One full `/review` per PR** on the finished branch, sized by production lines,
-   not tests: only the specialists the change can touch, one adversarial pass that
-   also asks what the framework already does. Skip it for a rename, a copy or config
-   change, deleting dead code or merging `develop`. Later commits get one reviewer
-   unless the design changed, and none for a few test-first lines in one file,
-   whatever the skill's loop says. The PR body's last line says what ran ("Review:
-   full at abc123", "Review: skipped: rename"); it reads "Review: pending" until
-   then, and the bridge lists the PR once it fills in. Fail both ways: one PR got
-   five full passes; I had to ask "was review run?" on four PRs.
+3. **Every PR gets gstack's `/review`,** once, on the finished branch. The skill picks
+   how deep to go from the size and risk of the change; don't skip it, replace it with
+   your own read, or ask for more. Also check what the framework already does. Run it
+   again only when later commits change the design. The PR body's last line says what
+   ran ("Review: gstack at abc123, one reader"); it reads "Review: pending" until then,
+   and the bridge lists the PR once it fills in. Fail both ways: one PR got five full
+   passes; I had to ask "was review run?" on four PRs.
 4. Comments and naming follow `rules/code.md`; a hook reports both after each
    commit. Fix what it flags before review.
 5. New functions, classes, settings and migrations pass **Keep it simple**.

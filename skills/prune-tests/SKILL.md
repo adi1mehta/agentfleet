@@ -207,8 +207,8 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    CI runs the full suite. Tell the user to merge only once it is green: deleting tests
    changes which ones share a CI worker, and can expose one that depends on the order.
 7. Compare the test names before and after: exactly the tests on the list are gone.
-8. Commit and raise the PR against `develop`. The review in step 2 is the PR's review;
-   run `/review` only on product code the PR changes. The body gives counts before and after,
+8. Commit, run `/review`, and raise the PR against `develop`. Step 2 already compared
+   the deleted tests, so the review doesn't repeat that. The body gives counts before and after,
    deletions by reason, overrides, the unsure tests left in, and the E2E gaps by
    area, so they can become flow tests. List each deleted test next to the one that
    covers it. If that is too long for the body, publish the tables as an artifact and
