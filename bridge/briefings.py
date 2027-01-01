@@ -134,8 +134,9 @@ def check_new_prompt(db, subject, since):
 
 
 def find_due_briefings(db, now, wanted):
-    """The briefings with a report they haven't taken in, or a ship that took a prompt since: at once for one you opened or one never
-    tried, else at most every five minutes. The first is written once the ship or mission has two reports."""
+    """The briefings with a report, a merged or closed pull request or a settled step they haven't taken in, or a ship that took a prompt
+    since: at once for one you opened or one never tried, else at most every five minutes. The first is written once the ship or mission
+    has two reports."""
     due = []
     for subject in list_subjects(db):
         briefing, tried_at = read_briefing(db, subject), read_last_try(db, subject)
@@ -144,7 +145,7 @@ def find_due_briefings(db, now, wanted):
         if len(reports) < 2 and not briefing:
             continue
         reported = any(report["created_at"] > covered_until for report in reports)
-        if not reported and not (briefing and check_new_prompt(db, subject, tried_at)):
+        if not reported and not (briefing and (check_new_prompt(db, subject, tried_at) or list_log_facts(db, subject, briefing["written_at"]))):
             continue
         if tried_at is None or now - tried_at >= UPDATE_SECONDS or subject in wanted:
             due.append(subject)
@@ -219,6 +220,10 @@ def format_items(items):
     return "\n".join(f'<item number="{item["id"]}" kind="{item["kind"]}" ships="{item["ships"]}">{item["text"]}</item>' for item in items)
 
 
+def describe_link(title, url):
+    return f'"{title}" ({url})' if title else url
+
+
 def list_log_facts(db, subject, since):
     """The pull requests of the ship or its mission that merged or closed, and the steps they waited on that were done or closed, since then
     and since each ship joined the mission."""
@@ -226,9 +231,9 @@ def list_log_facts(db, subject, since):
     marks = ", ".join("?" for _ in sessions)
     joined = "COALESCE((SELECT joined_at FROM mission_members WHERE session_id = {} AND mission_id = ?), 0)"
     facts = [
-        f"Pull request {row['url']} {'merged' if row['outcome'] == 'merged' else 'closed without merging'} at {format_moment(row['resolved_at'])}."
+        f"Pull request {describe_link(row['text'], row['url'])} {'merged' if row['outcome'] == 'merged' else 'closed without merging'} at {format_moment(row['resolved_at'])}."
         for row in db.execute(
-            f"SELECT url, outcome, resolved_at FROM entries WHERE session_id IN ({marks}) AND kind = 'pr' AND outcome IN ('merged', 'closed')"
+            f"SELECT text, url, outcome, resolved_at FROM entries WHERE session_id IN ({marks}) AND kind = 'pr' AND outcome IN ('merged', 'closed')"
             f" AND resolved_at > MAX(?, {joined.format('entries.session_id')}) ORDER BY resolved_at", (*sessions, since, mission_id),
         )
     ]
