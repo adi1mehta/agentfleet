@@ -51,6 +51,16 @@ When an open step's title and "How" link at least three of its mission's pull re
 
 They count nowhere by themselves: not in the strip, the red square or state of their ship, the summary or the tab title. The step counts once. Search finds the step by the words of a pull request it lists. One that is "Still failing after 3 fixes" or has "New comments not sent to the ship" keeps its row and its count as well, since it needs you for more than the merge. Once the step is done, dismissed or closed, each one still open gets its row back.
 
+The bridge asks the lead for that step once five pull requests of a mission wait on you, also on a mission of one, whose ship leads itself:
+
+| What happens | What the lead gets |
+|---|---|
+| The fifth pull request starts to wait on you and no merge step is open | Their links, with word to file one step that lists them in merge order now, even while a check still runs, and to say in it which one to wait for |
+| A merge step is open and doesn't list them all | The links of the missing ones and the step's number, to add them with `agentfleet step edit` |
+| One more starts to wait on you later, in no step | The same again, with every missing one |
+| The lead files or edits the step before it takes the notice | Nothing |
+| You press Done or Dismiss on the merge step, or the lead closes it, with pull requests still open | Nothing for those, until one that no merge step has listed joins them |
+
 ## Opening a mission puts its first item in the reader
 
 The reader shows one thing at a time: the item open as the card, with the ship and place it comes from, where you answer it; or, with no item open or after you click Briefing, the mission's briefing page:
@@ -222,6 +232,7 @@ Above a message or a conversation, the reader has a link for each pull request t
 | A check above a ship's order box, "Queued" or "Sending" | You press Done on a step the ship waits on, when a hook of the ship waits for orders | As a notice, after any notice; × puts the step back in the list |
 | "From the bridge" with a step another session closed, and its reason | `agentfleet step close`, for each other ship waiting on the step whose hook waits for orders | As a notice |
 | "From the bridge" with an open step another session corrected, and why | `agentfleet step edit`, for each other ship waiting on the step whose hook waits for orders | As a notice, or you press Done or Dismiss on the step or a session closes it |
+| "From the bridge" with the pull requests that no open merge step lists | Five or more pull requests of a mission wait on you, and one of them has never been in a merge step, when a hook of its lead waits for orders | As a notice; or the lead files the step, or fewer than five wait |
 | How a pull request stands, its size and its Review line | `gh pr view`, with its title and then about once a minute | Each check replaces it; a check that fails keeps the last answer |
 | A page link above a ship's messages | `PostToolUse` on a Claude tool that creates or changes a page: `Artifact`, or an MCP tool ending in `publish_files`, `publish_version`, `edit_version` or `create_from_type`, whose result has the page's link, title and version. Only `https://claude.ai/` links show | Never; it shows while its ship is in the strip. A change moves the page to the front, also one whose result leaves out the title because others wrote part of the page |
 | A report, as a reply card when it ends the turn after an order you sent from the bridge, or an update card when it ends a turn the bridge sent the ship to fix its pull request or once the Review line of a pull request it pushed to changes after its turn began | `Stop`: a final message with no question, or one that goes back to the ship because it leaves you a step; or `StopFailure`: the API error that ended the turn, as a report of its own. The ship's row keeps the first line of the bridge order it answers (`ships.bridge_order`) until a turn ends with the ship idle | You press "Got it" on a reply, leave its mission after opening it, or send the ship a prompt, which reads all its reports; an order you sent after it arrived reaches the ship; or the pull request it names (by link, `repo#N` or `#N`) merges or closes. When the session exits it stays unread: under its mission, or "Ended", while that shows, and back in the list if you resume the session. An API error also leaves when its ship starts another turn, whoever starts it: you, a background task, another session or the bridge. The fleet log keeps it, and the ship's other reports stay |
