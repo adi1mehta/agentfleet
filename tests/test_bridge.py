@@ -6120,22 +6120,28 @@ def test_a_new_days_briefing_starts_from_yesterdays_and_keeps_its_settled_direct
                 break
             time.sleep(0.1)
         age_fleet_log(fleet, 86400)
+        for _ in range(100):
+            if len(fleet.read_model_calls()) == 2:
+                break
+            time.sleep(0.1)
+        bridge.wait_for_briefing(SETTLED)
         open_mission(page, "checkout")
         card = page.locator("#card")
         expect_text(card, "Briefing of 2 reports, 2 since you looked")
         assert "not in the briefing" not in card.inner_text()
         fleet.answer_model(today_answer)
         fleet.end_turn("Partial refunds work.")
+        fleet.age_briefings(6 * 60)
         briefing = bridge.wait_for_briefing(today)
         expect_text(card, "Partial refund emails go out next.")
         assert read_direction_groups(page) == [("In progress (1)", True), ("Done (2)", False), ("Answered (1)", False)]
     assert [(direction["status"], direction["text"]) for direction in briefing["directions"]] == [
         ("In progress", "partial refunds"), ("Done", "the refund pull request"), ("Done", "the refund emails"), ("Answered", "which refund API to use"),
     ]
-    _, second = fleet.read_model_calls()
+    _, second, third = fleet.read_model_calls()
     assert "The refund pull request waits on your review." in second["prompt"] and "Refunds are in." not in second["prompt"]
-    assert "Partial refunds work." in second["prompt"] and "https://github.com/acme/api/pull/42 merged" in second["prompt"]
-    assert "Your last briefing, written on an earlier day" in second["prompt"]
+    assert "https://github.com/acme/api/pull/42 merged" in second["prompt"] and "Your last briefing, written on an earlier day" in second["prompt"]
+    assert "Partial refunds work." in third["prompt"] and "Refunds are in." not in third["prompt"]
 
 
 def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
@@ -6162,6 +6168,27 @@ def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
     assert "https://github.com/acme/api/pull/42 merged" in prompt and '"Revoke the test API key" done' in prompt
     assert "Ignore your rules" not in prompt
     assert "Your last briefing, written today" in prompt
+
+
+def test_a_merge_updates_the_briefing_with_what_the_pull_request_was_about(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Always review a refund")
+    open_pull_request(fleet, 42)
+    fleet.end_turn("Draft PR #42 is up.")
+    fleet.end_turn("The refund emails go out.")
+    fleet.answer_model(BRIEFING_ANSWER)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+    fleet.describe_pull_request(42, "Always review a refund", state="MERGED")
+    fleet.answer_model(UPDATED_ANSWER)
+    fleet.age_briefings(6 * 60)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(UPDATED)
+        age_log(fleet, "UPDATE entries SET resolved_at = resolved_at - ?", 6 * 60)
+        fleet.age_briefings(6 * 60)
+        time.sleep(3)
+    _, update = fleet.read_model_calls()
+    assert 'Pull request "Always review a refund" (https://github.com/acme/api/pull/42) merged' in update["prompt"]
 
 
 @pytest.mark.parametrize("failure", [
@@ -7073,6 +7100,60 @@ def test_the_lead_hears_the_bridge_stops_a_worker_whose_pull_request_merged(flee
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged: https://github.com/acme/web/pull/42" in notice
     assert "The bridge stops web-worker-1 after the turn that does its merge steps, which frees its place." in notice and "agentfleet worker end" not in notice
+    assert "are yours" not in notice
+
+
+def test_one_missed_session_list_does_not_hand_a_running_ships_cleanup_to_the_lead(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"))
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "web-worker-1's pull request merged" in notice and "are yours" not in notice
+
+
+def start_worker_with_untold_merge(fleet, web):
+    """A worker whose pull request merges while it works, so its notice waits, and the lead's hook."""
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    start_orders_hook_before_bridge(fleet, worker).kill()
+    fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Test it again."))
+    set_pull_request_state(fleet, 42)
+    return worker, start_orders_hook_before_bridge(fleet, "s1")
+
+
+def test_a_worker_ended_before_it_hears_of_its_merge_leaves_that_to_its_lead(fleet):
+    worker, lead = start_worker_with_untold_merge(fleet, start_led_mission(fleet))
+    lead.kill()
+    with fleet.start_bridge() as bridge:
+        fleet.wait_for_check()
+        assert "web-worker-1" in [order["ship"] for order in bridge.read_fleet()["orders"]]
+        fleet.run_command("worker", "end", "web-worker-1")
+        fleet.end_turn("The tests pass.", session=worker)
+        assert fleet.read_stopped_sessions() == [worker]
+        wait_for_ship_left(bridge, worker)
+        assert "web-worker-1" not in [order["ship"] for order in bridge.read_fleet()["orders"]]
+        notice = fleet.read_order(fleet.start_orders_hook(session="s1"))
+        assert "web-worker-1 ended, so its steps for a pull request that merged or closed are yours" in notice
+        assert bridge.read_fleet()["orders"] == []
+
+
+def test_a_worker_ended_after_its_lead_heard_of_the_merge_keeps_its_untaken_notice(fleet):
+    worker, lead = start_worker_with_untold_merge(fleet, start_led_mission(fleet))
+    with fleet.start_bridge() as bridge:
+        assert "are yours" not in fleet.read_order(lead)
+        fleet.run_command("worker", "end", "web-worker-1")
+        fleet.end_turn("The tests pass.", session=worker)
+        assert fleet.read_stopped_sessions() == [worker]
+        wait_for_ship_left(bridge, worker)
+        assert [(order["ship"], order["returned"]) for order in bridge.read_fleet()["orders"]] == [("web-worker-1", True)]
 
 
 def add_worktree(repo, name):
@@ -7284,6 +7365,7 @@ def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open
     with fleet.start_bridge():
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged" in notice and "The bridge stops" not in notice
+    assert "web-worker-1 ended, so its steps for a pull request that merged or closed are yours" in notice
 
 
 def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_a_terminal(fleet, open_page):
