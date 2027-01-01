@@ -6034,7 +6034,7 @@ def test_a_briefing_tells_the_model_which_pull_requests_still_wait_on_their_revi
     ]
 
 
-def test_a_question_opened_since_the_briefing_updates_it_with_the_question_and_each_steps_text(fleet):
+def test_an_opened_or_answered_question_updates_the_briefing(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     fleet.file_step("Merge the refund pull requests in this order", how="1. Merge https://github.com/acme/api/pull/42. 2. Wait for the deploy, then merge https://github.com/acme/api/pull/41.")
     fleet.end_turn("Refunds are in.")
@@ -6060,7 +6060,7 @@ def test_a_question_opened_since_the_briefing_updates_it_with_the_question_and_e
     assert 'kind="question" ships="checkout">Which files should I create?' in second["prompt"]
 
 
-def test_a_question_reaches_the_briefing_after_an_update_that_failed(fleet):
+def test_a_failed_update_retries_with_the_question(fleet):
     start_briefed_ship(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_briefing(BRIEFING)

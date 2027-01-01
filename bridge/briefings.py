@@ -135,7 +135,6 @@ def check_new_prompt(db, subject, since):
 
 
 def check_questions_changed(db, subject, since):
-    """Whether a question opened since then still waits, or one open then no longer does."""
     sessions = list_subject_sessions(db, subject)
     marks = ", ".join("?" for _ in sessions)
     return db.execute(
