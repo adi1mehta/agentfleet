@@ -262,9 +262,9 @@ def record_event(db, event):
                 db, session, status="idle", queue_offset=None, changes_left=None, expected_stop_at=None, dismissed_at=None, parked=False, start_error=None,
             )
             # The bridge can put a new ship on a mission that ended meanwhile before this runs, and the mark that stops the ship stays.
-            if event.get("source") != "startup":
+            if event.get("source") != "startup" and not parked:
                 fleet_log.clear_stop_marks(db, session)
-            # What was sent to a ship whose process Claude Code stopped was sent to start it, so it still gets the rest.
+            # A ship whose process Claude Code stopped goes on as if it had sat idle, so what waited still reaches it.
             if not parked:
                 fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":

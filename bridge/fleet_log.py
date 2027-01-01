@@ -1128,19 +1128,23 @@ def list_untold_steps(db, session_id=None):
 
 
 def list_ships_to_start(db):
-    """The ships whose process Claude Code stopped that have a step to check or a lead's message, which start them again."""
-    checks = {row["session_id"] for row in list_untold_steps(db) if row["outcome"] == "done" and not row["returned"]}
+    """The ships whose process Claude Code stopped that start again for what waits: a merged or closed pull request, a step to check, a worker's news or a lead's message."""
     parked = {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE parked AND start_error IS NULL AND status != 'left'")}
-    return parked & (checks | {row["session_id"] for row in list_untold_tells(db)})
+    settled = [*list_untold_pull_requests(db), *list_untold_steps(db)]
+    return parked & ({row["session_id"] for row in settled if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]})
 
 
-def restore_messages_untold(db, session_id, step, tells, reason):
-    """Undo taking what a failed start carried: the step's check waits for the next start, and each lead gets its message back with the reason."""
-    if step:
-        db.execute("UPDATE step_waiters SET told_at = NULL WHERE step_id = ? AND session_id = ?", (step["step_id"], session_id))
-    db.executemany("UPDATE tells SET told_at = NULL WHERE id = ?", [(tell["id"],) for tell in tells])
-    if tells:
-        return_tells(db, session_id, reason)
+def restore_untold_messages(db, session_id, taken_at, reason):
+    """Undo taking the messages a failed start carried, so they wait for the next one; each lead gets what it told the ship back, with the reason."""
+    for table in ("mission_notices", "step_waiters", "tells"):
+        db.execute(f"UPDATE {table} SET told_at = NULL WHERE session_id = ? AND told_at >= ?", (session_id, taken_at))
+    db.execute("UPDATE entries SET told_at = NULL WHERE session_id = ? AND kind IN ('pr', 'worker') AND told_at >= ?", (session_id, taken_at))
+    db.execute(
+        "UPDATE entries SET told_at = NULL WHERE kind = 'report' AND told_at >= ? AND session_id IN (SELECT members.session_id FROM mission_members AS members"
+        " JOIN missions ON missions.id = mission_id WHERE lead = ?)", (taken_at, session_id),
+    )
+    db.execute("UPDATE workers SET merge_told_at = NULL WHERE session_id = ? AND merge_told_at >= ?", (session_id, taken_at))
+    return_tells(db, session_id, reason)
 
 
 def take_step_message(db, session_id):
