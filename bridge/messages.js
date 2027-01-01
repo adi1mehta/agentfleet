@@ -63,7 +63,7 @@ function drawPullRequest(card, actions, pullRequest) {
 function drawReply(card, actions, reply, waiting) {
   const { order, after, fix, pull_requests: urls = [] } = reply.options || {};
   const numbers = urls.map(url => url.split("/").pop());
-  const fixed = fix && [fix.failed.length && `its checks failed: ${fix.failed.join(", ")}`, fix.base && `it conflicted with ${fix.base}`].filter(Boolean).join(", and ");
+  const fixed = fix && [fix.failed.length && `its checks failed: ${fix.failed.join(", ")}`, fix.base && `it conflicted with ${fix.base}`, fix.commenters?.length && `${listNames(fix.commenters)} commented`].filter(Boolean).join(", and ");
   const updated = `Update to ${numbers.length === 1 ? "PR" : "PRs"} ${listNames(numbers)}${fixed ? ` after ${fixed}` : after ? ` after: ${after}` : ""}`;
   if (order || urls.length) makeElement("p", { class: "kicker", text: order ? `Reply to your order: ${order}` : updated }, card);
   makeElement("div", { class: "said", "data-fold": `report ${reply.id}` }, card).appendChild(formatText(reply.text));

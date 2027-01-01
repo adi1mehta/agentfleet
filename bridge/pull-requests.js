@@ -22,9 +22,10 @@ function drawPullRequestState({ options: details }, parent, describe = label => 
 // Three fixes in a row failed, so the bridge stopped sending the ship back and the pull request waits on you.
 const checkFixesUsed = ({ kind, options: details, checks_told: told, fixes_sent: sent }) => kind === "pr" && Boolean(details?.failed?.length) && sent >= 3 && details.head !== told;
 
-/** What the bridge did about failing checks or a conflict: sent the ship back to fix them, or stopped after 3 fixes. */
+/** What the bridge did about failing checks, a conflict or comments: sent the ship back to fix them, or stopped. */
 function drawFixState(pullRequest, parent) {
-  const { options: details, checks_told: told, conflict_told: conflictTold } = pullRequest;
+  const { options: details, checks_told: told, conflict_told: conflictTold, comments_held: commentsHeld } = pullRequest;
+  if (commentsHeld) makeElement("span", { class: "pr-fix", text: "New comments not sent to the ship" }, parent);
   if (!details?.failed?.length && !details?.conflicts) return;
   const sent = (details.failed.length && details.head === told) || (details.conflicts && conflictTold);
   const text = checkFixesUsed(pullRequest) ? "Still failing after 3 fixes" : sent ? "Sent to the ship" : "";
