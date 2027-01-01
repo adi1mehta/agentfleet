@@ -5461,8 +5461,7 @@ def test_a_ship_that_joins_a_step_filed_again_never_gets_the_old_check(fleet):
         fleet.file_step(how="Open Developers, then API keys, then the test key", session="s2")
         state = bridge.read_fleet()
         [again] = list_steps(state)
-        assert list_waiters(again) == [("checkout", True), ("search", True)]
-        assert [(order["ship"], order["notice"]) for order in state["orders"]] == [("checkout", True)] and "then the test key" in state["orders"][0]["text"]
+        assert (list_waiters(again), state["orders"]) == ([("checkout", True), ("search", True)], [])
 
 
 def test_taking_back_a_check_of_a_step_filed_again_moves_its_ship_to_the_newer_one(fleet):
@@ -5709,6 +5708,7 @@ def test_a_step_that_changes_while_you_read_it_ignores_the_next_click(fleet, ope
         fleet.file_step(how="Run `make new`", session="s2")
         page.get_by_role("button", name="Copy make new").wait_for()
         assert page.locator("#card").get_attribute("data-paused") is not None
+        expect_text(page.locator("#card .step-edits"), "Changed just now by search, which filed it again")
 
 
 def test_done_on_the_page_queues_a_check_and_undo_takes_it_back(fleet, open_page):

@@ -137,18 +137,18 @@ function drawStepEdits(edits, card) {
     const line = makeElement("p", {}, section);
     line.append("Changed ");
     makeAge(edit.edited_at, line, { "data-past": "" });
-    line.append(` by ${edit.ship}: ${revealHiddenCharacters(edit.reason)}`);
+    line.append(` by ${edit.ship}${edit.reason ? `: ${revealHiddenCharacters(edit.reason)}` : ", which filed it again"}`);
   }
   makeElement("p", { class: "hint", text: "Anything you copied before that is the old text." }, section);
 }
 
 function drawStep(card, actions, step, waiting) {
-  const markChanged = (title, part) => step.edits.some(({ parts }) => parts.includes(part)) ? `${title} (changed)` : title;
-  makeElement("p", { class: "kicker", text: markChanged(`Step ${step.id}`, "title") }, card);
+  const labelChangedPart = (title, part) => step.edits.some(({ parts }) => parts.includes(part)) ? `${title} (changed)` : title;
+  makeElement("p", { class: "kicker", text: labelChangedPart(`Step ${step.id}`, "title") }, card);
   makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
   if (step.edits.length) drawStepEdits(step.edits, card);
-  drawStepText(markChanged("How", "how"), step.options.how, card);
-  drawStepText(markChanged("What you should see after", "check"), step.options.check, card);
+  drawStepText(labelChangedPart("How", "how"), step.options.how, card);
+  drawStepText(labelChangedPart("What you should see after", "check"), step.options.check, card);
   if (!waiting) return;
   const line = makeElement("p", { class: "waiters" }, card);
   line.append("Waiting: ");

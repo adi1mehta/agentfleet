@@ -100,7 +100,7 @@ def print_steps(open_steps):
             print(f"{step['id']}. {step['title']}\n   How: {step['options']['how']}\n   Check: {step['options']['check']}\n"
                   f"   Waiting: {list_waiters(step)}. Filed {write_date(step['created_at'])}.")
             for edit in step["edits"]:
-                print(f"   Changed by {edit['ship']} on {write_date(edit['edited_at'])}: {edit['reason']}")
+                print(f"   Changed by {edit['ship']} on {write_date(edit['edited_at'])}: {edit['reason'] or 'filed again'}")
         print()
 
 

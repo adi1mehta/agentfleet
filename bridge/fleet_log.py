@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS step_edits (
     step_id INTEGER NOT NULL,
     session_id TEXT NOT NULL,
     parts TEXT NOT NULL,
-    reason TEXT NOT NULL,
+    reason TEXT,
     edited_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS briefings (
@@ -1060,7 +1060,7 @@ def file_step(db, session_id, place, title, options):
     if last and last["resolved_at"] is None:
         db.execute("UPDATE entries SET session_id = ?, text = ? WHERE id = ?", (session_id, title, last["id"]))
         add_waiter(db, last, session_id)
-        edit_step(db, session_id, find_open_step(db, last["id"]), options, "Filed again with this text")
+        edit_step(db, session_id, find_open_step(db, last["id"]), options)
         return "joined", last
     db.execute(
         "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'step', ?, ?, ?, ?)",
@@ -1104,8 +1104,8 @@ def leave_step(db, session_id, step_id, reason):
     return "closed"
 
 
-def edit_step(db, session_id, step, changes, reason):
-    """Correct an open step's title, how or check; each other ship waiting on it is told, unless no hook of it waits for orders."""
+def edit_step(db, session_id, step, changes, reason=None):
+    """Change an open step's title, how or check; with a reason, each other ship waiting on it is told, unless no hook of it waits for orders."""
     old = {"title": step["text"], **step["options"]}
     new = {**old, **changes}
     parts = [part for part in new if new[part] != old[part]]
@@ -1179,7 +1179,7 @@ def list_untold_steps(db, session_id=None):
         " COALESCE(ships.name, substr(step_waiters.session_id, 1, 8)) AS ship, MAX(edited_at) < COALESCE(ships.orders_returned_at, 0) AS returned,"
         " json_group_array(reason) AS reasons"
         " FROM step_waiters JOIN entries ON entries.id = step_id JOIN ships ON ships.session_id = step_waiters.session_id JOIN step_edits USING (step_id)"
-        " WHERE entries.resolved_at IS NULL AND edited_at > MAX(joined_at, COALESCE(edit_told_at, 0))"
+        " WHERE entries.resolved_at IS NULL AND reason IS NOT NULL AND edited_at > MAX(joined_at, COALESCE(edit_told_at, 0))"
         " AND (? IS NULL OR step_waiters.session_id = ?) GROUP BY step_id, step_waiters.session_id ORDER BY MAX(edited_at), step_id", (session_id, session_id),
     ).fetchall()
     return edits + db.execute(
