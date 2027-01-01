@@ -6060,6 +6060,21 @@ def test_a_question_opened_since_the_briefing_updates_it_with_the_question_and_e
     assert 'kind="question" ships="checkout">Which files should I create?' in second["prompt"]
 
 
+def test_a_question_reaches_the_briefing_after_an_update_that_failed(fleet):
+    start_briefed_ship(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+        fleet.answer_model(error="API Error: Unable to connect to the API")
+        fleet.age_briefings(6 * 60)
+        fleet.send_hook(build_event("PreToolUse", tool_name="AskUserQuestion", tool_input=PICKER))
+        wait_for_model_calls(fleet, 2)
+        time.sleep(1)
+        fleet.answer_model(UPDATED_ANSWER)
+        fleet.age_briefings(6 * 60)
+        age_log(fleet, "UPDATE entries SET created_at = created_at - ? WHERE kind = 'picker'", 6 * 60)
+        bridge.wait_for_briefing(UPDATED)
+
+
 def test_an_order_a_ship_takes_updates_its_briefing_at_most_every_five_minutes_from_the_last(fleet):
     start_briefed_ship(fleet)
     with fleet.start_bridge() as bridge:

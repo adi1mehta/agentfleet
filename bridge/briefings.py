@@ -157,7 +157,7 @@ def find_due_briefings(db, now, wanted):
         if len(reports) < 2 and not briefing:
             continue
         reported = any(report["created_at"] > covered_until for report in reports)
-        if not reported and not (briefing and (check_questions_changed(db, subject, tried_at) or check_new_prompt(db, subject, tried_at) or list_log_facts(db, subject, briefing["written_at"]))):
+        if not reported and not (briefing and (check_questions_changed(db, subject, briefing["written_at"]) or check_new_prompt(db, subject, tried_at) or list_log_facts(db, subject, briefing["written_at"]))):
             continue
         if tried_at is None or now - tried_at >= UPDATE_SECONDS or subject in wanted:
             due.append(subject)
