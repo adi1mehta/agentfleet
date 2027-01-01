@@ -323,6 +323,18 @@ class Fleet:
         assert result.stdout == "", "the hook must print nothing: stdout becomes session context"
         return result
 
+    def ask_question(self, *questions, session="s1", **fields):
+        """Open a picker the way Claude Code does; return the reason when the hook sends the ship back instead."""
+        tool_input = {"questions": [{"question": text, "header": "Next", "multiSelect": False, "options": [{"label": "Yes", "description": "Do it"}, {"label": "Not now", "description": "Wait"}]} for text in questions]}
+        event = build_event("PreToolUse", session=session, tool_name="AskUserQuestion", tool_input=tool_input, **fields)
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=self.env, timeout=10)
+        assert result.returncode == 0, result.stderr
+        if not result.stdout:
+            return None
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert (decision["hookEventName"], decision["permissionDecision"]) == ("PreToolUse", "deny")
+        return decision["permissionDecisionReason"]
+
     def run_command(self, *args, session="s1"):
         """Run `agentfleet` the way a session's Bash tool does; return its exit code and what it printed."""
         env = {**self.env, "CLAUDE_CODE_SESSION_ID": session}
@@ -894,6 +906,62 @@ def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
     fleet.send_hook(build_event("PostToolUse", tool_name="AskUserQuestion", tool_input={"questions": questions}, tool_response={}))
     with fleet.start_bridge() as bridge:
         assert list_hails(bridge.read_fleet()) == []
+
+
+NIGHTLY_EXPORT = "Should the nightly invoice export keep running in the billing service, or move to the shared scheduler?"
+MOVE_EXPORT = "The shared scheduler could run the nightly invoice export at half the cost. Should the billing service give it up?"
+
+
+def list_picker_texts(fleet):
+    with fleet.start_bridge() as bridge:
+        return [(hail["session_id"], hail["text"]) for hail in list_hails(bridge.read_fleet())]
+
+
+def test_a_question_another_session_has_open_goes_back_once(fleet):
+    fleet.set_running_sessions(("s1", "billing", "/work/projects/api", "busy"), ("s2", "scheduler", "/work/projects/jobs", "busy"))
+    with fleet.start_bridge():
+        assert fleet.run_command("mission", "Invoice exports")[0] == 0
+    assert fleet.ask_question(NIGHTLY_EXPORT) is None
+    reason = fleet.ask_question(MOVE_EXPORT, session="s2")
+    assert f"> {NIGHTLY_EXPORT}" in reason and "> Options: Yes / Not now" in reason
+    assert "From billing, on the mission Invoice exports:" in reason
+    assert list_picker_texts(fleet) == [("s1", NIGHTLY_EXPORT)]
+    reworded = "May the billing service hand the nightly invoice export over to the shared scheduler?"
+    assert fleet.ask_question(reworded, session="s2") is None
+    assert list_picker_texts(fleet) == [("s1", NIGHTLY_EXPORT), ("s2", reworded)]
+
+
+@pytest.mark.parametrize("open_question, question, goes_back", [
+    ("Should I merge web#42 before the release?", "The docs build fails on PR 42. Rerun it?", True),
+    ("Should I merge https://github.com/acme/web/pull/42 now?", "Is pull request #42 yours to review?", True),
+    ("Which part of OPS-17 comes first?", "OPS-17 needs a second reviewer. Who?", True),
+    ("Should I merge web#42 before the release?", "The docs build fails on PR 421. Rerun it?", False),
+    ("Which payment provider should we use?", "Which color should the header use?", False),
+], ids=["a pull request", "its link", "an issue", "another pull request", "nothing in common"])
+def test_only_a_question_like_an_open_one_goes_back(fleet, open_question, question, goes_back):
+    assert fleet.ask_question(open_question) is None
+    assert bool(fleet.ask_question(question, session="s2")) == goes_back
+
+
+def test_a_question_goes_through_when_the_one_like_it_is_no_longer_open(fleet):
+    fleet.ask_question(NIGHTLY_EXPORT)
+    fleet.send_hook(build_event("SessionEnd"))
+    assert fleet.ask_question(MOVE_EXPORT, session="s2") is None
+    fleet.send_hook(build_event("UserPromptSubmit", session="s2", prompt="Keep it where it is"))
+    assert fleet.ask_question(NIGHTLY_EXPORT, session="s3") is None
+    assert fleet.ask_question(MOVE_EXPORT, session="s3") is None
+
+
+def test_a_reply_that_went_back_for_a_picker_shows_above_it_when_the_picker_goes_back_too(fleet):
+    fleet.set_running_sessions(("s1", "billing", "/work/projects/api", "busy"), ("s2", "scheduler", "/work/projects/jobs", "busy"))
+    fleet.ask_question(NIGHTLY_EXPORT)
+    reply = f"The scheduler has room for it.\n\n{MOVE_EXPORT}"
+    assert "AskUserQuestion" in fleet.end_turn(reply, session="s2")
+    assert fleet.ask_question(MOVE_EXPORT, session="s2")
+    assert fleet.ask_question(MOVE_EXPORT, session="s2") is None
+    with fleet.start_bridge() as bridge:
+        [hail] = [hail for hail in list_hails(bridge.read_fleet()) if hail["session_id"] == "s2"]
+    assert hail["explanation"] == reply
 
 
 def test_an_open_picker_is_one_hail_when_claude_code_also_asks_for_permission(fleet):

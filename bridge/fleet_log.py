@@ -23,6 +23,10 @@ SUMMARY_SOURCE_LIMIT = 2000
 PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
 # The place of a step about the machine rather than a repo: a folder name never contains a slash.
 MACHINE_PLACE = "/"
+# What two questions share when they may be the same decision: a pull request or issue, or this many words that make up this part of the shorter one.
+SHARED_WORDS, SHARED_PART = 7, 0.2
+QUESTION_WORD = re.compile(r"[a-z0-9]{4,}")
+QUESTION_REFERENCE = re.compile(r"(?:/pull/|#|\b(?:PRs?|pull requests?) #?)(\d+)\b|\b([A-Z]{2,}-\d+)\b")
 ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
@@ -38,6 +42,7 @@ ADDED_COLUMNS = (
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
     ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"), ("mission_members", "told_at", "REAL"),
     ("ships", "parked", "INTEGER"), ("ships", "start_error", "TEXT"), ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "bot_comments_sent", "INTEGER NOT NULL DEFAULT 0"),
+    ("ships", "question_held", "INTEGER"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -530,6 +535,31 @@ def count_open_entries(db, session_id, kinds):
 def check_entry_open(db, entry_id):
     row = db.execute("SELECT resolved_at FROM entries WHERE id = ?", (entry_id,)).fetchone()
     return row is not None and row["resolved_at"] is None
+
+
+def check_similar_questions(first, second):
+    references = [{number or issue for number, issue in QUESTION_REFERENCE.findall(text)} for text in (first, second)]
+    words = [set(QUESTION_WORD.findall(text.lower())) for text in (first, second)]
+    shared = len(words[0] & words[1])
+    return bool(references[0] & references[1]) or shared >= SHARED_WORDS and shared >= SHARED_PART * min(map(len, words))
+
+
+def hold_similar_question(db, session_id, text):
+    """The pickers like this question that other sessions have open, when it should go back to its ship; the next question it asks goes through."""
+    ship = read_ship(db, session_id)
+    rows = [] if ship and ship["question_held"] else db.execute(
+        "SELECT session_id, text, options, COALESCE(name, substr(session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
+        " WHERE kind = 'picker' AND resolved_at IS NULL AND status != 'left' AND session_id != ? ORDER BY entries.id", (session_id,),
+    ).fetchall()
+    similar = [row for row in rows if check_similar_questions(row["text"], text)]
+    save_ship(db, session_id, question_held=bool(similar))
+    return similar
+
+
+def quote_open_question(db, picker):
+    mission = find_ship_mission(db, picker["session_id"])
+    lines = [f"{question['question']}\nOptions: {' / '.join(question['options'])}" for question in json.loads(picker["options"])]
+    return f"From {picker['ship']}{', on the mission ' + mission['name'] if mission else ''}:\n" + quote_lines("\n".join(lines))
 
 
 def resolve_request(db, request_key):
