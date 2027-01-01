@@ -272,7 +272,7 @@ async function clearMessages(messages, text) {
 
 async function finishStep(step) {
   const { open } = view;
-  const response = await callBridge(`/api/steps/${step.id}/done`, {}).catch(() => null);
+  const response = await callBridge(`/api/steps/${step.id}/done`, { edits: step.edits.length }).catch(() => null);
   if (!response?.ok) {
     await refreshBridge();
     return;
@@ -580,7 +580,8 @@ function drawReader(top) {
   findElement("card").hidden = Boolean(talking);
   findElement("scroll").hidden = !talking;
   const waiting = open && checkWaiting(open), ship = findShip(session);
-  const card = view.day ? "day" : open?.id ?? entry?.key;
+  // An edit to the open step counts as another card, so the reader shows what changed, at the top, before it takes a click.
+  const card = view.day ? "day" : open?.edits?.length ? `${open.id} edited ${open.edits.length}` : open?.id ?? entry?.key;
   if (shownCard !== card) findElement("reader").scrollTop = 0;
   shownCard = card;
   redrawElement("reader-heading", [talking, ship], drawReaderHeading);

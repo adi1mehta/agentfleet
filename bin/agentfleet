@@ -23,6 +23,7 @@ USAGE = """agentfleet step '<title>' --how '<where to go and what to do>' --chec
        agentfleet step join <number>
        agentfleet step leave <number> '<why you no longer need it>'
        agentfleet step close <number> '<why it is settled>'
+       agentfleet step edit <number> '<what was wrong>' [--title '<title>'] [--how '<how>'] [--check '<check>']
        agentfleet mission '<name>'
        agentfleet mission join '<name>'
        agentfleet mission end
@@ -42,6 +43,9 @@ When the user does one, every session waiting on it gets an order to check it.
 
 - `agentfleet steps` lists every open step on this machine. If yours is there, in this repo or another, join it rather than file it.
   Filing a title already open in this repo joins that step.
+- When you find a mistake in an open step, whoever filed it, correct it with `agentfleet step edit`, which takes what was wrong and only
+  the parts that change, each written out in full. Don't only report it: the user copies from the step. The bridge shows them what
+  changed and why, and tells the other sessions waiting on it.
 - A step about this machine rather than this repo, like signing in to a tool, takes --machine.
 - File each step on its own, in single quotes. Number the parts when there are several, like '1. Open the dashboard. 2. Delete the key.':
   the bridge shows them as a list, and a GitHub pull request's link as its number.
@@ -97,6 +101,8 @@ def print_steps(open_steps):
         for step in (step for step in open_steps if step["repo"] == place):
             print(f"{step['id']}. {step['title']}\n   How: {step['options']['how']}\n   Check: {step['options']['check']}\n"
                   f"   Waiting: {list_waiters(step)}. Filed {write_date(step['created_at'])}.")
+            for edit in step["edits"]:
+                print(f"   Changed by {edit['ship']} on {write_date(edit['edited_at'])}: {edit['reason'] or 'filed again'}")
         print()
 
 
@@ -149,7 +155,7 @@ def leave_step(db, session_id, step_id, reason):
 def print_settled(step):
     date = write_date(step["resolved_at"])
     if step["outcome"] in ("done", "dismissed"):
-        print(f"The user already {'did' if step['outcome'] == 'done' else 'dismissed'} step {step['id']} on {date}, so there is nothing to close.")
+        print(f"The user already {'did' if step['outcome'] == 'done' else 'dismissed'} step {step['id']} on {date}.")
     else:
         print(f"Step {step['id']} was already closed on {date}: {step['outcome'].removeprefix('closed: ')}")
 
@@ -165,12 +171,41 @@ def close_step(db, session_id, step_id, reason):
         return 1
     fleet_log.settle_step(db, step_id, f"closed: {reason}", session_id)
     print(f"Closed step {step_id}, \"{step['title']}\". Tell the user in your reply that you closed it, and why.")
+    print_told(step, session_id)
+    return 0
+
+
+def print_told(step, session_id):
     others = [waiter for waiter in step["waiters"] if waiter["session_id"] != session_id]
     told, untold = ([waiter["ship"] for waiter in others if waiter["listening"] == listening] for listening in (True, False))
     if told:
         print(f"The bridge tells the others waiting on it why: {', '.join(told)}.")
     if untold:
         print(f"These can't take orders, so nobody tells them: {', '.join(untold)}.")
+
+
+def edit_step(db, session_id, step_id, changes, reason):
+    step = fleet_log.find_open_step(db, step_id)
+    if settled := None if step else fleet_log.find_settled_step(db, step_id):
+        print_settled(settled)
+        print("Its text can't change any more." + (
+            " They may have used the old text, so tell them in your reply what was wrong with it. If that leaves them something to do, file a new step."
+            if settled["outcome"] in ("done", "dismissed") else ""
+        ))
+        return 1
+    if not step:
+        print(f"Step {step_id} isn't open. `agentfleet steps` lists the open ones.")
+        return 1
+    result, found = fleet_log.edit_step(db, session_id, step, changes, reason)
+    if result == "unchanged":
+        print(f"Step {step_id} already says that, so nothing changed.")
+        return 1
+    if result == "title taken":
+        print(f"Step {found['id']} already has that title at {name_place(found['repo'])}. If both are the same step, close one; otherwise pick another title.")
+        return 1
+    print(f"Changed step {step_id}, \"{changes.get('title', step['title'])}\". Its card shows the user what changed and why. "
+          "Tell them in your reply too, since they may have used the old text already.")
+    print_told(step, session_id)
     return 0
 
 
@@ -408,18 +443,24 @@ def main():
     parser.add_argument("words", nargs="*", help=argparse.SUPPRESS)
     parser.add_argument("--how", default="", help=argparse.SUPPRESS)
     parser.add_argument("--check", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--title", default="", help=argparse.SUPPRESS)
     parser.add_argument("--machine", action="store_true", help=argparse.SUPPRESS)
     arguments = parser.parse_intermixed_args()
     words, how, check = [word.strip() for word in arguments.words], arguments.how.strip(), arguments.check.strip()
-    action = words[0] if arguments.command == "step" and words[:1] in (["join"], ["leave"], ["close"]) else None
+    action = words[0] if arguments.command == "step" and words[:1] in (["join"], ["leave"], ["close"], ["edit"]) else None
+    title = " ".join(arguments.title.split())
     numbered = len(words) > 1 and words[1].isdecimal()
     if action == "join" and not (len(words) == 2 and numbered):
         parser.error("joining a step takes its number")
     if action in ("leave", "close") and not (len(words) == 3 and numbered and words[2]):
         parser.error(f"{'leaving' if action == 'leave' else 'closing'} a step takes its number and a reason")
+    if action == "edit" and not (len(words) == 3 and numbered and words[2] and (title or how or check)):
+        parser.error("editing a step takes its number, what was wrong, and a new --title, --how or --check")
+    if arguments.title and action != "edit":
+        parser.error("only editing a step takes --title")
     if arguments.command == "step" and not action and not (len(words) == 1 and words[0] and how and check):
         parser.error("a step takes one title, --how and --check")
-    if arguments.command == "step" and WAITING_FOR_RELEASE.match(words[0]):
+    if arguments.command == "step" and WAITING_FOR_RELEASE.match(title or words[0]):
         parser.error("a step that waits for a release goes on the release checklist, not the bridge; pin the checklist with agentfleet checklist '<link>'")
     if arguments.machine and (action or arguments.command != "step"):
         parser.error("only filing a step takes --machine")
@@ -435,7 +476,7 @@ def main():
     closing = arguments.command == "checklist" and words[:1] == ["close"]
     if arguments.command == "checklist" and not (len(words) == 1 + closing and LINK.fullmatch(words[-1])):
         parser.error("a release checklist takes its link, after close to close it")
-    if len(words[0] if words else "") > 200 and arguments.command != "checklist":
+    if len(title or (words[0] if words else "")) > 200 and arguments.command != "checklist":
         parser.error("a title has at most 200 characters")
     if arguments.command == "bridge" and words not in (["start"], ["stop"], ["restart"]):
         parser.error("bridge takes start, stop or restart")
@@ -478,10 +519,13 @@ def main():
         if action == "close":
             return close_step(db, session_id, int(words[1]), words[2])
         if action and not session_id:
-            print("Only a Claude Code session can join or leave a step.")
+            print("Only a Claude Code session can join, leave or edit a step.")
             return 1
         if action == "join":
             return join_step(db, session_id, int(words[1]))
+        if action == "edit":
+            changes = {part: text for part, text in (("title", title), ("how", how), ("check", check)) if text}
+            return edit_step(db, session_id, int(words[1]), changes, words[2])
         if action == "leave":
             return leave_step(db, session_id, int(words[1]), words[2])
         place = fleet_log.MACHINE_PLACE if arguments.machine else fleet_log.find_session_repo(db, session_id, os.getcwd())

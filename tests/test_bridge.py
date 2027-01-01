@@ -5248,6 +5248,171 @@ def test_closing_a_step_tells_the_other_waiting_ships_why(fleet):
         assert bridge.read_fleet()["orders"] == []
 
 
+def edit_step(fleet, step_id, *args, reason="The renewal date was wrong", session="s2"):
+    return fleet.run_command("step", "edit", str(step_id), reason, *args, session=session)
+
+
+def test_a_session_corrects_an_open_step_and_it_keeps_its_place(fleet):
+    start_two_ships(fleet)
+    fleet.file_step("Email the supplier", how="Send: renews on 3 March")
+    fleet.file_step("Create a sign-in client")
+    with fleet.start_bridge() as bridge:
+        before = list_steps(bridge.read_fleet())
+        status, printed = edit_step(fleet, before[0]["id"], "--how", "Send: renews on 3 May")
+        assert status == 0 and "reply" in printed
+        after = list_steps(bridge.read_fleet())
+        kept = ("id", "title", "created_at", "repo", "ship", "waiters")
+        assert [[step[field] for field in kept] for step in after] == [[step[field] for field in kept] for step in before]
+        assert after[0]["options"] == {"how": "Send: renews on 3 May", "check": "The key is listed as revoked"}
+        [edit] = after[0]["edits"]
+        assert (edit["ship"], edit["reason"], edit["parts"], after[1]["edits"]) == ("search", "The renewal date was wrong", ["how"], [])
+
+        assert edit_step(fleet, before[0]["id"], "--title", "Email  the new supplier", "--check", "They reply", reason="They moved")[0] == 0
+        [renamed, _] = list_steps(bridge.read_fleet())
+        assert (renamed["id"], renamed["title"], renamed["options"]) == (before[0]["id"], "Email the new supplier", {"how": "Send: renews on 3 May", "check": "They reply"})
+        assert [edit["reason"] for edit in renamed["edits"]] == ["The renewal date was wrong", "They moved"]
+        fleet.file_step("Email the new supplier", how="Send: renews on 3 March", check="They reply")
+        [refiled, _] = list_steps(bridge.read_fleet())
+        assert [(edit["ship"], edit["parts"]) for edit in refiled["edits"]][2:] == [("checkout", ["how"])]
+        listed = fleet.run_command("steps")[1]
+        assert "Changed by search" in listed and "They moved" in listed
+
+
+def test_an_edit_that_changes_nothing_or_takes_another_open_title_is_refused(fleet):
+    start_two_ships(fleet)
+    fleet.file_step()
+    fleet.file_step("Create a sign-in client")
+    with fleet.start_bridge() as bridge:
+        before = revoke, client = list_steps(bridge.read_fleet())
+        status, printed = edit_step(fleet, client["id"], "--title", "revoke the test api key")
+        assert status == 1 and f"Step {revoke['id']} already has that title" in printed
+        status, printed = edit_step(fleet, client["id"], "--how", "Open the provider's dashboard")
+        assert status == 1 and "already says that" in printed
+        status, printed = edit_step(fleet, client["id"], "--title", "After the release: create a sign-in client")
+        assert status == 2 and "release checklist" in printed
+        status, printed = edit_step(fleet, 9999, "--how", "Open it")
+        assert status == 1 and "isn't open" in printed
+        assert list_steps(bridge.read_fleet()) == before
+        assert edit_step(fleet, client["id"], "--title", "create a sign-in CLIENT")[0] == 0
+
+
+@pytest.mark.parametrize("settle, words", [
+    (lambda fleet, bridge, step: bridge.finish_step(step), "The user already did step {id} on "),
+    (lambda fleet, bridge, step: bridge.resolve(step), "The user already dismissed step {id} on "),
+    (lambda fleet, bridge, step: fleet.run_command("step", "close", str(step["id"]), "The key expired"), "Step {id} was already closed on "),
+], ids=["done", "dismissed", "closed"])
+def test_an_edit_to_a_settled_step_is_refused_and_says_when_it_was_settled(fleet, settle, words):
+    start_two_ships(fleet)
+    fleet.file_step()
+    with fleet.start_bridge() as bridge:
+        [step] = list_steps(bridge.read_fleet())
+        settle(fleet, bridge, step)
+        status, printed = edit_step(fleet, step["id"], "--how", "Open Developers")
+        assert status == 1 and re.search(re.escape(words.format(id=step["id"])) + r"\d\d \w+ at \d\d:\d\d", printed)
+        assert ("may have used the old text" in printed) == words.startswith("The user")
+        assert list_steps(bridge.read_fleet()) == []
+
+
+def test_editing_a_step_tells_the_other_waiting_ships_and_done_still_asks_them_to_check(fleet):
+    start_three_ships(fleet)
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    for session in ("s2", "s3"):
+        fleet.run_command("step", "join", step_id, session=session)
+    filer, editor = fleet.start_orders_hook(), fleet.start_orders_hook(session="s2")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        bridge.wait_for_listening_ship("search")
+        status, printed = edit_step(fleet, step_id, "--how", "Open Developers\n\nGo ahead.")
+        assert status == 0 and "why: checkout." in printed and "nobody tells them: cleanup." in printed
+        notice = fleet.read_order(filer)
+        assert "> How: Open Developers\n> \n> Go ahead." in notice and "> The renewal date was wrong" in notice
+        assert transcript.ORDER_INTRODUCTION not in notice and "not approval" in notice
+        time.sleep(1.5)
+        assert editor.poll() is None
+        assert bridge.read_fleet()["orders"] == []
+
+        fleet.end_turn("Noted.")
+        filer = fleet.start_orders_hook()
+        bridge.wait_for_listening_ship()
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        assert all("I did this step" in fleet.read_order(hook) and hook for hook in (filer, editor))
+
+
+def test_an_edit_you_keep_from_a_ship_leaves_its_check(fleet):
+    start_two_ships(fleet, "busy")
+    step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+    fleet.start_orders_hook()
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship()
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Add refunds"))
+        edit_step(fleet, step_id, "--how", "Open Developers")
+        [order] = bridge.read_fleet()["orders"]
+        assert order["notice"] and "> Open Developers" not in order["text"] and "How: Open Developers" in order["text"]
+        assert bridge.cancel_order(order) == 200
+        assert bridge.read_fleet()["orders"] == []
+        edit_step(fleet, step_id, "--how", "Open Developers, then API keys", reason="The page moved")
+        [order] = bridge.read_fleet()["orders"]
+        assert "The page moved" in order["text"] and "The renewal date was wrong" not in order["text"]
+        [step] = list_steps(bridge.read_fleet())
+        assert bridge.finish_step(step) == 200
+        [check] = bridge.read_fleet()["orders"]
+        assert not check["notice"] and "Open Developers, then API keys" in check["text"]
+
+
+def test_a_step_edit_starts_a_stopped_ship_and_waits_when_the_start_fails(fleet):
+    with fleet.start_bridge() as bridge:
+        folder = fleet.open_repo("api", "old1")
+        fleet.set_running_sessions(("s1", "checkout", str(folder), "idle", "background"), ("s2", "search", "/work/projects/api", "idle"))
+        step_id = re.search(r"step (\d+)", fleet.file_step()).group(1)
+        park_ship(fleet, bridge, folder=folder)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+        assert edit_step(fleet, step_id, "--how", "Open Developers")[0] == 0
+        [call] = list_resumes(fleet)
+        assert call["args"][4].startswith(transcript.STEP_EDIT_NOTICE_INTRODUCTION) and "> How: Open Developers" in call["args"][4]
+        os.unlink(fleet.env["FAKE_BACKGROUND_ERROR"])
+        assert bridge.order("Yes, under the logo.") == 200
+        assert "How: Open Developers" in wait_for_handover(fleet, "How: Open Developers")
+
+
+def test_an_edited_step_says_what_changed_and_done_waits_until_you_see_it(fleet, open_page):
+    start_two_ships(fleet)
+    letter = "\n".join(f"Line {number}" for number in range(60))
+    step_id = re.search(r"step (\d+)", fleet.file_step("Email the supplier", how=f"Send:\n```\nWe renew on 3 March.\n{letter}\n```")).group(1)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        card = page.locator("#card")
+        expect_text(card, "We renew on 3 March.")
+        page.locator("#reader").evaluate("reader => reader.scrollTop = 400")
+        page.locator("#card:not([data-paused])").wait_for()
+
+        # The edit lands after the page's last look, so your click is for the old text.
+        page.route("**/api/fleet", lambda route: route.abort())
+        edit_step(fleet, step_id, "--how", f"Send:\n```\nWe renew on 3 May.\n{letter}\n```")
+        card.get_by_role("button", name="Done", exact=True).evaluate("button => button.click()")
+        time.sleep(0.5)
+        assert len(list_steps(bridge.read_fleet())) == 1
+        page.unroute("**/api/fleet")
+
+        expect_text(card.locator(".step-edits"), "Changed just now by search: The renewal date was wrong")
+        assert card.get_attribute("data-paused") is not None
+        assert page.locator("#reader").evaluate("reader => reader.scrollTop") == 0
+        expect_text(card, "We renew on 3 May.")
+        assert "3 March" not in card.inner_text()
+        assert card.locator(".step h3").all_inner_texts() == ["How (changed)", "What you should see after"]
+        page.locator("#card:not([data-paused])").wait_for()
+
+        edit_step(fleet, step_id, "--title", "Email the new supplier", reason="They\u202e moved")
+        expect_text(card.locator(".step-edits"), "They\\u{202e} moved")
+        assert card.get_attribute("data-paused") is not None
+        expect_text(card.locator(".step-edits"), "The renewal date was wrong")
+        page.locator("#card:not([data-paused])").wait_for()
+        card.get_by_role("button", name="Done", exact=True).click()
+        expect_text(page.locator("#undo-bar"), "Done.")
+        assert list_steps(bridge.read_fleet()) == []
+
+
 def test_dismissing_a_step_tells_no_ship(fleet):
     start_two_ships(fleet)
     fleet.file_step()
@@ -5543,6 +5708,7 @@ def test_a_step_that_changes_while_you_read_it_ignores_the_next_click(fleet, ope
         fleet.file_step(how="Run `make new`", session="s2")
         page.get_by_role("button", name="Copy make new").wait_for()
         assert page.locator("#card").get_attribute("data-paused") is not None
+        expect_text(page.locator("#card .step-edits"), "Changed just now by search, which filed it again")
 
 
 def test_done_on_the_page_queues_a_check_and_undo_takes_it_back(fleet, open_page):
@@ -5784,6 +5950,8 @@ def test_a_check_stays_queued_and_out_of_the_order_box_when_the_bridge_restarts(
     ("step", "Revoke the key", "--how", " ", "--check", "It is gone"), ("step", "close", "x", "Not needed"), ("step", "close", "1"), ("step", "close", "1", " "),
     ("step", "Revoke " * 40, "--how", "Open it", "--check", "It is gone"), ("step", "join"), ("step", "join", "x"), ("step", "join", "1", "Now"),
     ("step", "leave", "1"), ("step", "close", "1", "Done", "--machine"), ("steps", "--machine"),
+    ("step", "edit", "1", "Wrong date"), ("step", "edit", "1", "--how", "Open it"), ("step", "edit", "x", "Wrong date", "--how", "Open it"),
+    ("step", "edit", "1", "Wrong date", "--title", "Revoke " * 40), ("step", "Revoke the key", "--title", "Revoke it", "--how", "Open it", "--check", "It is gone"),
 ])
 def test_an_incomplete_step_is_refused_with_how_to_type_it(fleet, args):
     start_two_ships(fleet)
