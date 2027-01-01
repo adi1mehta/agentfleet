@@ -204,8 +204,9 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    is new against `develop`. A name-matching script misses an import whose name
    also appears in a string or comment.
 6. Run the folders you changed: green apart from the baseline's environmental failures.
-   CI runs the full suite. Tell the user to merge only once it is green: deleting tests
-   changes which ones share a CI worker, and can expose one that depends on the order.
+   CI runs the full suite; where the repo has none, run it here. Tell the user to merge
+   only once it is green: deleting tests changes which ones share a worker, and can expose
+   one that depends on the order.
 7. Compare the test names before and after: exactly the tests on the list are gone.
 8. Commit, run `/review`, and raise the PR against `develop`. Step 2 already compared
    the deleted tests, so the review doesn't repeat that. The body gives counts before and after,
