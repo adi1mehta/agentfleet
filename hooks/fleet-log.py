@@ -304,7 +304,7 @@ def record_event(db, event):
             for q in questions
         ]
         text = "\n".join(q["question"] for q in options)
-        # A background agent can't message another session, so its question always goes through.
+        # Another session's reply would reach this session and not its background agent, so an agent's question always goes through.
         similar = [] if event.get("agent_id") else fleet_log.hold_similar_question(db, session, text)
         if similar:
             return "\n\n".join([OPEN_QUESTION_REASON, *(fleet_log.quote_open_question(db, picker) for picker in similar)])
