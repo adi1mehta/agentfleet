@@ -96,9 +96,14 @@ Why it was closed:
 
 Check for yourself that it's settled. If it isn't, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
-MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each session cleans up after its own pull request:"
+MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each ship that still runs cleans up after its own pull request:"
 MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
 WORKER_END_NOTICE = "The bridge stops {names} after the turn that does its merge steps, which frees its place."
+ENDED_SHIP_NOTICE = (
+    "{names} ended, so its steps for a pull request that merged or closed are yours. Once it merged, remove its worktree, branch and test databases "
+    "without asking the user. Ask first if the worktree holds work that isn't in the merged pull request, "
+    "another open pull request uses it, or a running process holds its lock."
+)
 ENDED_MISSION_NOTICE = (
     "The mission {name} ended, so this session is on no mission now. Finish the step you are on, then say in a line where your part stands; "
     "the user closes this session when they're ready."
@@ -613,6 +618,8 @@ def write_notice(rows, mission):
         sections.append("\n".join([MISSION_NOTICE, *dict.fromkeys(fleet_log.describe_notice_line(row) for row in members)]))
     if workers := dict.fromkeys(row["member"] for row in members if row["worker"] and row["outcome"] == "merged"):
         sections.append(WORKER_END_NOTICE.format(names=", ".join(workers)))
+    if ended := list(dict.fromkeys(row["member"] for row in members if row["ended"])):
+        sections.append(ENDED_SHIP_NOTICE.format(names=fleet_log.join_names(ended)))
     if mission:
         sections.append(MISSION_END_NOTICE.format(name=mission["name"]))
     return "\n\n".join(sections)

@@ -67,6 +67,7 @@ repo, the request waits for the user on the bridge. The worker gets your words a
 Workers' reports and questions about the work come to you at your next tool call, or once your turn ends; answer one with `agentfleet tell '<worker>' '<text>'`.
 It gets your words at its next tool call, or once it ends its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
 `agentfleet worker end '<worker>'`: the bridge stops it when its turn ends, which frees its place, and keeps its conversation and worktree.
+When a pull request of a worker that ended merges, its merge steps are yours, without asking the user.
 
 `agentfleet bridge start` runs the bridge on its own, so closing the terminal or ending the session that started it leaves it running.
 It prints the pairing link and opens it in the default browser. `agentfleet bridge stop` stops it, and after pulling main,
@@ -263,7 +264,7 @@ def end_worker(db, session_id, name):
         print(f"{name} isn't a worker on a mission you lead." if mission else "Only a mission's lead ends its workers.")
         return 1
     fleet_log.mark_session_ending(db, ship["session_id"])
-    print(f"The bridge stops {ship['name'] or name} once its turn ends. Its conversation and worktree stay.")
+    print(f"The bridge stops {ship['name'] or name} once its turn ends. Its conversation and worktree stay. Once its pull request merges, you remove the worktree and branch.")
     return 0
 
 

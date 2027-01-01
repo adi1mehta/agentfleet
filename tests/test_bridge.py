@@ -3484,6 +3484,7 @@ def test_a_bot_that_answers_each_push_stops_waking_the_ship_after_three_notices(
         assert fleet.finish_tool() is None
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Answer the bot too"))
         bridge.wait_for_listening_ship()
+        fleet.wait_for_check()
         assert "pullrequestreview-6" in fleet.finish_tool()
 
 
@@ -7053,6 +7054,60 @@ def test_the_lead_hears_the_bridge_stops_a_worker_whose_pull_request_merged(flee
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged: https://github.com/acme/web/pull/42" in notice
     assert "The bridge stops web-worker-1 after the turn that does its merge steps, which frees its place." in notice and "agentfleet worker end" not in notice
+    assert "are yours" not in notice
+
+
+def test_one_missed_session_list_does_not_hand_a_running_ships_cleanup_to_the_lead(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"))
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "web-worker-1's pull request merged" in notice and "are yours" not in notice
+
+
+def start_worker_with_untold_merge(fleet, web):
+    """A worker whose pull request merges while it works, so its notice waits, and the lead's hook."""
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    start_orders_hook_before_bridge(fleet, worker).kill()
+    fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Test it again."))
+    set_pull_request_state(fleet, 42)
+    return worker, start_orders_hook_before_bridge(fleet, "s1")
+
+
+def test_a_worker_ended_before_it_hears_of_its_merge_leaves_that_to_its_lead(fleet):
+    worker, lead = start_worker_with_untold_merge(fleet, start_led_mission(fleet))
+    lead.kill()
+    with fleet.start_bridge() as bridge:
+        fleet.wait_for_check()
+        assert "web-worker-1" in [order["ship"] for order in bridge.read_fleet()["orders"]]
+        fleet.run_command("worker", "end", "web-worker-1")
+        fleet.end_turn("The tests pass.", session=worker)
+        assert fleet.read_stopped_sessions() == [worker]
+        wait_for_ship_left(bridge, worker)
+        assert "web-worker-1" not in [order["ship"] for order in bridge.read_fleet()["orders"]]
+        notice = fleet.read_order(fleet.start_orders_hook(session="s1"))
+        assert "web-worker-1 ended, so its steps for a pull request that merged or closed are yours" in notice
+        assert bridge.read_fleet()["orders"] == []
+
+
+def test_a_worker_ended_after_its_lead_heard_of_the_merge_keeps_its_untaken_notice(fleet):
+    worker, lead = start_worker_with_untold_merge(fleet, start_led_mission(fleet))
+    with fleet.start_bridge() as bridge:
+        assert "are yours" not in fleet.read_order(lead)
+        fleet.run_command("worker", "end", "web-worker-1")
+        fleet.end_turn("The tests pass.", session=worker)
+        assert fleet.read_stopped_sessions() == [worker]
+        wait_for_ship_left(bridge, worker)
+        assert [(order["ship"], order["returned"]) for order in bridge.read_fleet()["orders"]] == [("web-worker-1", True)]
 
 
 def add_worktree(repo, name):
@@ -7264,6 +7319,7 @@ def test_a_stopped_workers_open_pull_request_stays_under_its_mission(fleet, open
     with fleet.start_bridge():
         notice = fleet.read_order(lead)
     assert "web-worker-1's pull request merged" in notice and "The bridge stops" not in notice
+    assert "web-worker-1 ended, so its steps for a pull request that merged or closed are yours" in notice
 
 
 def test_you_stop_a_background_session_from_its_page_and_copy_how_to_open_it_in_a_terminal(fleet, open_page):
