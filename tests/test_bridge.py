@@ -3484,6 +3484,7 @@ def test_a_bot_that_answers_each_push_stops_waking_the_ship_after_three_notices(
         assert fleet.finish_tool() is None
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Answer the bot too"))
         bridge.wait_for_listening_ship()
+        fleet.wait_for_check()
         assert "pullrequestreview-6" in fleet.finish_tool()
 
 
