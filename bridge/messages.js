@@ -131,11 +131,24 @@ function drawStepLine(text, line) {
   });
 }
 
+function drawStepEdits(edits, card) {
+  const section = makeElement("section", { class: "step-edits", role: "status" }, card);
+  for (const edit of edits.toReversed()) {
+    const line = makeElement("p", {}, section);
+    line.append("Changed ");
+    makeAge(edit.edited_at, line, { "data-past": "" });
+    line.append(` by ${edit.ship}: ${revealHiddenCharacters(edit.reason)}`);
+  }
+  makeElement("p", { class: "hint", text: "Anything you copied before that is the old text." }, section);
+}
+
 function drawStep(card, actions, step, waiting) {
-  makeElement("p", { class: "kicker", text: `Step ${step.id}` }, card);
+  const markChanged = (title, part) => step.edits.some(({ parts }) => parts.includes(part)) ? `${title} (changed)` : title;
+  makeElement("p", { class: "kicker", text: markChanged(`Step ${step.id}`, "title") }, card);
   makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
-  drawStepText("How", step.options.how, card);
-  drawStepText("What you should see after", step.options.check, card);
+  if (step.edits.length) drawStepEdits(step.edits, card);
+  drawStepText(markChanged("How", "how"), step.options.how, card);
+  drawStepText(markChanged("What you should see after", "check"), step.options.check, card);
   if (!waiting) return;
   const line = makeElement("p", { class: "waiters" }, card);
   line.append("Waiting: ");

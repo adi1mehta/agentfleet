@@ -95,6 +95,15 @@ Why it was closed:
 {reason}
 
 Check for yourself that it's settled. If it isn't, file it again with what you found: `agentfleet step --help` shows how. If your task was waiting for it, carry on."""
+EDITED_STEP_NOTICE = """A session corrected a step you are waiting on. It is still open, and now reads, quoted:
+
+{quote}
+
+Why it changed:
+
+{reason}
+
+If the correction is wrong, run `agentfleet step edit {step_id}`. If your task or something you told the user rests on the old text, put that right."""
 MERGED_NOTICE = "Merged. Do your steps for a merge; if you already did them, say so in one line:"
 MISSION_NOTICE = "From the mission you lead. Update your plan if it changes anything; each ship that still runs cleans up after its own pull request:"
 MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `agentfleet mission end`."
@@ -698,11 +707,13 @@ def write_worker_news(rows):
 
 
 def write_step_message(step):
-    """The check you asked for by pressing Done, or the reason a session closed the step."""
+    """The check you asked for by pressing Done, or the reason a session closed or edited the step."""
     options = json.loads(step["options"])
     quote = fleet_log.quote_lines(f"{step['title']}\nHow: {options['how']}\nAfter it: {options['check']}")
     if step["outcome"] == "done":
         return CHECK_ORDER.format(quote=quote)
+    if not step["outcome"]:
+        return EDITED_STEP_NOTICE.format(quote=quote, step_id=step["step_id"], reason=fleet_log.quote_lines("\n".join(json.loads(step["reasons"]))))
     return CLOSED_STEP_NOTICE.format(quote=quote, reason=fleet_log.quote_lines(step["outcome"].removeprefix("closed: ")))
 
 
@@ -716,7 +727,7 @@ def write_tells(tells):
 
 def describe_step_order(step):
     return {
-        "id": f"step-{step['step_id']}-{step['session_id']}", "session_id": step["session_id"], "step_id": step["step_id"],
+        "id": f"{'step' if step['outcome'] else 'edit'}-{step['step_id']}-{step['session_id']}", "session_id": step["session_id"], "step_id": step["step_id"],
         "notice": step["outcome"] != "done", "ship": step["ship"], "returned": bool(step["returned"]), "text": write_step_message(step),
     }
 
@@ -732,7 +743,7 @@ def take_waiting_message(db, session_id, starting=False):
     if not starting and (fixes := fleet_log.take_fix_notice(db, session_id)):
         return {"order": write_fix_notice(fixes), "notice": "comments" if any(fix["comments"] for fix in fixes) else "fix"}
     if step := fleet_log.take_step_message(db, session_id):
-        return {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
+        return {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step" if step["outcome"] else "step_edit"})}
     if news := fleet_log.take_worker_news(db, session_id):
         return {"order": write_worker_news(news), "notice": "workers"}
     if not starting and (news := fleet_log.take_ship_notices(db, session_id)):
@@ -913,7 +924,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             status, error = (self.cancel_order(session_id, body.get("id")), None) if cancel else self.queue_order(session_id, body.get("text"), body.get("entry_id"))
             self.send_body(status, "text/plain", (error or ("ok" if status == 200 else "refused")).encode())
         elif STEP_DONE_PATH.match(self.path):
-            self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)))
+            self.finish_step(int(STEP_DONE_PATH.match(self.path).group(1)), body.get("edits"))
         elif WORKER_PATH.match(self.path):
             request_id, action = WORKER_PATH.match(self.path).groups()
             status = self.answer_worker_request(int(request_id), action == "start")
@@ -1041,10 +1052,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 fleet_log.mark_fixes_told(db, fixes, counted=False)
             db.close()
             return 200 if fixes else 409
-        if isinstance(order_id, str) and (step := re.fullmatch(r"step-(\d{1,18})-[\w-]+", order_id)):
+        if isinstance(order_id, str) and (step := re.fullmatch(r"(step|edit)-(\d{1,18})-[\w-]+", order_id)):
             db = fleet_log.open_log()
             with db:
-                told = fleet_log.mark_step_told(db, session_id, int(step.group(1)))
+                mark_told = fleet_log.mark_step_told if step.group(1) == "step" else fleet_log.mark_step_edit_told
+                told = mark_told(db, session_id, int(step.group(2)))
             db.close()
             return 200 if told else 409
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
@@ -1166,19 +1178,21 @@ class BridgeHandler(BaseHTTPRequestHandler):
         # One the bridge is stopping already leaves once that stop returns.
         return 200 if ship and ship["session_kind"] == "background" and (session_id in STOPPING or stop_quietly(session_id)) else 409
 
-    def finish_step(self, step_id):
-        """Settle a step you did; each ship waiting on it that takes orders gets one to check it."""
+    def finish_step(self, step_id, edits_shown=None):
+        """Settle a step you did, unless a session edited it since the page drew it; each ship waiting on it that takes orders gets one to check it."""
         db = fleet_log.open_log()
         with db:
             # Two clicks at once, or a session closing the step, wait for each other here.
             db.execute("BEGIN IMMEDIATE")
             step = fleet_log.find_open_step(db, step_id)
+            if step and edits_shown not in (None, len(step["edits"])):
+                step = None
             if step:
                 fleet_log.settle_step(db, step_id, "done")
                 checking = [row for row in fleet_log.list_untold_steps(db) if row["step_id"] == step_id]
         db.close()
         if not step:
-            self.send_body(409, "text/plain", b"not open")
+            self.send_body(409, "text/plain", b"not open, or edited since")
             return
         self.server.orders.add_notices(row["session_id"] for row in checking)
         self.send_json(200, {"checked_by": [row["ship"] for row in checking]})
