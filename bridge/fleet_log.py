@@ -35,7 +35,7 @@ ADDED_COLUMNS = (
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
     ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"), ("mission_members", "told_at", "REAL"),
-    ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"),
+    ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "bot_comments_sent", "INTEGER NOT NULL DEFAULT 0"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -614,7 +614,7 @@ def save_comments(db, entry_id, comments):
 
 
 def reset_comment_count(db, session_id):
-    db.execute("UPDATE entries SET comments_sent = 0 WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL", (session_id,))
+    db.execute("UPDATE entries SET comments_sent = 0, bot_comments_sent = 0 WHERE session_id = ? AND kind = 'pr' AND resolved_at IS NULL", (session_id,))
 
 
 def list_untold_comments(db, entry_id):
@@ -622,9 +622,13 @@ def list_untold_comments(db, entry_id):
     return [dict(row) for row in rows]
 
 
+def check_bots_only(comments):
+    return all(comment["from_bot"] for comment in comments)
+
+
 def check_comments_held(pull_request, comments):
-    limit = BOT_COMMENT_LIMIT if all(comment["from_bot"] for comment in comments) else COMMENT_LIMIT
-    return bool(comments) and pull_request["comments_sent"] >= limit
+    used = pull_request["comments_sent"] >= COMMENT_LIMIT or check_bots_only(comments) and pull_request["bot_comments_sent"] >= BOT_COMMENT_LIMIT
+    return bool(comments) and used
 
 
 def check_comments_settled(comments):
@@ -664,14 +668,16 @@ def list_fix_notices(db, session_id=None):
 
 
 def take_fix_notice(db, session_id):
-    """Mark what the ship is told, and keep it on the ship so the report that ends the turn says what it answers."""
+    """Mark what the ship is told, and keep it on the ship, with what the turn was told before, so the report that ends it says what it answers."""
     fixes = list_fix_notices(db, session_id).get(session_id, [])
     if fixes:
         mark_fixes_told(db, fixes, counted=True)
-        commenters = list_commenters([comment for fix in fixes for comment in fix["comments"]])
+        earlier = json.loads(read_ship(db, session_id)["fix_notice"] or "{}")
+        join_new = lambda key, found: list(dict.fromkeys([*earlier.get(key, []), *found]))
+        commenters = join_new("commenters", list_commenters([comment for fix in fixes for comment in fix["comments"]]))
         save_ship(db, session_id, fix_notice=json.dumps({
-            "pull_requests": [fix["url"] for fix in fixes], "failed": [name for fix in fixes for name in fix["failed"]],
-            "base": next((fix["base"] for fix in fixes if fix["conflict"]), None),
+            "pull_requests": join_new("pull_requests", [fix["url"] for fix in fixes]), "failed": join_new("failed", [name for fix in fixes for name in fix["failed"]]),
+            "base": next((fix["base"] for fix in fixes if fix["conflict"]), earlier.get("base")),
             **({"commenters": commenters} if commenters else {}),
         }))
     return fixes
@@ -692,7 +698,10 @@ def mark_fixes_told(db, fixes, counted):
         if fix["conflict"]:
             db.execute("UPDATE entries SET conflict_told = 1 WHERE id = ?", (fix["id"],))
         if fix["comments"]:
-            db.execute("UPDATE entries SET comments_sent = comments_sent + ? WHERE id = ?", (int(counted), fix["id"]))
+            db.execute(
+                "UPDATE entries SET comments_sent = comments_sent + ?, bot_comments_sent = bot_comments_sent + ? WHERE id = ?",
+                (int(counted), int(counted and check_bots_only(fix["comments"])), fix["id"]),
+            )
             db.executemany(
                 "UPDATE pull_request_comments SET told_at = ? WHERE entry_id = ? AND comment_id = ?",
                 [(time.time(), fix["id"], comment["comment_id"]) for comment in fix["comments"]],
@@ -878,10 +887,12 @@ def list_messages(db, ships, ended=()):
             reports.insert(0, {**describe_message(row), "update": check_update(row, reviewed)})
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
-        elif not ship or row["reviewed_at"] and (row["turn_ended"] or not check_in_turn(ship)):
-            pull_requests.append({**describe_message(row), "words": list_words(db, row), "comments_held": check_comments_held(row, list_untold_comments(db, row["id"]))})
         else:
-            unlisted.append(describe_message(row))
+            pull_request = {**describe_message(row), "comments_held": check_comments_held(row, list_untold_comments(db, row["id"]))}
+            if not ship or row["reviewed_at"] and (row["turn_ended"] or not check_in_turn(ship)):
+                pull_requests.append({**pull_request, "words": list_words(db, row)})
+            else:
+                unlisted.append(pull_request)
     return hails + list_open_steps(db) + pull_requests + reports, unlisted
 
 

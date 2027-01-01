@@ -3424,6 +3424,11 @@ def test_a_bot_that_answers_each_push_stops_waking_the_ship_after_three_notices(
     fleet.end_turn("PR 42 is up.")
     start_orders_hook_before_bridge(fleet)
     comments = []
+    for number in (7, 8, 9):
+        comments.append(write_comment(number, "kim"))
+        describe_comments(fleet, *comments)
+        with fleet.start_bridge():
+            assert f"issuecomment-{number}" in fleet.finish_tool()
     for number in (1, 2, 3):
         comments.append(write_github_review(number, "review-helper", "NONE", kind="Bot", lines=1))
         describe_comments(fleet, *comments)
@@ -3436,6 +3441,9 @@ def test_a_bot_that_answers_each_push_stops_waking_the_ship_after_three_notices(
         assert fleet.finish_tool() is None
         expect_text(page.locator("#rows .row", has_text="PR 42").locator(".pr-fix"), "New comments not sent to the ship")
         assert page.title() == "(1) Bridge"
+    describe_comments(fleet, *comments, body="Review: pending")
+    with fleet.start_bridge() as bridge:
+        assert [pull_request["comments_held"] for pull_request in bridge.read_fleet()["unlisted_pull_requests"]] == [True]
     comments.append(write_comment(5, "kim"))
     describe_comments(fleet, *comments)
     with fleet.start_bridge():
@@ -3448,6 +3456,25 @@ def test_a_bot_that_answers_each_push_stops_waking_the_ship_after_three_notices(
         fleet.send_hook(build_event("UserPromptSubmit", prompt="Answer the bot too"))
         bridge.wait_for_listening_ship()
         assert "pullrequestreview-6" in fleet.finish_tool()
+
+
+def test_a_comment_that_comes_during_a_fix_keeps_the_failed_checks_on_the_update(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    for number in (42, 43):
+        open_pull_request(fleet, number)
+    start_orders_hook_before_bridge(fleet)
+    describe_comments(fleet)
+    fleet.describe_pull_request(43, "Index refunds", headRefOid="9" * 40, baseRefName="main", statusCheckRollup=[write_check("lint", "FAILURE")])
+    with fleet.start_bridge():
+        assert "lint" in fleet.finish_tool()
+    describe_comments(fleet, write_comment(1, "kim"))
+    with fleet.start_bridge() as bridge:
+        assert "kim commented" in fleet.finish_tool()
+        fleet.end_turn("Lint fails on the runner image. I answered kim.")
+        assert read_report_options(bridge, "Lint fails on the runner image. I answered kim.") == [{
+            "pull_requests": ["https://github.com/acme/api/pull/42", "https://github.com/acme/api/pull/43"],
+            "fix": {"failed": ["lint"], "base": None, "commenters": ["kim"]},
+        }]
 
 
 def test_comments_written_before_the_bridge_could_tell_of_them_stay_untold(fleet):
