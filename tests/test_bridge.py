@@ -9983,6 +9983,22 @@ def test_a_worker_never_starts_in_another_repo_that_took_the_folder_its_clone_wo
         assert (other.parent / "acme-mobile" / ".git").exists() and str(other) not in [call["cwd"] for call in fleet.read_background_calls(0)]
 
 
+def test_a_worker_request_written_into_the_log_starts_in_no_folder_the_bridge_does_not_know(fleet):
+    start_led_mission(fleet)
+    hidden = fleet.clone_repo("web", folder=fleet.tmp_path / "elsewhere" / "web")
+    with fleet.start_bridge() as bridge:
+        bridge.read_repos()
+        mission = find_open_mission(bridge, "Sign-in pages")
+        options = {"mission": mission["id"], "github": "acme/web", "folder": str(hidden)}
+        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+            log.execute(
+                "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES ('s1', 'worker', 'Move the button.', ?, 'web', ?)",
+                (json.dumps(options), time.time()),
+            )
+        fleet.wait_for_check()
+        assert [call["cwd"] for call in fleet.read_background_calls()] == [str(fleet.tmp_path / "projects" / "web")]
+
+
 def test_a_repo_name_two_owners_share_needs_its_owner(fleet):
     fleet.open_repo("shop", "old2")
     zed = fleet.clone_repo("shop", "https://github.com/zed/shop.git", fleet.tmp_path / "team" / "shop")

@@ -2070,8 +2070,10 @@ def list_mission_folders(db, mission):
 def find_request_repo(db, request):
     """Where a requested worker runs: its folder while that is there, else its repo's clone or the folder it would be cloned into; None when neither is known."""
     options = json.loads(request["options"])
-    if options.get("folder") and check_repo_folder(options["folder"]):
-        return {"repo": options["github"], "name": request["repo"], "folder": options["folder"], "cloned": True}
+    folder = options.get("folder")
+    # Any session can write the row, so its folder counts only when the bridge knows it under the name your card shows.
+    if folder in list_used_folders(db).keys() | list_clones(db).keys() and check_repo_folder(folder) and name_repo(folder) == request["repo"]:
+        return {"repo": options.get("github"), "name": request["repo"], "folder": folder, "cloned": True}
     return find_listed_repo(db, options.get("github"))
 
 
