@@ -98,7 +98,7 @@ const describeMissionCount = count => `${count} ${count === 1 ? "mission" : "mis
 
 // Unless the reader is on a mission, it shows the one whose card is open, else the first that waits on you: one starting sorts above it.
 const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission)
-  || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions.find(entry => listWaits(entry).length) || missions[0];
+  || missions.find(entry => entry.messages.some(checkRowOpen)) || missions.find(entry => listWaits(entry).length) || missions[0];
 const findCardTop = () => findElement("card").querySelector(".current")?.getBoundingClientRect().top;
 const checkTyping = () => Boolean(document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value);
 // A mission's briefing is its own, whichever mission its lead is on now; a mission of one has its ship's.

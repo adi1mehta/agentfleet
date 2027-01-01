@@ -5847,6 +5847,7 @@ def link_pull_request(number, repo="web"):
 def start_merge_list(fleet, how=None, count=4, **states):
     """A mission whose ship at web opened `count` pull requests and whose lead filed the step that lists them, the last one first."""
     fleet.set_running_sessions(("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("SessionStart", source="startup"))
     fleet.run_command("mission", "Account pages")
     fleet.run_command("mission", "join", "Account pages", session="s2")
     numbers = range(1, count + 1)
@@ -5944,6 +5945,34 @@ def test_a_merge_step_folds_only_its_own_missions_pull_requests(fleet):
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("billing")
         assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(4), other]
+
+
+def test_filing_a_step_again_with_other_links_changes_which_rows_it_holds(fleet):
+    start_merge_list(fleet)
+    title = "Merge the account page pull requests in this order"
+    with fleet.start_bridge() as bridge:
+        assert list_pull_requests(bridge.read_fleet()) == []
+        fleet.file_step(title, how=" then ".join(map(link_pull_request, (1, 2, 3))))
+        assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(4)]
+        fleet.file_step(title, how="Ask the lead for the order")
+        assert len(list_pull_requests(bridge.read_fleet())) == 4
+
+
+def test_the_page_stays_on_the_mission_of_an_open_pull_request_a_new_step_lists(fleet, open_page):
+    start_merge_list(fleet, how="Ask the lead for the order")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current h2"), "PR 1: Change 1")
+        fleet.set_running_sessions(
+            ("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"), ("s3", "billing", "/work/projects/billing", "idle"),
+        )
+        bridge.wait_for_ship("billing")
+        fleet.leave_question("Should I bill the unused seats?", session="s3", cwd="/work/projects/billing")
+        wait_for_missions(page, "billing", "Account pages")
+        fleet.file_step("Merge the account page pull requests in this order", how=" then ".join(map(link_pull_request, range(1, 5))))
+        wait_for_titles(page, "Merge the account page pull requests in this order")
+        expect_text(page.locator(".mission-head h2"), "Account pages")
+        expect_text(page.locator("#card .current h2"), "PR 1: Change 1")
 
 
 def test_a_listed_pull_request_the_bridge_gave_up_on_keeps_its_row(fleet, open_page):
