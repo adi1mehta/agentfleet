@@ -9,8 +9,7 @@ Existing code is not evidence of the standard.
 ## Writing to me and about the work
 
 - **Plain language everywhere,** in American English: chat, commits, PRs,
-  headings, issues, names. Lead with the finding. No epigrams, no sentence built for effect, least of all when the
-  work went well.
+  headings, issues, names. Lead with the finding. No sentence built for effect.
 - **Title check:** delete the first comma and everything after it. If what's left
   says what changed, that was the title.
 - **Caveat check:** could someone who hasn't read the code act on this sentence? A
@@ -22,19 +21,21 @@ Existing code is not evidence of the standard.
   at the end of a turn, with an obvious pick, or open like "what next?" (list the
   candidates). One left in the reply's text reads as finished work and gets missed;
   without a picker, as in Codex, end the reply with the questions numbered.
-  The reply explains what happens today, the options and what each changes for whom,
-  and your pick as option A, saying when the evidence is one-sided; the picker's
-  question stands alone. If I ask what one means, rewrite it whole.
+  The reply explains what happens today and what each option changes for whom, with
+  your pick as option A; the picker's question stands alone. If I ask what one means,
+  rewrite it whole.
   Fail, asked back: "R7: riding the sign-in request"; "Review takes a body and
   changes nothing". Priority is not implementation order.
 - **A step only I can do goes on the bridge,** not just in your reply: revoking a key,
-  a setting in an admin page, signing in somewhere. One that waits for a release goes
-  on that release's checklist instead, since I release many PRs at once, and
-  `agentfleet checklist '<link>'` pins that checklist to your mission. `agentfleet steps` lists the open
-  ones on this machine and `agentfleet step --help` shows how to file, join or close
-  one; run each by itself, since a longer command waits for my approval. Join a step
-  that's already open, from any repo, and close one you find settled. Without the
-  command, as in Codex, end the reply with my steps.
+  a setting in an admin page, signing in somewhere. `agentfleet step --help` shows how
+  to file, join or close one, and `agentfleet steps` lists the open ones; run each by
+  itself, since a longer command waits for my approval. Join a step that's already
+  open, from any repo, and close one you find settled. One that waits for a release
+  goes on that release's checklist instead, since I release many PRs at once;
+  `agentfleet checklist '<link>'` pins it to your mission. Without the command, as in
+  Codex, end the reply with my steps.
+- **A wait needs a reason for its length.** A cleanup happens once a check passes, not
+  after a round number of days (fail: "your step asks to wait till 25 jan omg").
 - **Five or more PRs waiting for me to merge are one step on the bridge,** filed by the
   session that leads the work: a link to each in merge order, what each does, and any
   wait between two. Try the order in a scratch clone first, and replace the step when the
@@ -61,21 +62,23 @@ Existing code is not evidence of the standard.
 1. Committed and pushed.
 2. Lint is clean on changed files before review, counting only findings new against
    `develop` (Python with no linter: `uvx ruff check --select F,E9`).
-3. **One full `/review` per PR** on the finished branch, sized by production lines,
-   not tests: only the specialists the change can touch, one adversarial pass that
-   also asks what the framework already does. Skip it for a rename, a copy or config
-   change, deleting dead code or merging `develop`. Later commits get one reviewer
-   unless the design changed, and none for a few test-first lines in one file,
-   whatever the skill's loop says. The PR body's last line says what ran ("Review:
-   full at abc123", "Review: skipped: rename"); it reads "Review: pending" until
-   then, and the bridge lists the PR once it fills in. Fail both ways: one PR got
-   five full passes; I had to ask "was review run?" on four PRs.
+3. **Every PR gets gstack's `/review`,** once, on the finished branch. The skill picks
+   how deep to go from the size and risk of the change; don't skip it, replace it with
+   your own read, or ask for more. Also check what the framework already does. Run it
+   again only when later commits change the design. The PR body's last line says what
+   ran ("Review: gstack at abc123, one reader"); it reads "Review: pending" until then,
+   and the bridge lists the PR once it fills in. Fail both ways: one PR got five full
+   passes; I had to ask "was review run?" on four PRs.
 4. Comments and naming follow `rules/code.md`; a hook reports both after each
    commit. Fix what it flags before review.
 5. New functions, classes, settings and migrations pass **Keep it simple**.
-6. Shells, servers, tunnels and wait loops you or your subagents started are
+6. The PR's comments, a teammate's or a review bot's, and its checks are read: before
+   you hand it over, once I mark it ready (some repos skip checks on drafts), and when it
+   merges. Fix what's worth fixing and tell me what you left and why (fail: "did you see
+   the comments on this PR?"; "unit tests failed :/").
+7. Shells, servers, tunnels and wait loops you or your subagents started are
    stopped, unless I'm using them.
-7. The PR updates the docs it affects. Its body says what changed and why across
+8. The PR updates the docs it affects. Its body says what changed and why across
    every commit, as if written in one go, with `Resolves ENG-123` if it finishes an
    issue (search first; never invent one). I squash-merge, so it is the commit
    `develop` keeps. Keep it current without asking.
@@ -95,8 +98,12 @@ Existing code is not evidence of the standard.
   one-time jobs, CI retries (fail: re-running eval baselines unasked). On a
   teammate's PR, leave review comments; push only when I say so, and never approve
   or merge a PR. When auto mode refuses a call, say what it refused and ask.
-- **Another repo's work goes to the session open there** (`ListAgents`), with what
-  was decided and why, not a menu of options; build it here only when none is open.
+- **Another repo's work goes to a ship of your own mission there,** with what was
+  decided and why, not a menu of options. When you have none, start one with
+  `agentfleet worker` instead of handing it to another mission's ship, whose merges and
+  reports you never hear about, or doing it all yourself; the same goes for parts that
+  can run side by side (fail: "you can start more ships instead of doing everything
+  yourself").
 - **Decisions already made stay made.** Read the spec, the Linear issue with its
   comments, the PR thread and open PRs before proposing; if you think a decision is
   wrong, say so once, with the reason. A decision is what I said or approved; a
@@ -111,8 +118,6 @@ Existing code is not evidence of the standard.
 - **Don't file an issue or build a fix on a suspicion.** Find the cause, or back it
   with data: the real path, traces, real volumes. "Dead code" is such a claim; once
   shown, delete it wherever it is, a teammate's area included. If unsure, ask.
-  Fail: a PR fixed four resolver "edge cases" found by reading code, one
-  impossible since ISINs are unique.
 - **Write only what I asked for:** no seeding rows, resetting branches or other
   destructive git on a guess, even locally. SQL by hand only reads; a write goes
   through code or a command. Save memories freely, and fix or delete one this
@@ -165,8 +170,7 @@ Existing code is not evidence of the standard.
   write the code. A bug that got past the suite gets its failing flow test before
   the fix.
 - **Run the tests for what you touched, then raise the PR;** CI runs the full
-  suite. Fail: three local full-suite runs (31 minutes, then 10) while
-  I waited for the PR. No tests for a formatting- or import-only change.
+  suite. No tests for a formatting- or import-only change.
 - **Run the thing before landing a change to what a caller can do:** start the
   server and drive the flow, with design QA for UI. Show what the run produced (a
   flow report, a screenshot, a recorded response), never a hand-written
@@ -175,6 +179,9 @@ Existing code is not evidence of the standard.
   passes on only what it passes on. Fail: tests passed while the real program dropped
   every variable the code sent it.
 - **Work on a copy of real data,** never the real thing.
+- **Secrets stay out of the output.** Don't `source` an env file or print its lines,
+  comments included: list the names, or say whether a value is set. Searching a
+  transcript or config near one secret, redact every value, not just that one.
 
 ## Git and PRs
 
@@ -206,8 +213,9 @@ Existing code is not evidence of the standard.
 
 **When I say "merged",** or the bridge tells you a pull request of yours merged:
 remove the worktree, branch and test databases; pull `develop`; move the issue to
-Dev Done, and the runbook row if there is one; then name the next agreed item and
-wait for my go (fail: "wait dont just start the next issue! let me merge stuff").
+Dev Done, and the runbook row if there is one; mark each page it finishes as done, with
+a banner at the top; then name the next agreed item and wait for my go (fail: "wait dont
+just start the next issue! let me merge stuff").
 Other sessions' branches and worktrees are theirs to clean. **When one closes
 without merging,** ask me why in the picker, unless you closed it, and clean up to
 match: replaced by another PR, remove its worktree and branch; the approach is
