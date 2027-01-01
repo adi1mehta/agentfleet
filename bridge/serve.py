@@ -3,6 +3,7 @@
 import argparse
 import base64
 import binascii
+import calendar
 import hashlib
 import hmac
 import json
@@ -40,7 +41,13 @@ CONTENT_POLICY = (
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
 STARTED_SESSION = re.compile(r"^backgrounded · (\w+)", re.MULTILINE)
-PR_FIELDS = "state,title,body,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup"
+PR_FIELDS = "state,title,body,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup,comments,reviews"
+# What `gh pr view` leaves out of a review: whether you or a bot wrote it, its link, and how many line comments it holds.
+REVIEWS_QUERY = (
+    "query($ids: [ID!]!) { nodes(ids: $ids) { ... on PullRequestReview "
+    "{ id url state body submittedAt viewerDidAuthor authorAssociation author { __typename login } comments { totalCount } } } }"
+)
+TEAM_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 REVIEW_LINE = re.compile(r"^Review:(.*)$", re.MULTILINE)
 FAILED_CHECKS = ("FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
 RUNNING_CHECKS = ("", "PENDING", "EXPECTED")
@@ -106,6 +113,9 @@ CHECKS_NOTICE = (
     "Checks failed on {url} at commit {commit}: {checks}. Find the cause, fix it and push. If your branch is already past {commit}, "
     "first see whether its checks still fail. If the failure isn't from the code, such as a flaky test or an outage, say so in your report "
     "instead of running the checks again."
+)
+COMMENTS_NOTICE = (
+    "{names} commented on {url}:\n{links}\nRead what they wrote there, fix what is worth fixing, and say in your report what you left and why."
 )
 CONFLICT_NOTICE = "{url} conflicts with {base}. Fetch, merge the latest {base} from GitHub into your branch, resolve the conflicts, run the tests and push. Never rebase."
 
@@ -198,6 +208,39 @@ def read_pull_request(url):
         return {}
 
 
+def read_reviews(ids):
+    fields = [argument for review_id in ids for argument in ("-f", f"ids[]={review_id}")]
+    try:
+        result = subprocess.run(["gh", "api", "graphql", "-f", f"query={REVIEWS_QUERY}", *fields], capture_output=True, text=True, timeout=20)
+        return [review for review in json.loads(result.stdout)["data"]["nodes"] if review] if result.returncode == 0 else []
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return []
+
+
+def read_github_time(text):
+    return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def read_new_comments(found, seen, since):
+    """The comments and reviews GitHub lists that the log doesn't hold, each with whether its ship hears of it: your team's and review bots' do.
+    Sessions post from your account, so what it wrote doesn't count, or a ship's own reply would wake it. Nor does a bot's plain comment,
+    which is mostly an issue tracker linking back. A review whose details GitHub doesn't give now comes again with the next check."""
+    is_new = lambda item, written: item["id"] not in seen and written and read_github_time(written) >= since
+    comments = [comment for comment in found.get("comments") or [] if is_new(comment, comment["createdAt"])]
+    unread = [review["id"] for review in found.get("reviews") or [] if is_new(review, review["submittedAt"])]
+    reviews = read_reviews(unread[:100]) if unread else []
+    described = []
+    for item in comments + reviews:
+        author, from_bot = item["author"] or {}, (item["author"] or {}).get("__typename") == "Bot"
+        says_something = "comments" not in item or bool(item["body"].strip() or item["comments"]["totalCount"])
+        described.append({
+            "id": item["id"], "url": item["url"], "author": author.get("login"), "from_bot": from_bot,
+            "created_at": read_github_time(item.get("createdAt") or item["submittedAt"]),
+            "counts": bool(author) and not item["viewerDidAuthor"] and says_something and (from_bot or item["authorAssociation"] in TEAM_ASSOCIATIONS),
+        })
+    return described
+
+
 def read_review(body):
     lines = REVIEW_LINE.findall(body or "")
     return lines[-1].strip() if lines else None
@@ -220,17 +263,19 @@ def describe_pull_request(found):
 def refresh_pull_requests(db, new_only):
     """Read open pull requests from GitHub; `new_only` takes the ones under a minute old that have no title yet."""
     rows = db.execute(
-        "SELECT id, session_id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL AND (NOT ? OR (text = '' AND created_at > ?))",
+        "SELECT id, session_id, url, comments_from FROM entries WHERE kind = 'pr' AND resolved_at IS NULL AND (NOT ? OR (text = '' AND created_at > ?))",
         (new_only, time.time() - PR_POLL_SECONDS),
     ).fetchall()
     # Ask GitHub with no transaction open: hooks in every session wait on the write lock meanwhile.
     for row in rows:
         pull_request = read_pull_request(row["url"])
+        comments = read_new_comments(pull_request, fleet_log.list_seen_comments(db, row["id"]), row["comments_from"]) if pull_request.get("state") == "OPEN" else []
         with db:
             if pull_request.get("state") in ("MERGED", "CLOSED"):
                 fleet_log.close_pull_request(db, row, pull_request["state"].lower())
             elif pull_request.get("state") == "OPEN":
                 fleet_log.save_review(db, row["id"], read_review(pull_request.get("body")))
+                fleet_log.save_comments(db, row["id"], comments)
                 if pull_request.get("title"):
                     fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
 
@@ -542,7 +587,12 @@ class AnswerDesk:
 
 def write_fix_notice(fixes):
     lines = [CHECKS_NOTICE.format(url=fix["url"], commit=fix["head"][:7], checks=", ".join(fix["failed"])) for fix in fixes if fix["failed"]]
-    return "\n\n".join(lines + [CONFLICT_NOTICE.format(url=fix["url"], base=fix["base"] or "its base branch") for fix in fixes if fix["conflict"]])
+    lines += [CONFLICT_NOTICE.format(url=fix["url"], base=fix["base"] or "its base branch") for fix in fixes if fix["conflict"]]
+    return "\n\n".join(lines + [
+        COMMENTS_NOTICE.format(
+            names=fleet_log.join_names(fleet_log.list_commenters(fix["comments"])), url=fix["url"], links="\n".join(comment["url"] for comment in fix["comments"]),
+        ) for fix in fixes if fix["comments"]
+    ])
 
 
 def describe_fix_order(session_id, fixes):
@@ -865,7 +915,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if notice := fleet_log.take_notice(db, session_id):
             return {"order": write_notice(notice, fleet_log.find_led_mission(db, session_id)), "notice": "pull_request"}
         if fixes := fleet_log.take_fix_notice(db, session_id):
-            return {"order": write_fix_notice(fixes), "notice": "fix"}
+            return {"order": write_fix_notice(fixes), "notice": "comments" if any(fix["comments"] for fix in fixes) else "fix"}
         if step := fleet_log.take_step_message(db, session_id):
             return {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step"})}
         if news := fleet_log.take_worker_news(db, session_id):

@@ -619,7 +619,7 @@ function drawBridge() {
   chooseCard();
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
-  const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || checkFixesUsed(message)).length;
+  const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || checkFixesUsed(message) || message.comments_held).length;
   const shown = listMissions().filter(({ key }) => key !== STEPS_KEY && key !== ENDED_KEY);
   const counts = describeCounts(countKinds(fleet.messages)), ships = new Set(shown.flatMap(entry => entry.ships)).size;
   const size = `${ships} ${ships === 1 ? "ship" : "ships"} on ${shown.length} ${shown.length === 1 ? "mission" : "missions"}.`;

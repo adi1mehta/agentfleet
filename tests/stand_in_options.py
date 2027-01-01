@@ -187,6 +187,15 @@ def check_claude_arguments(args):
             sys.exit("The stand-in for claude only stands in for agents, stop, --bg and -p.")
 
 
+def read_looked_up_ids(args):
+    """The ids in `gh api graphql -f query=... -f ids[]=...`, the one call to `gh api` the stand-in does; GitHub looks up at most 100 at once."""
+    fields = [value.partition("=") for flag, value in zip(args[2::2], args[3::2]) if flag == "-f"]
+    ids = [value for name, _, value in fields if name == "ids[]"]
+    if len(args) % 2 or len(fields) != len(args) // 2 - 1 or [name for name, _, _ in fields].count("query") != 1 or not 0 < len(ids) <= 100:
+        sys.exit("The stand-in for gh api only looks up 1 to 100 ids with graphql.")
+    return ids
+
+
 def check_gh_arguments(args):
     if args[:1] != ["pr"]:
         sys.exit(f'unknown command "{"".join(args[:1])}" for "gh"')
