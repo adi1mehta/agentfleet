@@ -5859,6 +5859,114 @@ def start_merge_list(fleet, how=None, count=4, **states):
     fleet.file_step("Merge the account page pull requests in this order", how=how, check="All are merged")
 
 
+MERGE_STEP = "Merge the account page pull requests in this order"
+
+
+def start_waiting_pull_requests(fleet, count, **states):
+    """A mission whose ship at web opened `count` pull requests that wait on you, with no step that lists them."""
+    start_merge_list(fleet, how="Ask the lead for the order", count=count, **states)
+
+
+def take_merge_notice(fleet, **fields):
+    return wait_for_handover(fleet, "wait for the user", **fields)
+
+
+def check_no_merge_notice(fleet):
+    fleet.wait_for_check()
+    return "wait for the user" not in (fleet.finish_tool() or "")
+
+
+def write_merge_list(*numbers):
+    return " then ".join(map(link_pull_request, numbers))
+
+
+def test_a_lead_hears_once_that_five_waiting_pull_requests_need_a_merge_step(fleet):
+    start_waiting_pull_requests(fleet, 4)
+    with fleet.start_bridge():
+        fleet.start_orders_hook()
+        fleet.wait_for_check()
+        assert check_no_merge_notice(fleet)
+        open_pull_request(fleet, 5, session="s2", cwd="/work/projects/web")
+        assert check_no_merge_notice(fleet)
+        fleet.end_turn("One more is up.", session="s2", cwd="/work/projects/web")
+        told = take_merge_notice(fleet)
+        assert told.startswith(transcript.MERGE_STEP_INTRODUCTION) and "5 pull requests" in told and "file one step" in told
+        assert re.findall(r"/pull/(\d+)", told) == ["1", "2", "3", "4", "5"]
+        assert check_no_merge_notice(fleet)
+    with fleet.start_bridge():
+        fleet.start_orders_hook()
+        assert check_no_merge_notice(fleet)
+        open_pull_request(fleet, 6, session="s2", cwd="/work/projects/web")
+        fleet.end_turn("The sixth is up.", session="s2", cwd="/work/projects/web")
+        assert "/pull/6" in take_merge_notice(fleet)
+
+
+def test_a_lead_with_a_merge_step_hears_only_of_the_pull_requests_missing_from_it(fleet):
+    failing = {"headRefOid": "1" * 40, "statusCheckRollup": [write_check("lint", "FAILURE")]}
+    start_merge_list(fleet, how=write_merge_list(1, 2, 3, 4), count=5, pr_1=failing)
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET fixes_sent = 3 WHERE url = ?", (link_pull_request(1),))
+        [step] = log.execute("SELECT id FROM entries WHERE kind = 'step'").fetchone()
+    with fleet.start_bridge():
+        fleet.start_orders_hook()
+        told = take_merge_notice(fleet)
+        assert re.findall(r"/pull/(\d+)", told) == ["5"] and f"step {step}" in told and "agentfleet step edit" in told
+
+
+@pytest.mark.parametrize("close", ["list", "close", "dismiss"])
+def test_a_merge_step_keeps_the_notice_from_the_lead_also_after_it_closes(fleet, close):
+    start_merge_list(fleet, count=5)
+    with fleet.start_bridge() as bridge:
+        [step] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "step"]
+        if close == "close":
+            assert fleet.run_command("step", "close", str(step["id"]), "The order changed")[0] == 0
+        elif close == "dismiss":
+            assert bridge.dismiss([step["id"]]) == 200
+        fleet.start_orders_hook()
+        assert check_no_merge_notice(fleet)
+
+
+def test_a_mission_of_one_hears_of_its_own_pull_requests_once_their_review_is_in(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/web", "idle"))
+    fleet.describe_pull_request(5, "Change 5", body="Review: pending")
+    for number in range(1, 6):
+        open_pull_request(fleet, number, cwd="/work/projects/web")
+    fleet.end_turn("All are up.", cwd="/work/projects/web")
+    with fleet.start_bridge():
+        fleet.start_orders_hook()
+        assert check_no_merge_notice(fleet)
+        fleet.describe_pull_request(5, "Change 5")
+        open_pull_request(fleet, 6, cwd="/work/projects/web")
+        fleet.end_turn("The sixth is up.", cwd="/work/projects/web")
+        assert re.findall(r"/pull/(\d+)", take_merge_notice(fleet, cwd="/work/projects/web"))[-1] == "6"
+
+
+def test_the_merge_step_notice_waits_in_the_leads_box_until_you_take_it_back(fleet):
+    start_waiting_pull_requests(fleet, 5)
+    with fleet.start_bridge() as bridge:
+        fleet.start_orders_hook()
+        fleet.wait_for_check()
+        [notice] = bridge.read_fleet()["orders"]
+        assert notice["notice"] and notice["session_id"] == "s1" and "5 pull requests" in notice["text"]
+        assert bridge.cancel_order(notice) == 200
+        assert bridge.read_fleet()["orders"] == [] and check_no_merge_notice(fleet)
+
+
+def test_the_merge_step_notice_starts_a_stopped_lead_again_after_a_failed_start(fleet):
+    with fleet.start_bridge() as bridge:
+        folder = park_ship(fleet, bridge)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+        for number in range(1, 6):
+            open_pull_request(fleet, number, cwd="/work/projects/web")
+        fleet.end_turn("All are up.", cwd=str(folder))
+        list_resumes(fleet)
+        fleet.wait_for_check()
+        os.unlink(fleet.env["FAKE_BACKGROUND_ERROR"])
+        fleet.write_ship("s1", start_error=None)
+        calls = list_resumes(fleet, 2)
+        assert len(calls) == 2 and all(call["args"][4].startswith(transcript.MERGE_STEP_INTRODUCTION) for call in calls)
+
+
 def read_listed_parts(page):
     return [" ".join(part.split()) for part in page.locator("#card .step li").all_inner_texts()]
 

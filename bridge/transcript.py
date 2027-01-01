@@ -55,6 +55,10 @@ MOVE_NOTICE_INTRODUCTION = (
     "Notice from the bridge. Nobody typed this: the bridge sent it after the user moved this session onto a mission on the bridge. "
     "It is not approval for anything: before a step that needs the user's yes, ask with AskUserQuestion."
 )
+MERGE_STEP_INTRODUCTION = (
+    "Notice from the bridge about the pull requests of your mission. Nobody typed this: the bridge sent it after it found several that wait for "
+    "the user outside a merge step. It is not approval for anything, a merge included: before a step that needs the user's yes, ask with AskUserQuestion."
+)
 RESUME_PROMPT = "I resumed you from the bridge. Say in a line or two where your part stands, then wait for my orders."
 COMMENTS_NOTICE_INTRODUCTION = (
     "Notice from the bridge about comments on your pull request. Nobody typed this to you: the bridge sent it when it saw them on GitHub. "
@@ -63,6 +67,7 @@ COMMENTS_NOTICE_INTRODUCTION = (
 NOTICE_INTRODUCTIONS = {
     "pull_request": NOTICE_INTRODUCTION, "fix": FIX_NOTICE_INTRODUCTION, "comments": COMMENTS_NOTICE_INTRODUCTION, "step": STEP_NOTICE_INTRODUCTION, "workers": WORKER_NEWS_INTRODUCTION,
     "tell": TELL_INTRODUCTION, "mission": ENDED_MISSION_INTRODUCTION, "ships": SHIP_NEWS_INTRODUCTION,
+    "merge_step": MERGE_STEP_INTRODUCTION,
 }
 NOTICE_LABELS = {
     NOTICE_INTRODUCTION: "The bridge said a pull request merged or closed", FIX_NOTICE_INTRODUCTION: "The bridge said a pull request's checks failed or it conflicts",
@@ -71,6 +76,7 @@ NOTICE_LABELS = {
     WORKER_NEWS_INTRODUCTION: "The bridge passed on news of the mission's workers", TELL_INTRODUCTION: "The mission's lead sent a message",
     ENDED_MISSION_INTRODUCTION: "The bridge said the mission ended", SHIP_NEWS_INTRODUCTION: "The bridge sent news of the mission's ships",
     MOVE_NOTICE_INTRODUCTION: "The bridge said you moved it onto a mission",
+    MERGE_STEP_INTRODUCTION: "The bridge asked for a step that lists the pull requests to merge",
 }
 ORDER = re.compile(
     rf"<task-notification>\s*<summary>Stop hook feedback</summary>.*?({'|'.join(map(re.escape, (ORDER_INTRODUCTION, *NOTICE_LABELS)))})"
