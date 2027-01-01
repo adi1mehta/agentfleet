@@ -134,7 +134,7 @@ a.ship-link { color: var(--text); }
 .ship-chip .working-on, .ship-chip .waiting-on { max-width: 48ch; }
 .ship-chip .working-on { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .ship-chip.ended { border-style: dashed; }
-.ship-chip.ended button { min-height: 36px; margin-left: 6px; padding: 0 12px; border: 2px solid var(--edge); background: none; color: var(--text); font-weight: 700; }
+.ship-chip.ended button, .ship-start > button { min-height: 36px; margin-left: 6px; padding: 0 12px; border: 2px solid var(--edge); background: none; color: var(--text); font-weight: 700; }
 .ship-chip .changes-left { color: var(--step); }
 #reader-heading .attach { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 #reader-heading .attach code { color: var(--text); }
@@ -225,8 +225,28 @@ a.ship-link { color: var(--text); }
 .repo-choices button:disabled { color: var(--muted); }
 .repo-choices button small { display: block; font-weight: 400; }
 .ship-modes { margin-top: 8px; }
+.repo-picker { display: flex; flex-wrap: wrap; gap: 8px; }
+.repo-chip { display: inline-flex; align-items: center; max-width: 100%; min-height: 44px; border: 2px solid var(--text); background: var(--open); }
+.repo-chip span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; padding: 6px 4px 6px 14px; overflow-wrap: anywhere; }
+.repo-chip button { flex: none; width: 44px; height: 44px; border: 0; background: none; font-size: 20px; }
+.repo-chip small, .repo-search small { color: var(--muted); font-size: 14px; }
+.add-repo { min-height: 44px; padding: 0 14px; border: 2px dashed var(--line); background: var(--bg); font-weight: 700; }
+.repo-search { display: flex; flex-direction: column; border: 2px solid var(--edge); background: var(--bg); }
+#mission-form .repo-search input, #ship-form .repo-search input { min-height: 44px; padding: 0 12px; border: 0; border-bottom: 2px solid var(--edge); background: var(--bg); }
+.repo-search ul { max-height: 240px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.repo-search li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 44px; padding: 6px 12px; overflow-wrap: anywhere; cursor: pointer; }
+.repo-search li:hover { background: var(--panel); }
+.repo-search li[aria-selected="true"] { background: var(--open); }
+.repo-search .not-here { margin-left: auto; }
+.repo-search .hint:not(:empty) { padding: 8px 12px; }
+.start-error { white-space: pre-line; }
+.hint, .form-error { overflow-wrap: anywhere; }
+.start-command, .ship-chip .start-command { display: flex; flex-flow: row wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.start-command code { padding: 6px 8px; background: var(--bg); color: var(--text); overflow-wrap: anywhere; user-select: all; }
+.start-command button { min-height: 36px; padding: 0 12px; border: 2px solid var(--edge); background: none; color: var(--text); font-weight: 700; }
 .add-ship { border-style: dashed; font-weight: 700; }
-.ship-start small { max-width: 48ch; }
+.ship-start { flex-wrap: wrap; }
+.ship-start small { max-width: 56ch; overflow-wrap: anywhere; }
 .picture-drop { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 12px; border: 2px dashed var(--edge); }
 #mission-form .actions, #ship-form .actions { justify-content: flex-end; margin-top: 8px; }
 #mission-form .actions .hint { flex: 1; min-width: 220px; }

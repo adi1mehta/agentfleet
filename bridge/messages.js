@@ -275,6 +275,7 @@ function drawWorkerRequest(card, actions, request, waiting) {
   if (!waiting) return;
   const lead = findShip(request.session_id)?.name || "The lead";
   makeElement("p", { class: "hint", text: `${lead} asks for a worker at ${request.repo}. It waits for you, since ${request.options.reason}.` }, card);
+  if (request.options.error) drawStartError(request.options.error, makeElement("p", { class: "form-error", role: "alert" }, card));
   makeButton("Start", () => answerWorkerRequest(request, "start"), { class: "primary", "data-field": `start ${request.id}` }, actions);
   makeButton("Decline", () => answerWorkerRequest(request, "decline"), { "data-field": `decline ${request.id}` }, actions);
 }

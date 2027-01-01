@@ -259,13 +259,15 @@ def ask_for_worker(db, session_id, repo, task):
     if not led and fleet_log.check_mission_ending(db, session_id):
         print("Your mission ended, so no worker starts. Finish your turn.")
         return 1
-    folders = fleet_log.list_repo_folders(db)
-    if repo not in folders:
-        path = fleet_log.find_repo_folder(os.path.abspath(os.path.expanduser(repo)))
-        repo = next((name for name, folder in folders.items() if folder == path), repo)
-    if repo not in folders:
-        print(f"Claude Code hasn't run in a repo called {repo} on this machine, so no worker can start there. It has run in: {', '.join(folders)}.")
+    found = fleet_log.find_worker_repos(db, repo, os.getcwd(), led)
+    if len(found) > 1:
+        print(f"{repo} names more than one repo. Say which: {', '.join(sorted(match['repo'] or match['folder'] for match in found))}.")
         return 1
+    if not found:
+        folders = ", ".join(dict.fromkeys(fleet_log.name_repo(folder) for folder in fleet_log.list_used_folders(db)))
+        print(f"No repo called {repo} is on the user's GitHub account or among the repos Claude Code ran in, so no worker can start there. It ran in: {folders}.")
+        return 1
+    [repo] = found
     mission, refusal = fleet_log.lead_own_mission(db, session_id) if not led else (led, None)
     if refusal:
         print(refusal)
@@ -283,7 +285,7 @@ def ask_for_worker(db, session_id, repo, task):
     request = fleet_log.read_worker_request(db, request_id)
     if request["outcome"] == "started":
         fleet_log.mark_worker_request_told(db, request)
-        print(f"Starting {request['options']['name']} at {repo}. It joins the mission within seconds.")
+        print(f"Starting {request['options']['name']} at {repo['name']}. It joins the mission within seconds.")
     elif request["outcome"] == "waiting":
         print(f"The request waits for the user on the bridge, since {request['options']['reason']}. You hear at the end of a turn whether they start it.")
     elif request["outcome"] == "failed":
