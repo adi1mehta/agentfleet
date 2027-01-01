@@ -6524,6 +6524,7 @@ def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
         assert call["args"][:3] == ["--bg", "--name", "Account pages lead"]
         prompt = read_first_prompt(call)
         assert prompt.startswith("Move the account pages to the new API.\n\nYou lead the mission \"Account pages\"") and f"api ({api})" in prompt
+        assert "tell the worker to ask for it" in prompt
         bridge.wait_for_ship("Account pages lead")
         lead = next(ship for ship in bridge.read_fleet()["ships"] if ship["name"] == "Account pages lead")
         assert read_missions(bridge) == [("Account pages", lead["session_id"], [lead["session_id"]])] and lead["mission"] == mission["id"]
