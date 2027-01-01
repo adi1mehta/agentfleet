@@ -583,6 +583,12 @@ def write_text(text):
     return {"type": "text", "text": text}
 
 
+def write_update(text, *blocks, message="m1"):
+    """A message whose words Claude Code saves as thinking it shows: the real thinking comes first, in a record of its own and empty."""
+    shown = {"type": "thinking", "thinking": text, "signature": "c2ln"}
+    return write_reply({**shown, "thinking": ""}, shown, *blocks, message=message, stop_reason="tool_use", thinkingDisplay="updates", staysIfReplyIsCut=True)
+
+
 def write_tool_call(name="Bash", **tool_input):
     return {"type": "tool_use", "id": "t1", "name": name, "input": tool_input}
 
@@ -1207,7 +1213,7 @@ def test_a_pull_request_quotes_the_newest_message_its_ship_wrote_about_it(fleet)
         "**Receipts:**\n\n| Who | What they get |\n|---|---|\n| Staff | A copy of each receipt |\n\n#42 is still waiting for review."
     )
     fleet.send_hook(build_event("UserPromptSubmit", prompt="Add receipts to the email"))
-    path = fleet.write_transcript(*write_reply(write_text("Receipts go on top of #43."), write_tool_call(), message="m4", stop_reason="tool_use"))
+    path = fleet.write_transcript(*write_update("Receipts go on top of #43.", write_tool_call(), message="m4"))
     fleet.finish_tool(transcript_path=str(path))
     with fleet.start_bridge() as bridge:
         said = {pull_request["title"]: [(word["ship"], word["text"], word["created_at"]) for word in pull_request["words"]] for pull_request in list_pull_requests(bridge.read_fleet())}
@@ -2844,6 +2850,29 @@ def test_a_picker_after_another_call_in_its_message_shows_its_text(fleet, open_p
     fleet.send_hook(build_event("PreToolUse", transcript_path=str(path), tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t2"))
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         expect_text(page.locator("#card .said"), "The refund script is ready to run.")
+
+
+def test_an_answer_saved_as_shown_thinking_shows_wherever_the_ships_words_do(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    path = fleet.write_transcript(
+        write_prompt("Is PR 42 safe to merge?"), *write_update("Checking the **refund** totals.", write_text("PR 42 changes two files."), write_tool_call(command="ls")),
+        write_tool_result("ok"), *write_reply({"type": "thinking", "thinking": "Secret plan"}, write_tool_call(command="ls"), message="m2", stop_reason="tool_use"),
+        write_tool_result("ok"), *write_update("PR 42 is safe: the totals match.", message="m3"),
+    )
+    send = lambda event, **fields: fleet.send_hook(build_event(event, transcript_path=str(path), tool_name="AskUserQuestion", tool_input=PICKER, tool_use_id="t2", **fields))
+    send("PreToolUse")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        fleet.write_transcript(*write_reply({**write_tool_call("AskUserQuestion", **PICKER), "id": "t2"}, message="m3", stop_reason="tool_use", thinkingDisplay="updates"))
+        expect_text(page.locator("#card .said"), "PR 42 is safe: the totals match.")
+        assert "refund" not in page.locator("#card .said").inner_text()
+        assert list_channel(bridge.read_channel()) == [
+            ("prompt", "Is PR 42 safe to merge?"), ("note", "Checking the **refund** totals."), ("note", "PR 42 changes two files."), ("steps", 2),
+            ("reply", "PR 42 is safe: the totals match."),
+        ]
+        assert [ship["working_on"] for ship in bridge.read_fleet()["ships"]] == ["PR 42 is safe: the totals match."]
+        page.locator("#card").get_by_role("button", name="Open the conversation").click()
+        expect_text(page.locator("#conversation .reply").last, "PR 42 is safe: the totals match.")
 
 
 def test_a_picker_card_gets_its_text_once_the_transcript_has_its_message(fleet, open_page):
