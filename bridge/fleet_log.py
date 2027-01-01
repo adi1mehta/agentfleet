@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import traceback
+from collections import Counter
 
 BLOCKING_KINDS = ("question", "refusal", "picker", "permission")
 FIX_LIMIT = 3
@@ -46,6 +47,7 @@ ADDED_COLUMNS = (
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
     ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"), ("mission_members", "told_at", "REAL"),
+    ("missions", "folders", "TEXT"), ("ship_starts", "folder", "TEXT"), ("ship_starts", "prompt", "TEXT"),
     ("ships", "parked", "INTEGER"), ("ships", "start_error", "TEXT"), ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "bot_comments_sent", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "question_held", "INTEGER"),
 )
@@ -196,6 +198,27 @@ CREATE TABLE IF NOT EXISTS ship_notices (
     created_at REAL NOT NULL,
     told_at REAL
 );
+CREATE TABLE IF NOT EXISTS github_repos (
+    repo TEXT PRIMARY KEY,
+    pushed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS github_reads (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    read_at REAL,
+    problem TEXT
+);
+CREATE TABLE IF NOT EXISTS clones (
+    folder TEXT PRIMARY KEY,
+    repo TEXT,
+    changed_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS start_clones (
+    kind TEXT NOT NULL,
+    start_id INTEGER NOT NULL,
+    repo TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    PRIMARY KEY (kind, start_id, repo)
+);
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
     url TEXT NOT NULL,
@@ -279,14 +302,16 @@ def name_repo(cwd):
     return os.path.basename(os.path.dirname(path)) if name == "main" else name
 
 
-def list_repo_folders(db):
-    """Each repo a session ever ran in, with the folder a new session starts in, the last used first."""
-    repos = {}
-    for row in db.execute("SELECT cwd FROM ships WHERE cwd IS NOT NULL ORDER BY updated_at DESC"):
-        folder = find_repo_folder(row["cwd"])
-        if os.path.exists(os.path.join(folder, ".git")):
-            repos.setdefault(name_repo(folder), folder)
-    return repos
+def check_repo_folder(folder):
+    return os.path.exists(os.path.join(folder, ".git"))
+
+
+def list_used_folders(db):
+    """Each repo folder a session ever ran in that is still there, with when one last did, the last used first."""
+    used = {}
+    for row in db.execute("SELECT cwd, MAX(updated_at) AS used_at FROM ships WHERE cwd IS NOT NULL GROUP BY cwd ORDER BY used_at DESC"):
+        used.setdefault(find_repo_folder(row["cwd"]), row["used_at"])
+    return {folder: used_at for folder, used_at in used.items() if check_repo_folder(folder)}
 
 
 def save_ship(db, session_id, cwd=None, **fields):
@@ -1140,7 +1165,6 @@ def read_fleet(db):
     return {
         "ships": ships, "messages": messages, "step_pull_requests": listed, "unlisted_pull_requests": unlisted, "missions": missions, "ended_missions": ended_missions,
         "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url, json_extract(options, '$.mission') AS mission FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id")],
-        "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }
 
 
@@ -1522,13 +1546,16 @@ def add_lead_news(db, mission, text, added_at):
     add_ship_notice(db, mission["lead"], text, wakes=not unheard, mission_id=mission["id"] if unheard else None)
 
 
-def add_mission(db, name, repos, lead_folder, lead_prompt):
+def add_mission(db, name, repos, lead_prompt):
     """A mission the bridge starts: it has no lead until its lead's session starts and claims it."""
     end_unlisted_mission(db, name)
-    return db.execute(
-        "INSERT INTO missions (name, lead, repos, lead_folder, lead_prompt, started_at) VALUES (?, '', ?, ?, ?, ?)",
-        (name, json.dumps(repos), lead_folder, lead_prompt, time.time()),
+    folders = [repo["folder"] for repo in repos]
+    mission_id = db.execute(
+        "INSERT INTO missions (name, lead, repos, folders, lead_folder, lead_prompt, started_at) VALUES (?, '', ?, ?, ?, ?, ?)",
+        (name, json.dumps([repo["name"] for repo in repos]), json.dumps(folders), folders[0], lead_prompt, time.time()),
     ).lastrowid
+    add_start_clones(db, "lead", mission_id, repos)
+    return mission_id
 
 
 def take_failed_start(db, mission_id):
@@ -1592,7 +1619,7 @@ def list_starting_missions(db):
     return [
         {"id": row["id"], "name": row["name"], "lead": None, "ships": [member["session_id"] for member in db.execute(running, (row["id"],))],
          "repos": json.loads(row["repos"] or "[]"), "starting": True, "started_at": row["started_at"], "error": row["error"],
-         "prompt_saved": row["lead_prompt"] is not None}
+         "prompt_saved": row["lead_prompt"] is not None, "cloning": list_running_clones(db, "lead", row["id"])}
         for row in db.execute("SELECT * FROM missions WHERE lead = '' AND ended_at IS NULL ORDER BY id")
     ]
 
@@ -1614,15 +1641,34 @@ def find_led_open_mission(db, mission_id):
     return db.execute(MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL AND lead != ''", (mission_id,)).fetchone()
 
 
-def add_ship_start(db, mission_id, repo, words):
+def name_ship_start(db, repo):
     # A start that failed gives its number back unless a later start took a higher one, so no two ships share a name.
     names = [row["name"] for row in db.execute("SELECT name FROM ship_starts WHERE repo = ? AND error IS NULL", (repo,))]
     number = max((int(name.rsplit("-", 1)[1]) for name in names), default=0) + 1
-    name = f"{repo}-{number}"
+    return f"{repo}-{number}"
+
+
+def add_ship_start(db, mission_id, repo, words, prompt):
+    name = name_ship_start(db, repo["name"])
     start_id = db.execute(
-        "INSERT INTO ship_starts (mission_id, repo, name, words, started_at) VALUES (?, ?, ?, ?, ?)", (mission_id, repo, name, words, time.time()),
+        "INSERT INTO ship_starts (mission_id, repo, folder, name, words, prompt, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (mission_id, repo["name"], repo["folder"], name, words, prompt, time.time()),
     ).lastrowid
+    add_start_clones(db, "ship", start_id, [repo])
     return {"id": start_id, "name": name}
+
+
+def take_failed_ship_start(db, start_id):
+    """An added ship that didn't start, starting again under a free name; None for any other."""
+    start = db.execute(
+        "SELECT ship_starts.* FROM ship_starts JOIN missions ON missions.id = mission_id WHERE ship_starts.id = ? AND session_id IS NULL"
+        " AND dismissed_at IS NULL AND ship_starts.error IS NOT NULL AND prompt IS NOT NULL AND ended_at IS NULL", (start_id,),
+    ).fetchone()
+    if not start:
+        return None
+    name = name_ship_start(db, start["repo"])
+    db.execute("UPDATE ship_starts SET error = NULL, name = ?, started_at = ? WHERE id = ?", (name, time.time(), start_id))
+    return {**start, "name": name}
 
 
 def fail_ship_start(db, start_id, error):
@@ -1634,9 +1680,13 @@ def dismiss_ship_start(db, start_id):
 
 
 def list_ship_starts(db, mission_id):
-    return [dict(row) for row in db.execute(
-        "SELECT id, name, repo, error FROM ship_starts WHERE mission_id = ? AND session_id IS NULL AND dismissed_at IS NULL ORDER BY id", (mission_id,),
-    )]
+    starts = db.execute(
+        "SELECT id, 'ship' AS kind, name, repo, error, prompt IS NOT NULL AS prompt_saved FROM ship_starts"
+        " WHERE mission_id = ? AND session_id IS NULL AND dismissed_at IS NULL"
+        " UNION ALL SELECT id, 'worker', json_extract(options, '$.name'), repo, NULL, 0 FROM entries WHERE kind = 'worker' AND outcome = 'started'"
+        " AND json_extract(options, '$.mission') = ? AND id IN (SELECT start_id FROM start_clones WHERE kind = 'worker') ORDER BY 1", (mission_id, mission_id),
+    ).fetchall()
+    return [{**start, "cloning": list_running_clones(db, start["kind"], start["id"])} for start in starts]
 
 
 def claim_ship_start(db, session_id, start_id):
@@ -1865,9 +1915,135 @@ def find_day_start(now):
     return time.mktime((day.tm_year, day.tm_mon, day.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
+# Repos on GitHub and their clones on this Mac
+
+def save_github_repos(db, repos, problem):
+    """Keep GitHub's list, or the last one with why there is no newer."""
+    if repos is not None:
+        db.execute("DELETE FROM github_repos")
+        db.executemany("INSERT OR REPLACE INTO github_repos (repo, pushed_at) VALUES (?, ?)", repos)
+    db.execute(
+        "INSERT INTO github_reads (id, read_at, problem) VALUES (1, ?, ?)"
+        " ON CONFLICT (id) DO UPDATE SET read_at = COALESCE(excluded.read_at, read_at), problem = excluded.problem", (time.time() if repos is not None else None, problem),
+    )
+
+
+def read_github_state(db):
+    row = db.execute("SELECT read_at, problem FROM github_reads").fetchone()
+    return dict(row) if row else {"read_at": None, "problem": None}
+
+
+def list_clones(db):
+    return {row["folder"]: row for row in db.execute("SELECT * FROM clones")}
+
+
+def save_clones(db, found, gone=()):
+    db.executemany("INSERT OR REPLACE INTO clones (folder, repo, changed_at) VALUES (?, ?, ?)", found)
+    db.executemany("DELETE FROM clones WHERE folder = ?", [(folder,) for folder in gone])
+
+
+def choose_clone_parent(clones, owner):
+    """Where most clones of the owner are, or of anyone; `clones` holds each one's repo and folder, the last used first."""
+    # A clone named main sits in a folder named for its repo, so its neighbors are one level up.
+    places = [(repo.split("/")[0].lower(), os.path.dirname(folder.removesuffix("/main"))) for repo, folder in clones]
+    counts = Counter([place for other, place in places if other == owner.lower()] or [place for _, place in places])
+    return counts.most_common(1)[0][0] if counts else os.path.expanduser("~/projects")
+
+
+def list_repos(db):
+    """GitHub's repos, the last used first and then the last pushed to: each with its clone, or the free folder Start clones it into."""
+    listed, used = db.execute("SELECT * FROM github_repos").fetchall(), list_used_folders(db)
+    clones = [(row["repo"], folder) for folder, row in list_clones(db).items() if row["repo"] and check_repo_folder(folder)]
+    # Of several clones, a worktree made beside one comes last, then the last used wins.
+    clones.sort(key=lambda clone: (os.path.isdir(os.path.join(clone[1], ".git")), used.get(clone[1], 0)), reverse=True)
+    folders, used_at, names = {}, {}, Counter(row["repo"].split("/")[1].lower() for row in listed)
+    for repo, folder in clones:
+        folders.setdefault(repo.lower(), folder)
+        used_at[repo.lower()] = max(used_at.get(repo.lower(), 0), used.get(folder, 0))
+    repos = []
+    for row in listed:
+        owner, name = row["repo"].split("/")
+        folder = folders.get(row["repo"].lower())
+        cloned = folder is not None
+        if not cloned:
+            parent = choose_clone_parent(clones, owner)
+            folder = os.path.join(parent, name)
+            if names[name.lower()] > 1 or os.path.lexists(folder):
+                folder = os.path.join(parent, f"{owner}-{name}")
+        repos.append({
+            "repo": row["repo"], "name": name_repo(folder) if cloned else os.path.basename(folder), "folder": folder, "cloned": cloned,
+            "used_at": used_at.get(row["repo"].lower(), 0), "pushed_at": row["pushed_at"] or "",
+        })
+    return sorted(repos, key=lambda repo: (repo["used_at"], repo["pushed_at"]), reverse=True)
+
+
+def find_listed_repo(db, name):
+    return next((repo for repo in list_repos(db) if name and repo["repo"].lower() == name.lower()), None)
+
+
+def find_worker_repos(db, text, cwd, mission):
+    """The repos a lead can mean by a name, an owner/name or a path: one, none, or each of those that share the name."""
+    clones, listed = list_clones(db), list_repos(db)
+    known = [
+        {"repo": clones[folder]["repo"] if folder in clones else None, "name": name_repo(folder), "folder": folder, "cloned": True} for folder in list_used_folders(db)
+    ]
+    known += [repo for repo in listed if repo["folder"] not in {used["folder"] for used in known}]
+    if full := [repo for repo in known if (repo["repo"] or "").lower() == text.lower()]:
+        return full[:1]
+    if named := [repo for repo in known if text in (repo["name"], (repo["repo"] or "").rpartition("/")[2])]:
+        own = {find_repo_folder(cwd)} | (list_mission_folders(db, mission) if mission else set())
+        distinct = {(repo["repo"] or repo["folder"]).lower(): repo for repo in reversed(named)}
+        return [repo for repo in named if repo["folder"] in own][:1] or list(distinct.values())
+    path = os.path.join(cwd, os.path.expanduser(text))
+    # A name nobody has is no path, or it would mean the repo the lead is in.
+    if not (text.startswith(("/", "~", ".")) or os.path.exists(path)):
+        return []
+    return [repo for repo in known if repo["cloned"] and repo["folder"] == find_repo_folder(os.path.normpath(path))][:1]
+
+
+def add_start_clones(db, kind, start_id, repos):
+    db.executemany(
+        "INSERT OR REPLACE INTO start_clones (kind, start_id, repo, folder) VALUES (?, ?, ?, ?)",
+        [(kind, start_id, repo["repo"], repo["folder"]) for repo in repos if not repo["cloned"]],
+    )
+
+
+def list_start_clones(db, kind, start_id):
+    return [dict(row) for row in db.execute("SELECT repo, folder FROM start_clones WHERE kind = ? AND start_id = ? ORDER BY rowid", (kind, start_id))]
+
+
+def list_running_clones(db, kind, start_id):
+    return [clone for clone in list_start_clones(db, kind, start_id) if not check_repo_folder(clone["folder"])]
+
+
+def finish_start_clones(db, kind, start_id):
+    db.execute("DELETE FROM start_clones WHERE kind = ? AND start_id = ?", (kind, start_id))
+
+
+def check_start_open(db, kind, start_id):
+    """Whether a start still goes ahead: its mission open, and the ship not dismissed."""
+    return db.execute({
+        "lead": "SELECT 1 FROM missions WHERE id = ? AND ended_at IS NULL AND lead = ''",
+        "ship": "SELECT 1 FROM ship_starts JOIN missions ON missions.id = mission_id WHERE ship_starts.id = ? AND dismissed_at IS NULL AND ended_at IS NULL",
+        "worker": "SELECT 1 FROM entries JOIN missions ON missions.id = json_extract(options, '$.mission') WHERE entries.id = ? AND ended_at IS NULL",
+    }[kind], (start_id,)).fetchone() is not None
+
+
+def fail_cut_off_clones(db):
+    """Fail each start the last bridge stopped in the middle of, so you can try it again."""
+    for start in db.execute("SELECT kind, start_id, group_concat(repo, ' and ') AS repos FROM start_clones GROUP BY kind, start_id").fetchall():
+        if db.execute({
+            "lead": "SELECT 1 FROM missions WHERE id = ? AND error IS NULL AND lead = ''",
+            "ship": "SELECT 1 FROM ship_starts WHERE id = ? AND error IS NULL AND session_id IS NULL",
+            "worker": "SELECT 1 FROM entries WHERE id = ? AND outcome = 'started'",
+        }[start["kind"]], (start["start_id"],)).fetchone():
+            fail_session_start(db, start["kind"], start["start_id"], f"The bridge stopped while it cloned {start['repos']}. Start it again to carry on.")
+
+
 # Workers a mission's lead asks for
 
 MAX_WORKERS = 4
+GONE_REPO = "{repo} is no longer on this Mac, and GitHub doesn't list it"
 # A worker the bridge started counts toward the limit before its session reaches the hooks, for as long as a start can take.
 LAUNCH_SECONDS = 120
 
@@ -1875,7 +2051,7 @@ LAUNCH_SECONDS = 120
 def add_worker_request(db, session_id, mission_id, repo, task):
     return db.execute(
         "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'worker', ?, ?, ?, ?)",
-        (session_id, task, json.dumps({"mission": mission_id}), repo, time.time()),
+        (session_id, task, json.dumps({"mission": mission_id, "github": repo["repo"], "folder": repo["folder"] if repo["cloned"] else None}), repo["name"], time.time()),
     ).lastrowid
 
 
@@ -1884,11 +2060,21 @@ def read_worker_request(db, request_id):
     return row and {**row, "options": json.loads(row["options"])}
 
 
-def list_mission_repos(db, mission):
+def list_mission_folders(db, mission):
     running = db.execute(
-        "SELECT repo FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left' AND repo IS NOT NULL", (mission["id"],),
+        "SELECT cwd FROM mission_members JOIN ships USING (session_id) WHERE mission_id = ? AND status != 'left' AND cwd IS NOT NULL", (mission["id"],),
     )
-    return set(json.loads(mission["repos"] or "[]")) | {row["repo"] for row in running}
+    return set(json.loads(mission["folders"] or "[]")) | {find_repo_folder(row["cwd"]) for row in running}
+
+
+def find_request_repo(db, request):
+    """Where a requested worker runs: its folder while that is there, else its repo's clone or the folder it would be cloned into; None when neither is known."""
+    options = json.loads(request["options"])
+    folder = options.get("folder")
+    # Any session can write the row, so its folder counts only when the bridge knows it under the name your card shows.
+    if folder in list_used_folders(db).keys() | list_clones(db).keys() and check_repo_folder(folder) and name_repo(folder) == request["repo"]:
+        return {"repo": options.get("github"), "name": request["repo"], "folder": folder, "cloned": True}
+    return find_listed_repo(db, options.get("github"))
 
 
 def count_lead_workers(db, lead):
@@ -1898,7 +2084,8 @@ def count_lead_workers(db, lead):
         " WHERE entries.session_id = ? AND ships.status != 'left'", (lead,),
     ).fetchone()[0]
     starting = db.execute(
-        "SELECT COUNT(*) FROM entries WHERE kind = 'worker' AND outcome = 'started' AND session_id = ? AND resolved_at > ?"
+        "SELECT COUNT(*) FROM entries WHERE kind = 'worker' AND outcome = 'started' AND session_id = ?"
+        " AND (resolved_at > ? OR id IN (SELECT start_id FROM start_clones WHERE kind = 'worker'))"
         " AND id NOT IN (SELECT request_id FROM workers)", (lead, time.time() - LAUNCH_SECONDS),
     ).fetchone()[0]
     return running + starting
@@ -1910,7 +2097,7 @@ def start_worker_request(db, request, mission, folder):
         "SELECT COUNT(*) FROM entries WHERE kind = 'worker' AND json_extract(options, '$.name') IS NOT NULL AND repo = ? AND json_extract(options, '$.mission') = ?",
         (request["repo"], mission["id"]),
     ).fetchone()[0] + 1
-    name = f"{request['repo']}-worker-{number}"
+    name = json.loads(request["options"]).get("name") or f"{request['repo']}-worker-{number}"
     db.execute(
         "UPDATE entries SET resolved_at = ?, outcome = 'started', options = json_set(options, '$.name', ?) WHERE id = ?", (time.time(), name, request["id"]),
     )
@@ -1919,21 +2106,24 @@ def start_worker_request(db, request, mission, folder):
 
 def decide_worker_requests(db):
     """Start what leads asked for within the limits and leave the rest to you as cards; return the workers to start."""
-    folders, starting = list_repo_folders(db), []
+    starting = []
     for request in db.execute("SELECT * FROM entries WHERE kind = 'worker' AND outcome IS NULL AND resolved_at IS NULL ORDER BY id").fetchall():
         mission = db.execute(
             MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL AND lead = ?", (json.loads(request["options"]).get("mission"), request["session_id"]),
         ).fetchone()
         if mission and not check_ship_running(db, mission["lead"]):
             continue
-        if not mission or request["repo"] not in folders:
-            fail_worker_request(db, request["id"], "its mission ended" if not mission else f"no session has run in {request['repo']} on this machine")
-        elif request["repo"] not in list_mission_repos(db, mission):
+        repo = find_request_repo(db, request)
+        if not mission or not repo:
+            fail_worker_request(db, request["id"], "its mission ended" if not mission else GONE_REPO.format(repo=request["repo"]))
+        elif not repo["cloned"]:
+            hold_worker_request(db, request["id"], f"{repo['repo']} isn't on this Mac, and Start clones it to {repo['folder']}")
+        elif repo["folder"] not in list_mission_folders(db, mission) and request["repo"] not in (json.loads(mission["repos"] or "[]") if mission["folders"] is None else ()):
             hold_worker_request(db, request["id"], f"{request['repo']} isn't one of the mission's repos")
         elif count_lead_workers(db, mission["lead"]) >= MAX_WORKERS:
             hold_worker_request(db, request["id"], f"{MAX_WORKERS} workers this lead asked for already run")
         else:
-            starting.append(start_worker_request(db, request, mission, folders[request["repo"]]))
+            starting.append(start_worker_request(db, request, mission, repo["folder"]))
     return starting
 
 
@@ -1942,6 +2132,12 @@ def hold_worker_request(db, request_id, reason):
 
 
 def fail_worker_request(db, request_id, error):
+    # One you pressed Start for that needed a clone comes back to you, since only you can trust the new folder or start it again.
+    if list_start_clones(db, "worker", request_id) and check_start_open(db, "worker", request_id):
+        db.execute(
+            "UPDATE entries SET resolved_at = NULL, outcome = 'waiting', told_at = NULL, options = json_set(options, '$.error', ?) WHERE id = ?", (error, request_id),
+        )
+        return
     db.execute(
         "UPDATE entries SET resolved_at = ?, outcome = 'failed', told_at = NULL, options = json_set(options, '$.error', ?) WHERE id = ?",
         (time.time(), error, request_id),
@@ -1967,7 +2163,8 @@ def list_worker_news(db, session_id=None):
     listening = "ships.orders_hook IS NOT NULL AND ships.status != 'left' AND (? IS NULL OR ships.session_id = ?)"
     requests = db.execute(
         "SELECT entries.id, entries.session_id, 'request' AS kind, entries.text, entries.repo, entries.outcome, entries.options FROM entries"
-        f" JOIN ships USING (session_id) WHERE kind = 'worker' AND resolved_at IS NOT NULL AND told_at IS NULL AND {listening}", (session_id, session_id),
+        f" JOIN ships USING (session_id) WHERE kind = 'worker' AND resolved_at IS NOT NULL AND told_at IS NULL AND {listening}"
+        " AND NOT (outcome = 'started' AND entries.id IN (SELECT start_id FROM start_clones WHERE kind = 'worker'))", (session_id, session_id),
     ).fetchall()
     reports = db.execute(
         "SELECT entries.id, missions.lead AS session_id, 'report' AS kind, entries.text, COALESCE(workers.name, substr(entries.session_id, 1, 8)) AS worker"
@@ -2024,11 +2221,13 @@ def answer_worker_request(db, request_id, start):
         db.execute("UPDATE entries SET resolved_at = ?, outcome = 'declined' WHERE id = ?", (time.time(), request_id))
         return True
     mission = db.execute(MISSION_QUERY + " WHERE missions.id = ? AND ended_at IS NULL", (json.loads(request["options"]).get("mission"),)).fetchone()
-    folder = list_repo_folders(db).get(request["repo"])
-    if not (mission and folder):
-        fail_worker_request(db, request_id, "its mission ended" if not mission else f"no session has run in {request['repo']} on this machine")
+    repo = find_request_repo(db, request)
+    if not (mission and repo):
+        fail_worker_request(db, request_id, "its mission ended" if not mission else GONE_REPO.format(repo=request["repo"]))
         return None
-    return start_worker_request(db, request, mission, folder)
+    db.execute("UPDATE entries SET options = json_remove(options, '$.error') WHERE id = ?", (request_id,))
+    add_start_clones(db, "worker", request_id, [repo])
+    return start_worker_request(db, request, mission, repo["folder"])
 
 
 def mark_session_ending(db, session_id):

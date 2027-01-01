@@ -1,15 +1,12 @@
-const shipForm = { mission: null, mode: "start", repo: "", what: "", session: "", pictures: [], notice: "", sending: false, saving: 0 };
+const shipRepo = { picked: [], limit: 1, redraw: () => drawShipForm(), next: () => findElement("ship-what") };
+const shipForm = { mission: null, mode: "start", what: "", session: "", pictures: [], notice: "", sending: false, saving: 0 };
 
 function openShipForm(mission) {
-  Object.assign(shipForm, { mission, mode: "start", repo: "", what: "", session: "", pictures: [], notice: "", sending: false });
+  Object.assign(shipForm, { mission, mode: "start", what: "", session: "", pictures: [], notice: "", sending: false });
+  Object.assign(shipRepo, { picked: [], searching: false });
   drawShipForm();
   findElement("ship-form").showModal();
-}
-
-/** The repos the mission's ships run in first, then the others Claude Code has run in. */
-function listShipRepos(mission) {
-  const own = new Set(mission.ships.map(findShip).filter(Boolean).map(({ repo }) => repo));
-  return [...fleet.repos].sort((a, b) => own.has(b.name) - own.has(a.name));
+  loadRepos(findElement("ship-form"), drawShipForm);
 }
 
 /** Why a session can't come: its mission would be left without its lead, or a worker without the lead it reports to. */
@@ -21,7 +18,7 @@ function describeBringRefusal(ship, mission) {
 }
 
 async function sendShipForm() {
-  const { mission, mode, repo, what, session, pictures } = shipForm;
+  const { mission, mode, what, session, pictures } = shipForm, [repo] = shipRepo.picked;
   if (mode === "start" ? !repo || !what.trim() : !session) {
     shipForm.notice = mode === "start" ? "Pick a repo and say what it should do." : "Pick a session to bring.";
     drawShipForm();
@@ -46,11 +43,8 @@ async function sendShipForm() {
 function drawShipChoices(parent) {
   const { mission, mode } = shipForm;
   if (mode === "start") {
-    makeElement("p", { id: "ship-repos", class: "label", text: "Repo" }, parent);
-    const choices = makeElement("div", { class: "repo-choices", role: "group", "aria-labelledby": "ship-repos" }, parent);
-    for (const { name, folder } of listShipRepos(mission)) {
-      makeButton(name, () => { shipForm.repo = folder; drawShipForm(); }, { "aria-pressed": String(shipForm.repo === folder), title: folder }, choices);
-    }
+    makeElement("p", { class: "label", text: "Repo" }, parent);
+    drawRepoPicker(shipRepo, "Repo", parent);
     makeElement("label", { for: "ship-what", text: "What it should do" }, parent);
     const what = makeElement("textarea", { id: "ship-what", class: "typed", rows: 4, "data-field": "ship-what" }, parent);
     what.value = shipForm.what;
@@ -97,17 +91,21 @@ function drawShipForm() {
 /** The ships you added that haven't joined yet, then Add a ship, at the end of an open mission's chips or a mission of one's. */
 function drawShipStarts(mission, chips) {
   for (const start of mission.starting_ships) {
-    const chip = makeElement("div", { class: "ship-chip ship-start", "data-field": `start ${start.id}` }, chips);
+    const chip = makeElement("div", { class: "ship-chip ship-start" }, chips);
     const text = makeElement("span", {}, chip);
     makeElement("b", { text: start.name }, text);
-    makeElement("small", { text: start.error || `Starting in ${start.repo}` }, text);
-    makeButton("Dismiss", () => dismissShipStart(start), { "aria-label": `Dismiss ${start.name}` }, chip);
+    const status = makeElement("small", {}, text);
+    if (start.error) drawStartError(start.error, status);
+    else status.textContent = start.cloning.length ? describeClones(start.cloning) : `Starting in ${start.repo}`;
+    if (start.kind === "worker") continue;
+    if (start.error && start.prompt_saved) makeButton("Try again", () => changeShipStart(start, "retry"), { "aria-label": `Try again to start ${start.name}`, "data-field": `retry start ${start.id}` }, chip);
+    makeButton("Dismiss", () => changeShipStart(start, "dismiss"), { "aria-label": `Dismiss ${start.name}`, "data-field": `dismiss start ${start.id}` }, chip);
   }
   makeButton("Add a ship", () => openShipForm(mission), { class: "ship-chip add-ship", "data-field": "add-ship" }, chips);
 }
 
-async function dismissShipStart(start) {
-  await callBridge(`/api/ship-starts/${start.id}/dismiss`, {}).catch(() => null);
+async function changeShipStart(start, change) {
+  await callBridge(`/api/ship-starts/${start.id}/${change}`, {}).catch(() => null);
   await refreshBridge();
 }
 

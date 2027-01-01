@@ -196,6 +196,28 @@ def read_looked_up_ids(args):
     return ids
 
 
+def check_gh_repo_list(args):
+    """The one REST call the stand-in does: every page of `gh api user/repos`, as one array of pages."""
+    options = sorted(arg for arg in args[1:] if arg.startswith("-"))
+    if "--slurp" in options and "--paginate" not in options:
+        sys.exit("`--paginate` required when passing `--slurp`")
+    if unknown := [option for option in options if option not in ("--paginate", "--slurp")]:
+        sys.exit(f"unknown flag: {unknown[0]}")
+    if options != ["--paginate", "--slurp"] or [arg for arg in args[1:] if not arg.startswith("-")] != ["user/repos?per_page=100"]:
+        sys.exit("The stand-in for gh api only lists every page of user/repos, with --paginate and --slurp.")
+
+
+def read_gh_clone(args):
+    """The repo and folder of `gh repo clone <owner/name> <folder>`."""
+    if unknown := next((arg for arg in args[2:] if arg.startswith("-")), None):
+        sys.exit(f"unknown flag: {unknown}")
+    if not args[2:]:
+        sys.exit("cannot clone: repository argument required")
+    if len(args) != 4:
+        sys.exit("The stand-in for gh repo clone takes a repo and a folder.")
+    return args[2:]
+
+
 def check_gh_arguments(args):
     if args[:1] != ["pr"]:
         sys.exit(f'unknown command "{"".join(args[:1])}" for "gh"')

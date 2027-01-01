@@ -547,7 +547,8 @@ function drawMissionPage(card, entry) {
   makeElement("p", { class: "kicker", text: kind }, page);
   makeElement("h2", { text: entry.name }, page);
   makeElement("p", { class: "hint", text: describeMissionLine(entry) }, page);
-  if (entry.mission?.error) makeElement("p", { class: "form-error", role: "alert", text: entry.mission.error }, page);
+  if (entry.mission?.error) drawStartError(entry.mission.error, makeElement("p", { class: "form-error", role: "alert" }, page));
+  else if (entry.mission?.cloning?.length) makeElement("p", { class: "hint", text: `${describeClones(entry.mission.cloning)}. The bridge starts the lead once that is done.` }, page);
   else if (entry.mission?.starting) makeElement("p", { class: "hint", text: "The bridge is starting its lead in the background. It joins the strip within seconds." }, page);
   const counts = describeCounts(countKinds(listWaits(entry)));
   makeElement("h3", { text: counts ? `Waits on you: ${counts}, listed on the left` : "Nothing waits on you" }, page);

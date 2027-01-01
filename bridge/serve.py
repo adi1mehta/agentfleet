@@ -21,11 +21,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import briefings
 import fleet_log
+import repos
 import transcript
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
 PAGE_FILES = (
-    "index.html", "bridge.css", "page.js", "strip.js", "messages.js", "pull-requests.js", "conversation.js", "orders.js", "new-mission.js", "add-ship.js",
+    "index.html", "bridge.css", "page.js", "strip.js", "messages.js", "pull-requests.js", "conversation.js", "orders.js", "repo-picker.js", "new-mission.js", "add-ship.js",
     "bridge.js", "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
     "art/sky.png", "art/ships.png", "art/icons.png",
@@ -64,7 +65,7 @@ STEP_DONE_PATH = re.compile(r"^/api/steps/(\d{1,15})/done$")
 WORKER_PATH = re.compile(r"^/api/workers/(\d{1,15})/(start|decline)$")
 MISSION_PATH = re.compile(r"^/api/missions/(\d{1,15})/(end|briefing|retry)$")
 SHIPS_PATH = re.compile(r"^/api/(?:missions/(\d{1,15})|ships/([\w-]+))/ships$")
-SHIP_START_PATH = re.compile(r"^/api/ship-starts/(\d{1,15})/dismiss$")
+SHIP_START_PATH = re.compile(r"^/api/ship-starts/(\d{1,15})/(dismiss|retry)$")
 PICTURE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 PICTURE_EXTENSIONS = {extension: kind for kind, extension in PICTURE_TYPES.items()}
 ATTACHMENT_NAME = re.compile(rf"[0-9a-f]{{24}}(?:{'|'.join(map(re.escape, PICTURE_EXTENSIONS))})")
@@ -337,6 +338,7 @@ def refresh_fleet(orders, new_pull_requests_only):
     with db:
         refresh_ships(db)
     fill_picker_texts(db)
+    repos.refresh_clones(db)
     refresh_pull_requests(db, new_pull_requests_only)
     decide_workers(db)
     stop_ending_sessions(db)
@@ -404,9 +406,10 @@ def save_attachment(content_type, data):
     return path
 
 
-def write_lead_prompt(what, name, folders, attachments):
-    repos = [f"{repo} ({folder})" for repo, folder in folders.items()]
-    return attach_screenshots(LEAD_PROMPT.format(what=what, name=name, repos=", ".join(repos[:-1]) + " and " + repos[-1] if len(repos) > 1 else repos[0]), attachments)
+def write_lead_prompt(what, name, picked, attachments):
+    names = [repo["name"] for repo in picked]
+    places = [f"{repo['repo'] if names.count(repo['name']) > 1 else repo['name']} ({repo['folder']})" for repo in picked]
+    return attach_screenshots(LEAD_PROMPT.format(what=what, name=name, repos=", ".join(places[:-1]) + " and " + places[-1] if len(places) > 1 else places[0]), attachments)
 
 
 def attach_screenshots(prompt, attachments):
@@ -425,7 +428,17 @@ def launch_session(command, folder):
 
 def start_session(kind, start_id, name, folder, prompt):
     """Start a session in the background for a mission, an added ship or a worker request, and save the id that ties it to it."""
-    printed, error = launch_session(["claude", "--bg", "--name", name, "--", prompt], folder)
+    printed, error = "", repos.clone_missing_repos(kind, start_id)
+    if not error:
+        db = fleet_log.open_log()
+        still_open = fleet_log.check_start_open(db, kind, start_id)
+        if not still_open:
+            with db:
+                fleet_log.finish_start_clones(db, kind, start_id)
+        db.close()
+        if not still_open:
+            return
+        printed, error = launch_session(["claude", "--bg", "--name", name, "--", prompt], folder)
     # The session runs with the variables of a process Claude Code already had, not the bridge's, so only the id printed here tells it apart.
     started = STARTED_SESSION.search(printed)
     if not error and not started:
@@ -433,8 +446,9 @@ def start_session(kind, start_id, name, folder, prompt):
     db = fleet_log.open_log()
     with db:
         if error:
-            fleet_log.fail_session_start(db, kind, start_id, error)
+            fleet_log.fail_session_start(db, kind, start_id, repos.explain_start_error(error, folder, "Start" if kind == "worker" else "Try again"))
         else:
+            fleet_log.finish_start_clones(db, kind, start_id)
             fleet_log.save_session_start(db, started.group(1), kind, start_id)
             fleet_log.claim_started_sessions(db)
     db.close()
@@ -863,6 +877,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 self.send_body(200, CONTENT_TYPES[os.path.splitext(name)[1]], page.read())
         elif self.path == "/api/fleet":
             self.send_fleet()
+        elif self.path == "/api/repos":
+            self.send_repos()
         elif MESSAGES_PATH.match(self.path):
             self.send_messages(*MESSAGES_PATH.match(self.path).groups())
         elif ATTACHMENT_PATH.match(self.path):
@@ -882,7 +898,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], step_pull_requests=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], repos=[], checklists=[])
+            state.update(messages=[], step_pull_requests=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], checklists=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
@@ -893,6 +909,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
         for ship in state["ships"]:
             ship["listening"] = ship["parked"] or self.server.orders.check_listening(ship["session_id"])
         self.send_json(200, state)
+
+    def send_repos(self):
+        """What the forms offer, from the log; asking also has GitHub's list read again in the background."""
+        if not self.check_key():
+            self.send_body(403, "text/plain", b"pair this browser: restart the bridge and it opens its pairing link")
+            return
+        self.server.repos.ask_read()
+        reading = self.server.repos.reading
+        db = fleet_log.open_log()
+        found = {"repos": fleet_log.list_repos(db), "reading": reading, **fleet_log.read_github_state(db)}
+        db.close()
+        self.send_json(200, found)
 
     def send_messages(self, session_id, direction, offset):
         if not self.check_key():
@@ -971,11 +999,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             add = self.bring_ship if "session_id" in body else self.add_ship
             add(mission_id and int(mission_id), lead, body)
         elif SHIP_START_PATH.match(self.path):
-            db = fleet_log.open_log()
-            with db:
-                dismissed = fleet_log.dismiss_ship_start(db, int(SHIP_START_PATH.match(self.path).group(1)))
-            db.close()
-            self.send_body(200 if dismissed else 409, "text/plain", b"dismissed" if dismissed else b"not starting")
+            self.change_ship_start(*SHIP_START_PATH.match(self.path).groups())
         elif SHIP_ACTION_PATH.match(self.path) and SHIP_ACTION_PATH.match(self.path).group(2) == "stop":
             status = self.stop_ship(SHIP_ACTION_PATH.match(self.path).group(1))
             self.send_body(status, "text/plain", b"stopped" if status == 200 else b"not a running background session")
@@ -1100,29 +1124,29 @@ class BridgeHandler(BaseHTTPRequestHandler):
         return 200 if self.server.orders.remove_order(session_id, order_id) else 409
 
     def start_mission(self, body):
-        name, what, repos, attachments = (body.get(key) for key in ("name", "what", "repos", "attachments"))
+        name, what, names, attachments = (body.get(key) for key in ("name", "what", "repos", "attachments"))
         db = fleet_log.open_log()
-        known = {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
+        listed = {repo["repo"]: repo for repo in fleet_log.list_repos(db)}
         valid = (
             isinstance(name, str) and 0 < len(name.strip()) <= 200 and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
-            and isinstance(repos, list) and repos and all(isinstance(repo, str) and repo in known for repo in repos)
+            and isinstance(names, list) and names and all(isinstance(repo, str) and repo in listed for repo in names)
             and isinstance(attachments or [], list) and all(isinstance(path, str) and check_attachment(path) for path in attachments or [])
         )
         if not valid:
             db.close()
             self.send_body(400, "text/plain", b"bad request")
             return
-        name, folders = name.strip(), {known[repo]: repo for repo in dict.fromkeys(repos)}
-        prompt, folder = write_lead_prompt(what.strip(), name, folders, attachments or []), next(iter(folders.values()))
+        name, picked = name.strip(), [listed[repo] for repo in dict.fromkeys(names)]
+        prompt = write_lead_prompt(what.strip(), name, picked, attachments or [])
         try:
             with db:
-                mission_id = fleet_log.add_mission(db, name, list(folders), folder, prompt)
+                mission_id = fleet_log.add_mission(db, name, picked, prompt)
         except sqlite3.IntegrityError:
             self.send_body(409, "text/plain", b"a mission by that name is open")
             return
         finally:
             db.close()
-        threading.Thread(target=start_session, args=("lead", mission_id, f"{name} lead", folder, prompt), daemon=True).start()
+        threading.Thread(target=start_session, args=("lead", mission_id, f"{name} lead", picked[0]["folder"], prompt), daemon=True).start()
         self.send_json(200, {"id": mission_id})
 
     def change_mission(self, mission_id, change):
@@ -1156,11 +1180,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
         return mission, refusal
 
     def add_ship(self, mission_id, lead, body):
-        repo, what, attachments = (body.get(key) for key in ("repo", "what", "attachments"))
+        name, what, attachments = (body.get(key) for key in ("repo", "what", "attachments"))
         db = fleet_log.open_log()
-        known = {folder: repo for repo, folder in fleet_log.list_repo_folders(db).items()}
+        repo = fleet_log.find_listed_repo(db, name) if isinstance(name, str) else None
         valid = (
-            isinstance(repo, str) and repo in known and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
+            repo and isinstance(what, str) and 0 < len(what.strip()) <= 50_000
             and isinstance(attachments or [], list) and all(isinstance(path, str) and check_attachment(path) for path in attachments or [])
         )
         if not valid:
@@ -1171,14 +1195,25 @@ class BridgeHandler(BaseHTTPRequestHandler):
             # Two ships added at once would both read the last name, or find no mission, before either takes its own.
             db.execute("BEGIN IMMEDIATE")
             mission, refusal = self.find_ships_mission(db, mission_id, lead)
-            start = mission and fleet_log.add_ship_start(db, mission["id"], known[repo], what.strip())
+            if mission:
+                prompt = attach_screenshots(SHIP_PROMPT.format(what=what.strip(), mission=mission["name"], lead=mission["lead_name"]), attachments or [])
+                start = fleet_log.add_ship_start(db, mission["id"], repo, what.strip(), prompt)
         db.close()
         if refusal:
             self.send_body(409, "text/plain", refusal.encode())
             return
-        prompt = attach_screenshots(SHIP_PROMPT.format(what=what.strip(), mission=mission["name"], lead=mission["lead_name"]), attachments or [])
-        threading.Thread(target=start_session, args=("ship", start["id"], start["name"], repo, prompt), daemon=True).start()
+        threading.Thread(target=start_session, args=("ship", start["id"], start["name"], repo["folder"], prompt), daemon=True).start()
         self.send_json(200, start)
+
+    def change_ship_start(self, start_id, change):
+        db = fleet_log.open_log()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            changed = (fleet_log.take_failed_ship_start if change == "retry" else fleet_log.dismiss_ship_start)(db, int(start_id))
+        db.close()
+        if changed and change == "retry":
+            threading.Thread(target=start_session, args=("ship", changed["id"], changed["name"], changed["folder"], changed["prompt"]), daemon=True).start()
+        self.send_body(200 if changed else 409, "text/plain", b"ok" if changed else b"not a ship start that waits")
 
     def bring_ship(self, mission_id, lead, body):
         session_id = body["session_id"]
@@ -1296,9 +1331,15 @@ def main():
     port = arguments.port
     # Hooks find no bridge until the first check is done, so none waits past its timeout for a notice it then loses.
     orders = OrderDesk()
+    db = fleet_log.open_log()
+    with db:
+        fleet_log.fail_cut_off_clones(db)
+    db.close()
     refresh_fleet(orders, new_pull_requests_only=False)
     server = BridgeServer(("127.0.0.1", port), BridgeHandler)
     server.desk, server.orders, server.briefings, server.start_id = AnswerDesk(), orders, BriefingDesk(), secrets.token_hex(8)
+    server.repos = repos.RepoReader()
+    threading.Thread(target=server.repos.read_forever, daemon=True).start()
     threading.Thread(target=poll_forever, args=(orders, arguments.check_seconds), daemon=True).start()
     threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
     link = f"http://127.0.0.1:{port}/#pair={server.desk.pairing_code}"

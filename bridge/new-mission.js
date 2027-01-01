@@ -1,4 +1,5 @@
-const missionForm = { what: "", name: "", named: false, repos: [], pictures: [], notice: "", sending: false, saving: 0 };
+const missionForm = { what: "", name: "", named: false, pictures: [], notice: "", sending: false, saving: 0 };
+const missionRepos = { picked: [], limit: Infinity, redraw: () => drawMissionForm(), next: () => null };
 
 /** A mission's name from the first words of what it's for, until you type one yourself. */
 function suggestMissionName(what) {
@@ -7,14 +8,16 @@ function suggestMissionName(what) {
 }
 
 function openMissionForm() {
-  Object.assign(missionForm, { what: "", name: "", named: false, repos: [], pictures: [], notice: "", sending: false });
+  Object.assign(missionForm, { what: "", name: "", named: false, pictures: [], notice: "", sending: false });
+  Object.assign(missionRepos, { picked: [], searching: false });
   drawMissionForm();
   findElement("mission-form").showModal();
   findElement("mission-what").focus();
+  loadRepos(findElement("mission-form"), drawMissionForm);
 }
 
 async function startMission() {
-  const { what, name, repos, pictures } = missionForm;
+  const { what, name, pictures } = missionForm, repos = missionRepos.picked;
   if (!what.trim() || !name.trim() || !repos.length) {
     missionForm.notice = "Say what it's for, give it a name and pick at least one repo.";
     drawMissionForm();
@@ -37,18 +40,6 @@ async function startMission() {
   pickMission(`m${id}`);
 }
 
-function drawRepoChoices(parent) {
-  const choices = makeElement("div", { class: "repo-choices", role: "group", "aria-labelledby": "mission-repos" }, parent);
-  for (const { name, folder } of fleet.repos) {
-    const picked = missionForm.repos.indexOf(folder);
-    makeButton(picked === 0 ? `${name}, the lead starts here` : name, () => {
-      missionForm.repos = picked < 0 ? [...missionForm.repos, folder] : missionForm.repos.filter(repo => repo !== folder);
-      drawMissionForm();
-    }, { "aria-pressed": String(picked >= 0), title: folder, "data-field": `repo ${folder}` }, choices);
-  }
-  if (!fleet.repos.length) makeElement("p", { class: "hint", text: "No repo yet: open Claude Code in one from a terminal first." }, parent);
-}
-
 function drawMissionForm() {
   const form = findElement("mission-form"), focused = document.activeElement?.id;
   form.replaceChildren();
@@ -64,10 +55,9 @@ function drawMissionForm() {
     if (!missionForm.named) findElement("mission-name").value = missionForm.name = suggestMissionName(what.value);
   });
 
-  makeElement("p", { id: "mission-repos", class: "label", text: "Repos" }, form);
-  drawRepoChoices(form);
-  const start = missionForm.repos[0] ? `The lead starts in ${missionForm.repos[0]}.` : "The lead starts in the first one you pick.";
-  makeElement("p", { class: "hint", text: `Repos you have opened Claude Code in. ${start}` }, form);
+  makeElement("p", { class: "label", text: "Repos" }, form);
+  drawRepoPicker(missionRepos, "Repos", form, repo => repo === missionRepos.picked[0] ? "the lead starts here" : "");
+  if (!missionRepos.picked.length) makeElement("p", { class: "hint", text: "The lead starts in the first one you add." }, form);
 
   makeElement("label", { for: "mission-name", text: "Name" }, form);
   const name = makeElement("input", { id: "mission-name", type: "text", maxlength: 200, "data-field": "mission-name" }, form);

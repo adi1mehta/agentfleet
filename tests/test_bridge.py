@@ -66,6 +66,8 @@ if args[:1] == ["stop"]:
 if "--bg" in args:
     with open(os.environ["FAKE_BACKGROUND_CALLS"], "a") as calls:
         calls.write(json.dumps({{"args": args, "cwd": os.getcwd()}}) + "\\n")
+    if os.path.exists(".git/never-opened"):
+        sys.exit(f"Workspace not trusted. Run `claude` in {{os.getcwd()}} once and accept the trust prompt, then retry.")
     if "--add-dir" in args:
         sys.exit(f"Added folder not trusted: {{args[args.index('--add-dir') + 1]}}. Leave out its --add-dir or, if you trust it and everything in its repository or below it, start `claude` there once and accept the trust prompt.")
     if os.path.exists(os.environ["FAKE_BACKGROUND_ERROR"] + ".later"):
@@ -115,10 +117,38 @@ if "--json-schema" in args and not reply["is_error"]:
 print(json.dumps(reply))
 """
 FAKE_GH = f"""#!{sys.executable}
-import glob, json, os, sys
+import glob, json, os, subprocess, sys, time
 sys.path.insert(0, {str(REPO / "tests")!r})
 import stand_in_options
 answers = os.environ["FAKE_PR_STATE_FILE"]
+if sys.argv[1:3] == ["repo", "clone"] or sys.argv[1:2] == ["api"] and sys.argv[2:3] != ["graphql"]:
+    clone = stand_in_options.read_gh_clone(sys.argv[1:]) if sys.argv[1] == "repo" else stand_in_options.check_gh_repo_list(sys.argv[1:])
+    state = open(answers + ".github").read()
+    if state == "signed out":
+        print("To get started with GitHub CLI, please run:  gh auth login\\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.", file=sys.stderr)
+        sys.exit(4)
+    if state == "offline":
+        sys.exit('Get "https://api.github.com/user/repos?per_page=100": dial tcp: lookup api.github.com: no such host')
+    repos = json.load(open(answers + ".repos"))
+    if not clone:
+        print(json.dumps([repos[:1], repos[1:]]))
+        sys.exit()
+    repo, folder = clone
+    with open(answers + ".clones", "a") as clones:
+        print(repo, folder, file=clones)
+    while open(answers + ".github").read() == "slow":
+        time.sleep(0.05)
+    if open(answers + ".github").read() == "clones fail":
+        os.makedirs(folder)
+        sys.exit(f"Cloning into '{{folder}}'...\\nfatal: unable to access 'https://github.com/{{repo}}.git/': Could not resolve host: github.com\\nfailed to run git: exit status 128")
+    if repo not in [found["full_name"] for found in repos]:
+        sys.exit(f"GraphQL: Could not resolve to a Repository with the name '{{repo}}'. (repository)")
+    if os.path.exists(folder) and os.listdir(folder):
+        sys.exit(f"fatal: destination path '{{folder}}' already exists and is not an empty directory.\\nfailed to run git: exit status 128")
+    subprocess.run(["git", "init", "-q", folder], check=True)
+    subprocess.run(["git", "-C", folder, "remote", "add", "origin", f"https://github.com/{{repo}}.git"], check=True)
+    open(os.path.join(folder, ".git", "never-opened"), "w").close()
+    sys.exit()
 if sys.argv[1:3] == ["api", "graphql"]:
     ids = stand_in_options.read_looked_up_ids(sys.argv[1:])
     with open(answers + ".lookups", "a") as lookups:
@@ -181,6 +211,8 @@ def fleet(tmp_path):
     Path(f"{agents_file}.jobs").write_text("{}")
     pr_file = tmp_path / "pr.json"
     pr_file.write_text(json.dumps({"state": "OPEN", "body": REVIEW_LINE}))
+    Path(f"{pr_file}.repos").write_text("[]")
+    Path(f"{pr_file}.github").write_text("")
     (tmp_path / "model-answer.json").write_text('{"error": "No model answers in this test."}')
     (tmp_path / "temp").mkdir()
     with socket.socket() as probe:
@@ -265,10 +297,30 @@ class Fleet:
         answer = {"result": result, "error": error, "seconds": seconds, "is_error": is_error, "order": list(order)}
         Path(self.env["FAKE_MODEL_ANSWER"]).write_text(json.dumps(answer))
 
+    def list_on_github(self, *repos, archived=False, pushed_at="2026-12-01T09:00:00Z"):
+        """Repos, as owner/name, that the signed-in gh account can reach from now on."""
+        listed = Path(f"{self.pr_file}.repos")
+        listed.write_text(json.dumps(json.loads(listed.read_text()) + [{"full_name": repo, "archived": archived, "pushed_at": pushed_at} for repo in repos]))
+
+    def set_github(self, state):
+        """Empty while GitHub answers, or "signed out", "offline", "slow" (a clone goes on until it changes) or "clones fail"."""
+        Path(f"{self.pr_file}.github").write_text(state)
+
+    def read_clone_calls(self):
+        calls = Path(f"{self.pr_file}.clones")
+        return [line.split() for line in calls.read_text().splitlines()] if calls.exists() else []
+
+    def clone_repo(self, name, remote=None, folder=None):
+        """A clone on this Mac that no session ran in; its remote is acme's unless given."""
+        folder = folder or self.tmp_path / "projects" / name
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
+        subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", remote or f"https://github.com/acme/{name}.git"], check=True)
+        return folder
+
     def open_repo(self, name, session):
-        """A repo a session once ran in, which has since exited."""
-        folder = self.tmp_path / "projects" / name
-        (folder / ".git").mkdir(parents=True)
+        """A repo on GitHub that a session once ran in, which has since exited."""
+        folder = self.clone_repo(name)
+        self.list_on_github(f"acme/{name}")
         self.send_hook(build_event("SessionStart", session=session, cwd=str(folder)))
         self.send_hook(build_event("SessionEnd", session=session, cwd=str(folder)))
         return folder
@@ -557,10 +609,23 @@ class Bridge:
         assert self.send_request("/api/today", "POST", body={}) == 200
         return json.loads(self.last_body)
 
+    def read_repos(self):
+        """The repos the forms offer, once the bridge has read GitHub's list."""
+        for _ in range(100):
+            assert self.send_request("/api/repos") == 200
+            found = json.loads(self.last_body)
+            if not found["reading"]:
+                return found
+            time.sleep(0.05)
+        raise AssertionError("the bridge never finished reading the repos")
+
     def start_mission(self, name, what, repos, attachments=()):
+        if self.key:
+            self.read_repos()
         return self.send_request("/api/missions", "POST", body={"name": name, "what": what, "repos": repos, "attachments": list(attachments)})
 
     def add_ship(self, mission, repo, what, attachments=()):
+        self.read_repos()
         return self.send_request(f"/api/missions/{mission['id']}/ships", "POST", body={"repo": repo, "what": what, "attachments": list(attachments)})
 
     def bring_ship(self, mission, session_id):
@@ -7148,8 +7213,8 @@ def test_new_mission_starts_its_lead_in_the_background_on_the_mission(fleet):
     web, api = fleet.open_repo("web", "old1"), fleet.open_repo("api", "old2")
     fleet.set_running_sessions(("s1", "removed", "/work/projects/removed", "idle"))
     with fleet.start_bridge() as bridge:
-        assert [(repo["name"], repo["folder"]) for repo in bridge.read_fleet()["repos"]] == [("api", str(api)), ("web", str(web))]
-        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web"), repo_folder(fleet, "api")]) == 200
+        assert [(repo["name"], repo["folder"]) for repo in bridge.read_repos()["repos"]] == [("api", str(api)), ("web", str(web))]
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", ["acme/web", "acme/api"]) == 200
         mission = bridge.wait_for_mission("Account pages")
         [call] = fleet.read_background_calls()
         assert call["cwd"] == str(web)
@@ -7167,41 +7232,39 @@ def test_a_folder_never_opened_in_claude_code_shows_how_to_open_it_once(fleet):
     refusal = f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry."
     fleet.refuse_background_sessions(refusal)
     with fleet.start_bridge() as bridge:
-        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web")]) == 200
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", ["acme/web"]) == 200
         mission = bridge.wait_for_mission("Account pages")
-        assert mission["starting"] and mission["error"] == refusal
+        assert mission["starting"] and mission["error"].startswith(refusal) and mission["error"].endswith(f"cd {web} && claude")
         assert bridge.end_mission(mission) == 200 and bridge.read_fleet()["missions"] == []
 
 
 def test_a_mission_needs_a_free_name_and_a_repo_claude_code_has_opened(fleet):
     fleet.open_repo("web", "old1")
     with fleet.start_bridge(paired=False) as bridge:
-        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 403
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["acme/web"]) == 403
         bridge.pair(bridge.pairing_code)
-        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "billing")]) == 400
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["acme/billing"]) == 400
         assert bridge.start_mission("Account pages", "Move the account pages.", []) == 400
-        assert bridge.start_mission(" ", "Move the account pages.", [repo_folder(fleet, "web")]) == 400
-        assert bridge.start_mission("Account pages", "", [repo_folder(fleet, "web")]) == 400
-        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 200
-        assert bridge.start_mission("account pages", "Move them again.", [repo_folder(fleet, "web")]) == 409
+        assert bridge.start_mission(" ", "Move the account pages.", ["acme/web"]) == 400
+        assert bridge.start_mission("Account pages", "", ["acme/web"]) == 400
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["acme/web"]) == 200
+        assert bridge.start_mission("account pages", "Move them again.", ["acme/web"]) == 409
         assert len(fleet.read_background_calls()) == 1
 
 
-def test_a_mission_starts_in_the_folder_you_picked_or_not_at_all(fleet):
+def test_a_mission_starts_in_the_clone_last_used_and_not_in_a_worktree_of_it(fleet):
     older = fleet.open_repo("web", "old1")
-    newer, linked = fleet.tmp_path / "team" / "web", fleet.tmp_path / "projects" / "web-docs"
-    (newer / ".git").mkdir(parents=True)
-    linked.mkdir(parents=True)
-    (linked / ".git").write_text(f"gitdir: {older}/.git/worktrees/web-docs\n")
+    newer, linked = fleet.clone_repo("web", folder=fleet.tmp_path / "team" / "web"), fleet.tmp_path / "projects" / "web-docs"
+    subprocess.run(["git", "-C", str(older), "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
+    subprocess.run(["git", "-C", str(older), "worktree", "add", "-q", str(linked)], check=True, capture_output=True)
     for session, folder in (("old2", newer), ("old3", linked)):
         fleet.send_hook(build_event("SessionStart", session=session, cwd=str(folder)))
         fleet.send_hook(build_event("SessionEnd", session=session, cwd=str(folder)))
     with fleet.start_bridge() as bridge:
-        assert [(repo["name"], repo["folder"]) for repo in bridge.read_fleet()["repos"]] == [("web-docs", str(linked)), ("web", str(newer))]
-        assert bridge.start_mission("Docs", "Move the docs.", [str(older)]) == 400
-        assert bridge.start_mission("Docs", "Move the docs.", [str(newer), str(linked)]) == 200
+        assert bridge.start_mission("Docs", "Move the docs.", [str(newer)]) == 400
+        assert bridge.start_mission("Docs", "Move the docs.", ["acme/web"]) == 200
         [call] = fleet.read_background_calls()
-        assert call["cwd"] == str(newer) and f"web-docs ({linked})" in read_first_prompt(call)
+        assert call["cwd"] == str(newer)
 
 
 def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(fleet, open_page):
@@ -7210,7 +7273,7 @@ def test_a_session_that_leads_or_joins_a_starting_mission_by_name_is_on_it_once(
     fleet.quiet_background_sessions()
     with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
         pair_api(bridge, page)
-        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 200
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["acme/web"]) == 200
         fleet.read_background_calls()
         assert fleet.run_command("mission", "join", "Account pages", session="s2") == (0, "You joined the mission Account pages, led by a lead the bridge is starting.\n")
         [mission] = bridge.read_fleet()["missions"]
@@ -7234,7 +7297,7 @@ def test_a_lead_started_from_the_bridge_can_move_to_another_mission(fleet):
     fleet.open_repo("web", "old1")
     fleet.set_running_sessions(("s2", "billing", "/work/projects/api", "idle"))
     with fleet.start_bridge() as bridge:
-        assert bridge.start_mission("Account pages", "Move the account pages.", [repo_folder(fleet, "web")]) == 200
+        assert bridge.start_mission("Account pages", "Move the account pages.", ["acme/web"]) == 200
         lead = bridge.wait_for_mission("Account pages")["lead"]
         fleet.run_command("mission", "Billing", session="s2")
         assert fleet.run_command("mission", "join", "Billing", session=lead)[0] == 0
@@ -7252,8 +7315,8 @@ def test_a_screenshot_is_saved_for_you_alone_and_named_in_the_leads_first_prompt
         assert bridge.attach("text/html", base64.b64encode(b"<script>").decode()) == 400
         assert bridge.attach("image/png", "not base64!") == 400
         assert [bridge.attach("image/png", base64.b64encode(b"x" * size).decode()) for size in (11_000_000, 11_000_001)] == [200, 400]
-        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", [repo_folder(fleet, "web")], [str(fleet.tmp_path / "pr.json")]) == 400
-        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", [repo_folder(fleet, "web")], [str(path)]) == 200
+        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["acme/web"], [str(fleet.tmp_path / "pr.json")]) == 400
+        assert bridge.start_mission("Sign-in page", "The button overlaps the logo.", ["acme/web"], [str(path)]) == 200
         [call] = fleet.read_background_calls()
         assert f"Screenshots: {path}" in read_first_prompt(call)
 
@@ -7279,10 +7342,9 @@ def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page)
         expect_text(form.get_by_role("alert"), "Say what it's for, give it a name and pick at least one repo.")
         form.get_by_label("What it's for").fill("Fix the sign-in page layout. The button overlaps the logo.")
         expect_value(form.get_by_label("Name"), "Fix the sign-in page layout")
-        assert form.get_by_role("group", name="Repos").get_by_role("button").all_inner_texts() == ["api", "web"]
-        form.get_by_role("button", name="web").click()
-        form.get_by_role("button", name="api").click()
-        form.get_by_role("button", name="web, the lead starts here", pressed=True).wait_for()
+        pick_repo(form, "web", "web")
+        pick_repo(form, "api", "api")
+        assert ["the lead starts here" in chip for chip in form.locator(".repo-chip").all_inner_texts()] == [True, False]
         give_picture(page.locator("#mission-form .picture-drop"), "drop")
         give_picture(page.locator("#mission-form .picture-drop"), "drop", "logo.png")
         form.get_by_role("button", name="Remove logo.png").click()
@@ -7303,7 +7365,7 @@ def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page)
         form.get_by_label("What it's for").fill("Fix the logo")
         form.get_by_label("Name").fill("fix the sign-in page layout")
         form.get_by_label("What it's for").fill("Fix the logo too")
-        form.get_by_role("button", name="api").click()
+        pick_repo(form, "api", "api")
         form.get_by_role("button", name="Start mission").click()
         expect_text(form.get_by_role("alert"), "A mission called fix the sign-in page layout is open. Give this one another name.")
         form.get_by_role("button", name="Cancel").click()
@@ -7319,7 +7381,7 @@ def test_a_mission_whose_lead_could_not_start_says_why_until_you_dismiss_it(flee
         form, card = page.get_by_role("dialog", name="New mission"), page.locator("#card")
         page.get_by_role("button", name="New mission").click()
         form.get_by_label("What it's for").fill("Move the account pages to the new API")
-        form.get_by_role("button", name="web").click()
+        pick_repo(form, "web", "web")
         form.get_by_role("button", name="Start mission").click()
         expect_text(card.get_by_role("alert"), f"Run `claude` in {web} once")
         expect_text(page.locator(".mission-head[data-failed] .mission-line"), "Its lead didn't start.")
@@ -7343,7 +7405,7 @@ def test_try_again_starts_a_failed_missions_lead_with_what_you_typed(fleet):
     with fleet.start_bridge() as bridge:
         assert bridge.attach("image/png", ONE_PIXEL_PNG) == 200
         screenshot = json.loads(bridge.last_body)["path"]
-        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", [repo_folder(fleet, "web"), repo_folder(fleet, "api")], [screenshot]) == 200
+        assert bridge.start_mission("Account pages", "Move the account pages to the new API.", ["acme/web", "acme/api"], [screenshot]) == 200
         mission = bridge.wait_for_mission("Account pages")
         assert mission["error"] and bridge.retry_mission({"id": mission["id"] + 1}) == 409
         Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
@@ -7362,7 +7424,7 @@ def test_try_again_starts_nothing_once_dismissed_and_says_why_when_the_folder_is
     fleet.refuse_background_sessions(f"Workspace not trusted. Run `claude` in {web} once and accept the trust prompt, then retry.")
     with fleet.start_bridge() as bridge:
         for name in ("Account pages", "Billing pages"):
-            assert bridge.start_mission(name, f"Move the {name.lower()}.", [repo_folder(fleet, "web")]) == 200
+            assert bridge.start_mission(name, f"Move the {name.lower()}.", ["acme/web"]) == 200
         dismissed, moved = bridge.wait_for_mission("Account pages"), bridge.wait_for_mission("Billing pages")
         Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
         assert bridge.end_mission(dismissed) == 200 and bridge.retry_mission(dismissed) == 409
@@ -7378,7 +7440,7 @@ def test_try_again_on_a_missions_page_starts_its_lead(fleet, open_page):
         form, card = page.get_by_role("dialog", name="New mission"), page.locator("#card")
         page.get_by_role("button", name="New mission").click()
         form.get_by_label("What it's for").fill("Move the account pages to the new API")
-        form.get_by_role("button", name="web").click()
+        pick_repo(form, "web", "web")
         form.get_by_role("button", name="Start mission").click()
         expect_text(card.get_by_role("alert"), f"Run `claude` in {web} once")
         Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
@@ -7443,14 +7505,15 @@ def wait_for_joined_sessions(fleet, table, session, count=1):
 
 def test_sessions_started_together_join_their_own_starts(fleet):
     start_led_mission(fleet)
-    api = fleet.open_repo("api", "old2")
+    fleet.open_repo("api", "old2")
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
         mission = find_open_mission(bridge, "Sign-in pages")
+        bridge.read_repos()
         with ThreadPoolExecutor(4) as pool:
             workers = [pool.submit(fleet.run_command, "worker", "web", task) for task in ("Move the button.", "Fix the footer.")]
-            ships = [pool.submit(bridge.add_ship, mission, str(api), what) for what in ("Add the refunds endpoint.", "Drop the old endpoint.")]
-            lead = pool.submit(bridge.start_mission, "Account pages", "Move the account pages.", [str(api)])
+            ships = [pool.submit(bridge.send_request, f"/api/missions/{mission['id']}/ships", "POST", body={"repo": "acme/api", "what": what}) for what in ("Add the refunds endpoint.", "Drop the old endpoint.")]
+            lead = pool.submit(bridge.send_request, "/api/missions", "POST", body={"name": "Account pages", "what": "Move the account pages.", "repos": ["acme/api"]})
             assert [worker.result()[0] for worker in workers] == [0, 0] and [ship.result() for ship in ships] == [200, 200] and lead.result() == 200
         names = ("web-worker-1", "web-worker-2", "api-1", "api-2", "Account pages lead")
         for name in names:
@@ -7508,7 +7571,7 @@ def test_an_added_ship_joins_before_its_first_hook(fleet):
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
         mission = find_open_mission(bridge, "Sign-in pages")
-        assert bridge.add_ship(mission, str(web), "Move the button.") == 200
+        assert bridge.add_ship(mission, "acme/web", "Move the button.") == 200
         wait_for_waiting_start(fleet, "bg1")
         busy = ("bg1", "web-1", str(web), "busy", "background")
         fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"), busy)
@@ -7546,9 +7609,9 @@ def test_a_session_whose_mission_ends_while_it_starts_stops_with_it(fleet, kind)
             mission = find_open_mission(bridge, "Sign-in pages")
         elif kind == "ship":
             mission = find_open_mission(bridge, "Sign-in pages")
-            assert bridge.add_ship(mission, str(web), "Move the button.") == 200
+            assert bridge.add_ship(mission, "acme/web", "Move the button.") == 200
         else:
-            assert bridge.start_mission("Account pages", "Move the account pages.", [str(web)]) == 200
+            assert bridge.start_mission("Account pages", "Move the account pages.", ["acme/web"]) == 200
             mission = find_open_mission(bridge, "Account pages")
         wait_for_waiting_start(fleet, "bg1")
         assert bridge.end_mission(mission) == 200
@@ -8361,11 +8424,12 @@ def test_an_open_mission_whose_ships_all_stopped_unexpectedly_waits_under_ended_
 def test_a_new_mission_takes_an_unlisted_ones_name(fleet, place):
     web = start_led_mission(fleet)
     with fleet.start_bridge() as bridge:
+        bridge.read_repos()
         bridge.wait_for_ship("sign-in lead")
         fleet.send_hook(build_event("SessionEnd", session="s1", cwd=str(web)))
         fleet.set_running_sessions()
         wait_for_ship_left(bridge, "s1")
-        form = {"what": "Fix the sign-in page", "name": "sign-in pages", "repos": [str(web)], "attachments": []}
+        form = {"what": "Fix the sign-in page", "name": "sign-in pages", "repos": ["acme/web"], "attachments": []}
         assert bridge.send_request("/api/missions", "POST", body=form) == 409
         assert read_ended_missions(bridge) == [("Sign-in pages", ["sign-in lead"])]
         age_log(fleet, "UPDATE ships SET status_since = status_since - ?", 86400)
@@ -8790,7 +8854,7 @@ def test_a_lead_names_a_workers_repo_by_its_path(fleet):
     (unknown / ".git").mkdir(parents=True)
     with fleet.start_bridge() as bridge:
         status, printed = fleet.run_command("worker", str(unknown), "Move the button.")
-        assert status == 1 and f"Claude Code hasn't run in a repo called {unknown} on this machine" in printed
+        assert status == 1 and f"No repo called {unknown} is" in printed
         status, printed = fleet.run_command("worker", f"{web}/", "Move the button.")
         assert status == 0 and "Starting web-worker-1 at web." in printed
         # The folder of a worktree in it, where a lead often sits, names the same repo.
@@ -8802,7 +8866,7 @@ def test_a_lead_names_a_workers_repo_by_its_path(fleet):
         assert [call["cwd"] for call in fleet.read_background_calls(4)] == [str(web)] * 4
 
 
-def test_only_a_missions_lead_asks_for_workers_and_only_in_a_repo_claude_code_ran_in(fleet):
+def test_only_a_missions_lead_asks_for_workers_and_only_in_a_repo_you_have(fleet):
     web = start_led_mission(fleet)
     fleet.send_hook(build_event("SessionStart", session="s2", cwd=str(web)))
     fleet.run_command("mission", "join", "Sign-in pages", session="s2")
@@ -8810,7 +8874,7 @@ def test_only_a_missions_lead_asks_for_workers_and_only_in_a_repo_claude_code_ra
         status, printed = fleet.run_command("worker", "web", "Move the button.", session="s2")
         assert status == 1 and "Only a mission's lead asks for workers." in printed
         status, printed = fleet.run_command("worker", "mobile", "Move the button.")
-        assert status == 1 and "Claude Code hasn't run in a repo called mobile on this machine" in printed and "web" in printed
+        assert status == 1 and "No repo called mobile is" in printed and "web" in printed
         assert fleet.run_command("worker", "web", "Move the button.", session="")[0] == 1
         assert not Path(fleet.env["FAKE_BACKGROUND_CALLS"]).exists()
 
@@ -8935,7 +8999,7 @@ def test_a_screenshot_still_saving_holds_start_and_a_refused_one_says_so(fleet, 
         form = page.get_by_role("dialog", name="New mission")
         page.get_by_role("button", name="New mission").click()
         form.get_by_label("What it's for").fill("Fix the logo")
-        form.get_by_role("button", name="web").click()
+        pick_repo(form, "web", "web")
         page.route("**/api/attachments", lambda route: (page.wait_for_timeout(1500), route.continue_()))
         give_picture(form, "paste", "logo.png")
         assert form.get_by_role("button", name="Saving screenshots…").is_disabled()
@@ -9489,7 +9553,7 @@ def test_add_a_ship_starts_a_session_in_a_repo_that_answers_to_you(fleet):
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("sign-in lead")
         lead_hook, mission = fleet.start_orders_hook(), find_open_mission(bridge, "Sign-in pages")
-        assert bridge.add_ship(mission, str(api), "Add the refunds endpoint.") == 200
+        assert bridge.add_ship(mission, "acme/api", "Add the refunds endpoint.") == 200
         bridge.wait_for_ship("api-1")
         [call] = fleet.read_background_calls()
         assert call["cwd"] == str(api) and call["args"][:3] == ["--bg", "--name", "api-1"]
@@ -9544,9 +9608,9 @@ def test_bring_refuses_a_lead_a_worker_and_a_session_on_the_mission_already(flee
         assert bridge.send_request(f"/api/ships/{worker}/ships", "POST", body={"session_id": "s4"}) == 409 and b"is a worker" in bridge.last_body
         assert bridge.bring_ship(billing, "s2") == 409 and b"on Billing already" in bridge.last_body
         assert bridge.bring_ship(billing, "nobody") == 409
-        assert bridge.add_ship(billing, repo_folder(fleet, "nowhere"), "Add the refunds page.") == 400
+        assert bridge.add_ship(billing, "acme/nowhere", "Add the refunds page.") == 400
         assert bridge.end_mission(billing) == 200
-        assert bridge.bring_ship(billing, "s4") == 409 and bridge.add_ship(billing, repo_folder(fleet, "web"), "Add the refunds page.") == 409
+        assert bridge.bring_ship(billing, "s4") == 409 and bridge.add_ship(billing, "acme/web", "Add the refunds page.") == 409
         assert find_ship(bridge.read_fleet(), "footer")["mission"] is None
 
 
@@ -9565,7 +9629,7 @@ def test_ship_names_stay_unique_when_an_earlier_start_fails_late(fleet):
     start_two_missions(fleet)
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship("footer")
-        billing, api = find_open_mission(bridge, "Billing"), repo_folder(fleet, "api")
+        billing, api = find_open_mission(bridge, "Billing"), "acme/api"
         later = fleet.refuse_next_session_later("Error: Workspace not trusted.")
         assert bridge.add_ship(billing, api, "Add the refunds endpoint.") == 200
         while later.exists():
@@ -9628,14 +9692,10 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         expect_text(card, "Mission of one")
         open_mission(page, "Billing")
         card.get_by_role("button", name="Add a ship").click()
-        repos = form.get_by_role("group", name="Repo").get_by_role("button").all_inner_texts()
-        assert sorted(repos[:2]) == ["api", "infra"] and repos[2:] == ["web"]
         form.get_by_role("button", name="Cancel").click()
         open_mission(page, "Sign-in pages")
         card.get_by_role("button", name="Add a ship").click()
-        assert form.get_by_role("button", name="web", exact=True).get_attribute("aria-pressed") == "false"
-        assert form.get_by_role("group", name="Repo").get_by_role("button").first.inner_text() == "web"
-        form.get_by_role("button", name="api", exact=True).click()
+        pick_repo(form, "api", "api")
         form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
         form.get_by_role("button", name="Start", exact=True).click()
         start = card.locator(".ship-start")
@@ -9644,13 +9704,13 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         start.wait_for(state="detached")
         Path(fleet.env["FAKE_BACKGROUND_ERROR"]).unlink()
         card.get_by_role("button", name="Add a ship").click()
-        form.get_by_role("button", name="api", exact=True).click()
+        pick_repo(form, "api", "api")
         form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
         form.get_by_role("button", name="Start", exact=True).click()
         expect_text(card.locator(".ship-chips"), "api-1")
         fleet.quiet_background_sessions()
         card.get_by_role("button", name="Add a ship").click()
-        form.get_by_role("button", name="infra", exact=True).click()
+        pick_repo(form, "infra", "infra")
         form.locator("[data-field=ship-what]").fill("Add the deploy job.")
         form.get_by_role("button", name="Start", exact=True).click()
         start = card.locator(".ship-start")
@@ -9665,6 +9725,339 @@ def test_add_a_ship_on_a_missions_page_starts_or_brings_one(fleet, open_page):
         form.get_by_role("button", name="Bring", exact=True).click()
         expect_text(card.locator(".ship-chips"), "accounts-api")
     assert [call["args"][2] for call in fleet.read_background_calls(count=3)] == ["api-1", "api-1", "infra-1"]
+
+
+# Repos from GitHub, and their clones on this Mac
+
+
+def list_known_repos(bridge):
+    return [(repo["repo"], repo["folder"], repo["cloned"]) for repo in bridge.read_repos()["repos"]]
+
+
+def trust_folder(folder):
+    """What `claude` in the folder leaves once you accept its trust prompt."""
+    (Path(folder) / ".git" / "never-opened").unlink()
+
+
+def pick_repo(form, words, repo):
+    form.get_by_role("button", name="Add a repo").click()
+    form.get_by_role("combobox", name="Search your repos").fill(words)
+    form.get_by_role("option", name=repo).click()
+
+
+def wait_for_clone_call(fleet, count=1):
+    deadline = time.time() + 8
+    while len(fleet.read_clone_calls()) < count:
+        assert time.time() < deadline, "nothing was cloned"
+        time.sleep(0.05)
+
+
+def test_the_repos_are_what_github_lists_each_with_its_own_clone(fleet):
+    projects, team = fleet.tmp_path / "projects", fleet.tmp_path / "team"
+    api, web = fleet.open_repo("api", "old1"), fleet.open_repo("web", "old2")
+    beside = fleet.clone_repo("docs", "git@github.com:Acme/docs.git")
+    fleet.clone_repo("web", "ssh://git@github.com/zed/web", team / "web")
+    fleet.send_hook(build_event("SessionStart", session="old3", cwd=str(team / "web" / ".claude" / "worktrees" / "footer")))
+    fleet.clone_repo("mirror", "https://gitlab.com/acme/mirror.git")
+    subprocess.run(["git", "init", "-q", str(projects / "scratch")], check=True)
+    fleet.send_hook(build_event("SessionStart", session="old4", cwd=str(projects / "scratch")))
+    (projects / "notes").mkdir()
+    fleet.list_on_github("acme/mirror", "acme/docs", "acme/notes", "zed/web", "zed/shop", "acme/shop")
+    fleet.list_on_github("acme/mobile", pushed_at="2026-12-20T09:00:00Z")
+    fleet.list_on_github("acme/empty", pushed_at=None)
+    fleet.list_on_github("acme/retired", archived=True)
+    with fleet.start_bridge() as bridge:
+        repos = list_known_repos(bridge)
+        assert repos[:4] == [("zed/web", str(team / "web"), True), ("acme/web", str(web), True), ("acme/api", str(api), True), ("acme/mobile", str(projects / "mobile"), False)]
+        assert repos[-1] == ("acme/empty", str(projects / "empty"), False)
+        assert sorted(repos[4:-1]) == [
+            ("acme/docs", str(beside), True), ("acme/mirror", str(projects / "acme-mirror"), False), ("acme/notes", str(projects / "acme-notes"), False),
+            ("acme/shop", str(projects / "acme-shop"), False), ("zed/shop", str(team / "zed-shop"), False),
+        ]
+        stranger = Bridge(bridge.base, None)
+        assert stranger.send_request("/api/repos") == 403
+    assert fleet.read_clone_calls() == []
+
+
+def test_the_last_list_stays_when_github_does_not_answer(fleet, open_page):
+    fleet.open_repo("web", "old1")
+    fleet.list_on_github("acme/mobile")
+    with fleet.start_bridge() as bridge:
+        known = list_known_repos(bridge)
+        assert len(known) == 2
+    for state, notice in (("signed out", "gh is signed out. Run gh auth login in a terminal"), ("offline", "GitHub didn't answer")):
+        fleet.set_github(state)
+        with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+            pair_api(bridge, page)
+            assert list_known_repos(bridge) == known
+            page.get_by_role("button", name="New mission").click()
+            form = page.get_by_role("dialog", name="New mission")
+            expect_text(form, notice)
+            form.get_by_role("button", name="Add a repo").click()
+            assert form.get_by_role("option").count() == 2
+    (fleet.bin_dir / "gh").unlink()
+    fleet.env["PATH"] = f"{fleet.bin_dir}:/usr/bin:/bin"
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.get_by_role("button", name="New mission").click()
+        expect_text(page.get_by_role("dialog", name="New mission"), "gh isn't installed")
+
+
+def test_start_clones_the_repos_you_picked_and_try_again_starts_the_lead_once_you_trust_the_folder(fleet, open_page):
+    web, mobile = fleet.open_repo("web", "old1"), fleet.tmp_path / "projects" / "mobile"
+    fleet.list_on_github("acme/mobile", "acme/mobile-docs")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        form, card = page.get_by_role("dialog", name="New mission"), page.locator("#card")
+        page.get_by_role("button", name="New mission").click()
+        form.get_by_label("What it's for").fill("Build the sign-in screen")
+        search = form.get_by_role("combobox", name="Search your repos")
+        form.get_by_role("button", name="Add a repo").press("Enter")
+        assert form.get_by_role("option").first.inner_text().startswith("web")
+        search.press("Escape")
+        search.wait_for(state="detached")
+        form.get_by_role("button", name="Add a repo").press("Enter")
+        search.press_sequentially("mob")
+        assert form.get_by_role("option").count() == 2
+        search.press("ArrowDown")
+        search.press("ArrowUp")
+        search.press("Enter")
+        expect_text(form, f"Start clones it to {mobile}")
+        pick_repo(form, "acme web", "web")
+        form.get_by_role("button", name="Add a repo").click()
+        assert [option.split("\n")[0] for option in form.get_by_role("option").all_inner_texts()] == ["mobile-docs"]
+        form.get_by_role("option", name="mobile-docs").click()
+        form.get_by_role("button", name="Remove acme/mobile-docs").click()
+        assert fleet.read_clone_calls() == [] and not mobile.exists()
+        fleet.set_github("slow")
+        form.get_by_role("button", name="Start mission").click()
+        expect_text(card, f"Cloning acme/mobile to {mobile}")
+        expect_text(page.locator("#strip"), "Cloning")
+        assert not mobile.exists() and fleet.read_background_calls(0) == []
+        fleet.set_github("")
+        expect_text(card.get_by_role("alert"), "Workspace not trusted.")
+        expect_text(card.get_by_role("alert"), f"cd {mobile} && claude")
+        expect_text(card.get_by_role("alert"), "Try again")
+        trust_folder(mobile)
+        card.get_by_role("button", name="Try again").click()
+        bridge.wait_for_ship("Build the sign-in screen lead")
+        call = fleet.read_background_calls(2)[-1]
+        assert call["cwd"] == str(mobile) and f"mobile ({mobile}) and web ({web})" in read_first_prompt(call)
+        assert [repo for repo, _ in fleet.read_clone_calls()] == ["acme/mobile"]
+        assert sorted(path.name for path in mobile.parent.iterdir()) == ["mobile", "web"]
+        assert ("acme/mobile", str(mobile), True) in list_known_repos(bridge)
+
+
+def test_a_clone_that_fails_leaves_nothing_and_never_touches_a_folder_that_exists(fleet):
+    fleet.open_repo("web", "old1")
+    fleet.list_on_github("acme/mobile")
+    mobile = fleet.tmp_path / "projects" / "mobile"
+    with fleet.start_bridge() as bridge:
+        fleet.set_github("clones fail")
+        assert bridge.start_mission("Mobile", "Build the sign-in screen.", ["acme/web", "acme/mobile"]) == 200
+        mission = bridge.wait_for_mission("Mobile")
+        assert mission["error"].startswith(f"Couldn't clone acme/mobile to {mobile}: fatal: unable to access") and "Cloning into" not in mission["error"]
+        assert [path.name for path in mobile.parent.iterdir()] == ["web"]
+        # A folder that took the place since the form showed it stays as it is.
+        mobile.mkdir()
+        fleet.set_github("")
+        assert bridge.retry_mission(mission) == 200
+        error = bridge.wait_for_mission("Mobile")["error"]
+        assert f"{mobile} already exists and isn't a clone of acme/mobile" in error and list(mobile.iterdir()) == []
+        mobile.rmdir()
+        assert bridge.retry_mission(mission) == 200
+        bridge.wait_for_ship("Mobile lead")
+    assert len(fleet.read_clone_calls()) == 2 and (mobile / ".git").is_dir()
+
+
+def test_a_clone_cut_off_by_a_restart_of_the_bridge_can_be_tried_again(fleet):
+    fleet.open_repo("web", "old1")
+    fleet.list_on_github("acme/mobile")
+    fleet.set_github("slow")
+    with fleet.start_bridge() as bridge:
+        assert bridge.start_mission("Mobile", "Build the sign-in screen.", ["acme/mobile"]) == 200
+        wait_for_clone_call(fleet)
+    fleet.set_github("")
+    with fleet.start_bridge() as bridge:
+        mission = bridge.wait_for_mission("Mobile")
+        assert "The bridge stopped while it cloned acme/mobile" in mission["error"]
+        assert bridge.retry_mission(mission) == 200
+        mission = bridge.wait_for_mission("Mobile")
+        assert "Workspace not trusted" in mission["error"]
+
+
+def test_a_mission_you_end_while_it_clones_starts_no_lead(fleet):
+    fleet.open_repo("web", "old1")
+    fleet.list_on_github("acme/mobile")
+    fleet.set_github("slow")
+    with fleet.start_bridge() as bridge:
+        assert bridge.start_mission("Mobile", "Build the sign-in screen.", ["acme/web", "acme/mobile"]) == 200
+        wait_for_clone_call(fleet)
+        [mission] = bridge.read_fleet()["missions"]
+        assert bridge.end_mission(mission) == 200
+        fleet.set_github("")
+        fleet.wait_for_check()
+        assert (fleet.tmp_path / "projects" / "mobile").exists() and fleet.read_background_calls(0) == []
+
+
+def test_add_a_ship_clones_its_repo_and_try_again_keeps_your_words(fleet, open_page):
+    start_led_mission(fleet)
+    fleet.list_on_github("acme/mobile")
+    mobile = fleet.tmp_path / "projects" / "mobile"
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        card, form = page.locator("#card"), page.locator("#ship-form")
+        open_mission(page, "Sign-in pages")
+        card.get_by_role("button", name="Add a ship").click()
+        pick_repo(form, "web", "web")
+        assert form.get_by_role("button", name="Add a repo").count() == 0
+        form.get_by_role("button", name="Remove acme/web").click()
+        pick_repo(form, "mobile", "mobile")
+        expect_text(form, f"Start clones it to {mobile}")
+        form.locator("[data-field=ship-what]").fill("Add the sign-in screen.")
+        fleet.set_github("slow")
+        form.get_by_role("button", name="Start", exact=True).click()
+        start = card.locator(".ship-start")
+        expect_text(start, f"Cloning acme/mobile to {mobile}")
+        fleet.set_github("")
+        expect_text(start, f"cd {mobile} && claude")
+        trust_folder(mobile)
+        start.get_by_role("button", name="Try again").click()
+        bridge.wait_for_ship("mobile-1")
+        call = fleet.read_background_calls(2)[-1]
+        assert call["cwd"] == str(mobile) and read_first_prompt(call).startswith("Add the sign-in screen.")
+        start.wait_for(state="detached")
+
+
+def test_a_worker_in_a_repo_not_on_this_mac_is_cloned_only_once_you_press_start(fleet, open_page):
+    start_led_mission(fleet)
+    fleet.list_on_github("acme/mobile")
+    mobile = fleet.tmp_path / "projects" / "mobile"
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_repos()
+        current = page.locator("#card .current")
+        waiting = fleet.start_orders_hook(session="s1")
+        bridge.wait_for_listening_ship("sign-in lead")
+        status, printed = fleet.run_command("worker", "mobile", "Add the sign-in screen.")
+        assert status == 0 and f"acme/mobile isn't on this Mac, and Start clones it to {mobile}" in printed
+        expect_text(current, f"Start clones it to {mobile}")
+        fleet.wait_for_check()
+        assert fleet.read_clone_calls() == []
+        fleet.set_github("slow")
+        current.get_by_role("button", name="Start").click()
+        expect_text(page.locator("#card"), f"Cloning acme/mobile to {mobile}")
+        fleet.set_github("")
+        expect_text(current, f"cd {mobile} && claude")
+        assert waiting.poll() is None
+        trust_folder(mobile)
+        current.get_by_role("button", name="Start").click()
+        assert "Started mobile-worker-1 at mobile: Add the sign-in screen." in fleet.read_order(waiting)
+        bridge.wait_for_ship("mobile-worker-1")
+        assert fleet.read_background_calls(2)[-1]["cwd"] == str(mobile) and len(fleet.read_clone_calls()) == 1
+
+
+def test_a_first_clone_on_a_mac_with_none_is_found_again(fleet):
+    fleet.env["HOME"] = str(fleet.tmp_path)
+    fleet.list_on_github("acme/mobile")
+    mobile = fleet.tmp_path / "projects" / "mobile"
+    with fleet.start_bridge() as bridge:
+        assert list_known_repos(bridge) == [("acme/mobile", str(mobile), False)]
+        assert bridge.start_mission("Mobile", "Build the sign-in screen.", ["acme/mobile"]) == 200
+        bridge.wait_for_mission("Mobile")
+        fleet.wait_for_check()
+        assert list_known_repos(bridge) == [("acme/mobile", str(mobile), True)]
+
+
+def test_a_worker_never_starts_in_another_repo_that_took_the_folder_its_clone_would_get(fleet):
+    start_led_mission(fleet)
+    fleet.list_on_github("acme/mobile")
+    with fleet.start_bridge() as bridge:
+        bridge.read_repos()
+        assert "waits for the user" in fleet.run_command("worker", "mobile", "Add the sign-in screen.")[1]
+        other = fleet.clone_repo("mobile", "https://github.com/zed/mobile.git")
+        fleet.wait_for_check()
+        [request] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "worker"]
+        assert bridge.send_request(f"/api/workers/{request['id']}/start", "POST", body={}) == 200
+        wait_for_clone_call(fleet)
+        fleet.wait_for_check()
+        assert (other.parent / "acme-mobile" / ".git").exists() and str(other) not in [call["cwd"] for call in fleet.read_background_calls(0)]
+
+
+def test_a_worker_request_written_into_the_log_starts_in_no_folder_the_bridge_does_not_know(fleet):
+    start_led_mission(fleet)
+    hidden = fleet.clone_repo("web", folder=fleet.tmp_path / "elsewhere" / "web")
+    with fleet.start_bridge() as bridge:
+        bridge.read_repos()
+        mission = find_open_mission(bridge, "Sign-in pages")
+        options = {"mission": mission["id"], "github": "acme/web", "folder": str(hidden)}
+        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+            log.execute(
+                "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES ('s1', 'worker', 'Move the button.', ?, 'web', ?)",
+                (json.dumps(options), time.time()),
+            )
+        fleet.wait_for_check()
+        assert [call["cwd"] for call in fleet.read_background_calls()] == [str(fleet.tmp_path / "projects" / "web")]
+
+
+def test_a_repo_name_two_owners_share_needs_its_owner(fleet):
+    fleet.open_repo("shop", "old2")
+    zed = fleet.clone_repo("shop", "https://github.com/zed/shop.git", fleet.tmp_path / "team" / "shop")
+    fleet.list_on_github("zed/shop", "zed/web")
+    web = start_led_mission(fleet)
+    fleet.send_hook(build_event("SessionStart", session="old3", cwd=str(zed)))
+    with fleet.start_bridge() as bridge:
+        bridge.read_repos()
+        status, printed = fleet.run_command("worker", "shop", "Add refunds.")
+        assert status == 1 and "acme/shop" in printed and "zed/shop" in printed
+        # The mission's own repo is the one its lead means.
+        assert "Starting web-worker-1 at web." in fleet.run_command("worker", "web", "Add refunds.")[1]
+        status, printed = fleet.run_command("worker", "zed/shop", "Add refunds.")
+        assert status == 0 and "waits for the user" in printed
+        assert bridge.start_mission("Shops", "Add refunds to both.", ["acme/shop", "zed/shop"]) == 200
+        bridge.wait_for_ship("Shops lead")
+        calls = fleet.read_background_calls(2)
+        assert sorted(call["cwd"] for call in calls) == sorted([str(web), str(fleet.tmp_path / "projects" / "shop")])
+        [prompt] = [read_first_prompt(call) for call in calls if "Shops lead" in call["args"]]
+        assert f"acme/shop ({fleet.tmp_path / 'projects' / 'shop'}) and zed/shop ({zed})" in prompt
+
+
+def test_the_repos_can_arrive_while_you_type_without_moving_your_cursor(fleet, open_page):
+    fleet.open_repo("web", "old1")
+    held = []
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.route("**/api/repos", held.append)
+        page.get_by_role("button", name="New mission").click()
+        form = page.get_by_role("dialog", name="New mission")
+        what = form.get_by_label("What it's for")
+        what.fill("Build screen.")
+        for _ in "screen.":
+            what.press("ArrowLeft")
+        reading = form.get_by_text("Reading your repos from GitHub")
+        reading.wait_for()
+        held.pop().fulfill(json={"repos": [], "reading": False, "read_at": None, "problem": "signed out"})
+        form.get_by_text("gh auth login").wait_for()
+        page.keyboard.type("the ")
+        assert what.input_value() == "Build the screen."
+
+
+def test_the_repo_picker_fits_a_phone(fleet, open_page):
+    fleet.open_repo("web", "old1")
+    fleet.list_on_github("acme/mobile", *(f"acme/service-{number}-with-a-rather-long-name" for number in range(60)))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.set_viewport_size({"width": 375, "height": 740})
+        form = page.get_by_role("dialog", name="New mission")
+        page.get_by_role("button", name="New mission").click()
+        pick_repo(form, "mobile", "mobile")
+        form.get_by_role("button", name="Add a repo").click()
+        sizes = form.evaluate("form => [form.scrollWidth - form.clientWidth, ...[...form.querySelectorAll('[role=option], .repo-chip button')].map(row => row.offsetHeight)]")
+        assert sizes[0] <= 0 and min(sizes[1:]) >= 44
+        search = form.get_by_role("combobox", name="Search your repos")
+        for _ in range(12):
+            search.press("ArrowDown")
+        assert form.locator("[role=option][aria-selected=true]").evaluate("""option => {
+            const box = option.getBoundingClientRect(), list = option.parentElement.getBoundingClientRect();
+            return box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+        }""")
 
 
 def start_lone_sessions(fleet, kind="interactive"):
@@ -9698,8 +10091,7 @@ def test_add_a_ship_on_a_mission_of_ones_page_makes_it_a_mission_it_leads(fleet,
         form.get_by_role("button", name="Bring a running session").click()
         assert form.get_by_role("group", name="Running sessions").get_by_role("button").all_inner_texts() == ["search"]
         form.get_by_role("button", name="Start a session").click()
-        assert form.get_by_role("group", name="Repo").get_by_role("button").first.inner_text() == "web"
-        form.get_by_role("button", name="api", exact=True).click()
+        pick_repo(form, "api", "api")
         form.locator("[data-field=ship-what]").fill("Add the refunds endpoint.")
         form.get_by_role("button", name="Start", exact=True).click()
         expect_text(card.locator(".ship-chips"), "api-1")
@@ -9726,12 +10118,13 @@ def test_bringing_a_session_onto_a_mission_of_one_makes_one_mission_only_when_it
     web, _ = start_two_missions(fleet)
     ships = "/api/ships/s4/ships"
     with fleet.start_bridge() as bridge:
+        bridge.read_repos()
         bridge.wait_for_ship("footer")
         worker = start_worker(fleet, bridge)
-        for body, status in (({"session_id": "s1"}, 409), ({"session_id": "nobody"}, 409), ({"session_id": "s4"}, 409), ({"repo": "/nowhere", "what": "Fix it."}, 400)):
+        for body, status in (({"session_id": "s1"}, 409), ({"session_id": "nobody"}, 409), ({"session_id": "s4"}, 409), ({"repo": "acme/nowhere", "what": "Fix it."}, 400)):
             assert bridge.send_request(ships, "POST", body=body) == status
         for session in (worker, "s2", "nobody"):
-            assert bridge.send_request(f"/api/ships/{session}/ships", "POST", body={"repo": str(web), "what": "Fix it."}) == 409
+            assert bridge.send_request(f"/api/ships/{session}/ships", "POST", body={"repo": "acme/web", "what": "Fix it."}) == 409
         assert sorted(mission["name"] for mission in bridge.read_fleet()["missions"]) == ["Billing", "Sign-in pages"]
         hook = fleet.start_orders_hook(session="s4")
         bridge.wait_for_listening_ship("footer")
@@ -9742,7 +10135,7 @@ def test_bringing_a_session_onto_a_mission_of_one_makes_one_mission_only_when_it
         assert hook.poll() is None
         told = fleet.finish_tool(session="s4")
         assert 'You lead the mission "footer" now' in told and 'moved accounts-api (api)' in told
-        assert bridge.send_request(ships, "POST", body={"repo": str(web), "what": "Fix the header."}) == 200
+        assert bridge.send_request(ships, "POST", body={"repo": "acme/web", "what": "Fix the header."}) == 200
         assert "The user started web-1 in web on your mission" in fleet.read_order(hook)
         assert find_open_mission(bridge, "footer")["id"] == footer["id"]
 
@@ -9751,10 +10144,11 @@ def test_a_new_lead_that_heard_before_its_ship_joined_is_not_woken_for_it(fleet)
     web, _ = start_lone_sessions(fleet)
     fleet.set_running_sessions(("s1", None, str(web), "idle"))
     with fleet.start_bridge() as bridge:
+        bridge.read_repos()
         bridge.wait_for_ship("s1")
         hook = fleet.start_orders_hook()
         fleet.quiet_background_sessions()
-        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"repo": str(web), "what": "Fix the header."}) == 200
+        assert bridge.send_request("/api/ships/s1/ships", "POST", body={"repo": "acme/web", "what": "Fix the header."}) == 200
         assert 'You lead the mission "s1" now' in fleet.finish_tool(cwd=str(web))
         wait_for_waiting_start(fleet, "bg1")
         fleet.send_hook(build_event("SessionStart", session="bg1", cwd=str(web)))
@@ -9818,9 +10212,10 @@ def test_two_ships_added_at_once_make_one_mission_with_a_free_name(fleet):
     web, api = start_lone_sessions(fleet)
     assert fleet.run_command("mission", "Checkout", session="s2")[0] == 0
     with fleet.start_bridge() as bridge:
+        bridge.read_repos()
         bridge.wait_for_ship("checkout")
         with ThreadPoolExecutor() as pool:
-            added = [pool.submit(bridge.send_request, "/api/ships/s1/ships", "POST", body={"repo": str(web), "what": f"Part {part}."}) for part in range(3)]
+            added = [pool.submit(bridge.send_request, "/api/ships/s1/ships", "POST", body={"repo": "acme/web", "what": f"Part {part}."}) for part in range(3)]
             asked = [pool.submit(fleet.run_command, "worker", "web", f"Task {task}.") for task in range(2)]
         assert [each.result() for each in added] == [200] * 3 and [each.result()[0] for each in asked] == [0] * 2
         assert [(mission["name"], mission["lead"]) for mission in bridge.read_fleet()["missions"]] == [("Checkout", "s2"), ("checkout 2", "s1")]

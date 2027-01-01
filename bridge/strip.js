@@ -32,7 +32,7 @@ function drawStripGroup(entry, strip) {
   const group = makeElement("div", { class: "fleet-group", "data-open": entry.key === findShownMission()?.key && "", "data-quiet": quiet && "" }, strip);
   makeButton(entry.name, () => pickMission(entry.key), { class: "fleet-name", title: entry.name, "aria-label": `Show the mission ${entry.name}`, "data-field": `strip ${entry.key}` }, group);
   const line = makeElement("span", { class: "fleet-line" }, group), ships = makeElement("span", { class: "fleet-ships" }, line);
-  if (entry.mission?.starting) makeElement("span", { class: "hint", text: entry.mission.error ? "Didn't start" : "Starting" }, ships);
+  if (entry.mission?.starting) makeElement("span", { class: "hint", text: entry.mission.error ? "Didn't start" : entry.mission.cloning.length ? "Cloning" : "Starting" }, ships);
   if (entry.key === ENDED_KEY) makeElement("span", { class: "hint", text: describeMissionCount(entry.ended.length) }, ships);
   for (const ship of entry.ships.map(findShip).filter(Boolean)) {
     const label = `${ship.name}, ${STATES[ship.state].toLowerCase()}${checkShipWaiting(ship) ? ", waiting on you" : ""}`;
@@ -47,7 +47,7 @@ function drawStripGroup(entry, strip) {
 /** Every mission with what waits on you in it, the steps no running ship waits on first; search narrows it. */
 function drawStrip() {
   const missions = listMissions().filter(matchMission), open = findShownMission()?.key;
-  const shown = [view.words, missions.map(entry => [entry.key, entry.name, entry.mission?.starting, entry.mission?.error, entry.key === open, countKinds(entry.messages), entry.ended?.length,
+  const shown = [view.words, missions.map(entry => [entry.key, entry.name, entry.mission?.starting, entry.mission?.error, entry.mission?.cloning?.length, entry.key === open, countKinds(entry.messages), entry.ended?.length,
     entry.ships.map(session => [session, findShip(session)?.name, findShip(session)?.state, findShip(session) && checkShipWaiting(findShip(session))])])];
   findElement("strip").toggleAttribute("data-flying", fleet.ships.some(ship => ship.state === "underway"));
   redrawElement("strip", shown, strip => {
