@@ -221,8 +221,20 @@ def read_records(path, start, end):
         except ValueError:  # A line cut by the start of the block, or still being written.
             record = None
         if isinstance(record, dict):
-            yield offset, record
+            yield offset, show_updates(record)
         offset += len(line) + 1
+
+
+def show_updates(record):
+    """Turn what Claude Code saves as thinking but shows in the terminal into text; thinking it keeps hidden is empty or has no such mark."""
+    message = record.get("message")
+    if record.get("thinkingDisplay") != "updates" or not isinstance(message, dict) or not isinstance(message.get("content"), list):
+        return record
+    blocks = [
+        {"type": "text", "text": block["thinking"]} if isinstance(block, dict) and block.get("type") == "thinking" and block.get("thinking") else block
+        for block in message["content"]
+    ]
+    return {**record, "message": {**message, "content": blocks}}
 
 
 def join_text(content):
