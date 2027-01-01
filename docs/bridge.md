@@ -33,11 +33,23 @@ The column on the left belongs to the mission you opened, else the one whose car
 | Update | A ship's report that ends a turn in which it pushed to one of its open pull requests, as "Update · checkout at api", once that pull request's Review line says what review ran again; at once for a turn the bridge sent it to fix its pull request | With replies |
 | Refused call | The tool call auto mode refused as a ship's turn ended, as "Auto mode refused Bash: git push -u origin refunds"; the turn's report or question is its own row | With replies |
 | Hail | A picker, permission prompt, question or worker request | Then hails |
-| Docking request | A pull request whose description's last `Review:` line says what review ran, such as `Review: gstack at abc123, one reader`, with how it stands and a "GitHub ↗" link that opens it in a new tab. Until then it shows only above its ship's messages, except one a ship that ended left open, which stays on its mission's list whatever the line says | Then pull requests and steps, in the briefing's order |
-| Step | Something only you can do, with its number, as "Step 12 · checkout at api" | |
+| Docking request | A pull request whose description's last `Review:` line says what review ran, such as `Review: gstack at abc123, one reader`, with how it stands and a "GitHub ↗" link that opens it in a new tab. Until then it shows only above its ship's messages, except one a ship that ended left open, which stays on its mission's list whatever the line says. One that a step lists to merge has no row, as described below | Then pull requests and steps, in the briefing's order |
+| Step | Something only you can do, with its number, as "Step 12 · checkout at api". It stays highlighted while a pull request it lists is open in the reader | |
 | Release checklist | The link a ship pinned with `agentfleet checklist '<link>'`, with "Open ↗", which opens it in a new tab, and Dismiss. It doesn't count as waiting on you and never opens in the reader | Below the list, where it stays in view while the list scrolls; once per link however many of the mission's ships pinned it |
 
 The briefing's model call also returns the order to take the mission's open pull requests and steps in, a step after the pull request it waits on. It gets each step's instructions, so when a step lists pull requests in an order, it is asked to keep that order. Items it doesn't name, such as a pull request opened since it was written, follow it: pull requests, then steps. Without a briefing, pull requests come before steps. Within each kind, what waits longest comes first, except replies and updates, newest first. Clicking a row opens it in the reader; the open one is highlighted. Other reports don't get rows: the briefing shows them.
+
+### A step that lists pull requests to merge holds them
+
+When an open step's title and "How" link at least three of its mission's pull requests, those pull requests wait on you in the step and not in rows of their own, so the list shows one merge order. Merged and closed ones count toward the three, so the last one open stays in the step. A step that links one or two only mentions them, and their rows stay. A pull request of another mission, or one no ship opened, stays a plain link.
+
+| In the step | Shows |
+|---|---|
+| Beside each link to one that is open | How it stands, and what the bridge did about failing checks, a conflict or comments, as its row would. Clicking it opens the pull request's card, also while its Review line isn't filled in yet |
+| Beside each link to one that is settled | Merged or Closed; the step keeps its numbers |
+| Under "How" | The ones it names only in its title or in a command, each with its link and how it stands |
+
+They count nowhere by themselves: not in the strip, the red square or state of their ship, the summary or the tab title. The step counts once. Search finds the step by the words of a pull request it lists. One that is "Still failing after 3 fixes" or has "New comments not sent to the ship" keeps its row and its count as well, since it needs you for more than the merge. Once the step is done, dismissed or closed, each one still open gets its row back.
 
 ## Opening a mission puts its first item in the reader
 
@@ -154,7 +166,7 @@ The Today button next to the summary at the top shows, across ships, what merged
 
 ## A ship's pull requests and pages show above its messages
 
-Above a message or a conversation, the reader has a link for each pull request the ship has open, except one already open in the reader, with how it stands; each opens the pull request on GitHub in a new tab. That includes the ones not on the list yet, whose Review line isn't filled in or whose ship is still in the turn that opened them, while the ship runs; those count nowhere: not in the strip, the ship's state, the summary or the tab title. Beside them are links to the two pages the ship made or changed last, each opening in a new tab; "+3 pages" lists the rest until the reader shows another ship or page. A mission's Briefing page, a mission of one's included, links to the two pages its running ships changed last, with "+3 pages" for the rest, and no pull requests. Pages show only there: they add nothing to the list or its counts.
+Above a message or a conversation, the reader has a link for each pull request the ship has open, except one already open in the reader or listed by the step open there, with how it stands; each opens the pull request on GitHub in a new tab. That includes the ones not on the list yet, whose Review line isn't filled in or whose ship is still in the turn that opened them, while the ship runs; those count nowhere: not in the strip, the ship's state, the summary or the tab title. Beside them are links to the two pages the ship made or changed last, each opening in a new tab; "+3 pages" lists the rest until the reader shows another ship or page. A mission's Briefing page, a mission of one's included, links to the two pages its running ships changed last, with "+3 pages" for the rest, and no pull requests. Pages show only there: they add nothing to the list or its counts.
 
 - **A pull request's row opens it as the card:** its title, how it stands, its checks, its size, whether it is a draft, "Open on GitHub", the newest message its own ship wrote that names it, by link, `#N` or "PR N", between tool calls or at the end of a turn, so the card says where the pull request stands rather than what the ship said when it opened it, and what other ships last said about it. Only the paragraphs, or the list items, that name it show, so a turn that went on to other work doesn't fill its card. The description stays on GitHub.
 - **What other ships said:** each other ship's latest report or question, since the pull request opened, that names it by link or `repo#N`, also once read or after that ship left. Only the paragraphs, or the list items, that name it show.

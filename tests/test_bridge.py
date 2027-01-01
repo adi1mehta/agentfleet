@@ -6144,6 +6144,179 @@ def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
         expect_text(card, "1 check passed")
 
 
+def link_pull_request(number, repo="web"):
+    return f"https://github.com/acme/{repo}/pull/{number}"
+
+
+def start_merge_list(fleet, how=None, count=4, **states):
+    """A mission whose ship at web opened `count` pull requests and whose lead filed the step that lists them, the last one first."""
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("SessionStart", source="startup"))
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    numbers = range(1, count + 1)
+    for number in numbers:
+        fleet.describe_pull_request(number, f"Change {number}", **states.get(f"pr_{number}", {}))
+        open_pull_request(fleet, number, session="s2", cwd="/work/projects/web")
+    fleet.end_turn("All are up.", session="s2", cwd="/work/projects/web")
+    how = how or "Merge them in this order. " + " ".join(f"{at}. `{link_pull_request(number)}` (part {number})." for at, number in enumerate(reversed(numbers), 1))
+    fleet.file_step("Merge the account page pull requests in this order", how=how, check="All are merged")
+
+
+def read_listed_parts(page):
+    return [" ".join(part.split()) for part in page.locator("#card .step li").all_inner_texts()]
+
+
+def wait_for_listed_parts(page, *parts):
+    for _ in range(60):
+        if read_listed_parts(page) == list(parts):
+            return
+        page.wait_for_timeout(100)
+    assert read_listed_parts(page) == list(parts)
+
+
+def test_pull_requests_a_step_lists_show_in_it_and_get_their_rows_back_when_it_closes(fleet, open_page):
+    start_merge_list(fleet, pr_1={"isDraft": True}, pr_2={"mergeable": "CONFLICTING"}, pr_3={"headRefOid": "1" * 40, "statusCheckRollup": [write_check("lint", "FAILURE")]})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        step = "Merge the account page pull requests in this order"
+        wait_for_titles(page, step)
+        wait_for_listed_parts(
+            page, "web#4 Ready to merge (part 4).", "web#3 1 check failed (part 3).", "web#2 Has conflicts (part 2).", "web#1 Draft (part 1).",
+        )
+        expect_text(page.locator("#summary"), "Waiting on you: 1 step, 1 report.")
+        assert page.locator(".fleet-group .mark").evaluate_all("marks => marks.map(mark => mark.title)") == ["1 step", "1 report"]
+        assert page.locator('.fleet-ship[data-waiting]').evaluate_all("ships => ships.map(ship => ship.title)") == ["lead, standing by, waiting on you"]
+        page.get_by_role("searchbox").fill("change 2")
+        wait_for_missions(page, "Account pages")
+        page.get_by_role("searchbox").fill("")
+
+        page.locator("#card:not([data-paused])").wait_for()
+        page.get_by_role("button", name="PR 3: Change 3: 1 check failed").click()
+        expect_text(page.locator("#card .current h2"), "PR 3: Change 3")
+        expect_text(page.locator("#card"), "1 check failed: lint")
+        assert page.locator("#card").get_by_role("link", name="Open on GitHub").get_attribute("href") == link_pull_request(3)
+        page.locator("#card").get_by_role("button", name="Open the conversation").click()
+        expect_text(page.locator("#reader-heading"), "accounts-web")
+        page.get_by_role("button", name="Close the conversation").click()
+        assert page.locator("#rows .row[data-open] .row-title b").all_inner_texts() == [step]
+        page.locator("#card:not([data-paused])").wait_for()
+        page.locator("#card").get_by_role("button", name="Dismiss").click()
+        wait_for_listed_parts(
+            page, "web#4 Ready to merge (part 4).", "web#3 (part 3).", "web#2 Has conflicts (part 2).", "web#1 Draft (part 1).",
+        )
+        page.get_by_role("button", name="Undo").click()
+        expect_text(page.locator("#card .current h2"), "PR 3: Change 3")
+        wait_for_titles(page, step)
+
+        page.locator("#rows .row-title", has_text=step).click()
+        page.locator("#card:not([data-paused])").wait_for()
+        page.locator("#card").get_by_role("button", name="Done", exact=True).click()
+        wait_for_titles(page, *(f"PR {number}: Change {number}" for number in range(1, 5)))
+        page.get_by_role("button", name="Undo").click()
+        wait_for_titles(page, step)
+        fleet.run_command("step", "close", str(list_steps(bridge.read_fleet())[0]["id"]), "The order changed")
+        wait_for_titles(page, *(f"PR {number}: Change {number}" for number in range(1, 5)))
+
+
+def test_the_last_open_pull_request_of_a_merge_step_stays_in_it(fleet, open_page):
+    start_merge_list(fleet, pr_4={"state": "MERGED"}, pr_3={"state": "MERGED"}, pr_2={"state": "CLOSED"})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        wait_for_titles(page, "Merge the account page pull requests in this order")
+        wait_for_listed_parts(page, "web#4 Merged (part 4).", "web#3 Merged (part 3).", "web#2 Closed (part 2).", "web#1 Ready to merge (part 1).")
+
+
+def test_a_step_that_only_mentions_pull_requests_leaves_their_rows(fleet):
+    mention = f"Once {link_pull_request(1)} and {link_pull_request(2)} merge, rotate the key. Not {link_pull_request(40)}."
+    start_merge_list(fleet, how=mention)
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [pull_request["url"] for pull_request in list_pull_requests(state)] == [link_pull_request(number) for number in range(1, 5)]
+    assert find_ship(state, "accounts-web")["state"] == "docking"
+
+
+def test_a_merge_step_folds_only_its_own_missions_pull_requests(fleet):
+    other = link_pull_request(9, repo="billing")
+    how = f"1. Merge {link_pull_request(1)} (a), {link_pull_request(2)} (b) and {link_pull_request(3)} (c). 2. Once {other} no longer needs it, delete the key."
+    start_merge_list(fleet, how=how)
+    fleet.send_hook(build_event("SessionStart", session="s3", cwd="/work/projects/billing"))
+    fleet.describe_pull_request(9, "Bill the seats")
+    open_pull_request(fleet, 9, session="s3", cwd="/work/projects/billing")
+    fleet.end_turn("PR 9 is up.", session="s3", cwd="/work/projects/billing")
+    fleet.set_running_sessions(
+        ("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"), ("s3", "billing", "/work/projects/billing", "idle"),
+    )
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("billing")
+        assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(4), other]
+
+
+def test_filing_a_step_again_with_other_links_changes_which_rows_it_holds(fleet):
+    start_merge_list(fleet)
+    title = "Merge the account page pull requests in this order"
+    with fleet.start_bridge() as bridge:
+        assert list_pull_requests(bridge.read_fleet()) == []
+        fleet.file_step(title, how=" then ".join(map(link_pull_request, (1, 2, 3))))
+        assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(4)]
+        fleet.file_step(title, how="Ask the lead for the order")
+        assert len(list_pull_requests(bridge.read_fleet())) == 4
+
+
+def test_editing_a_steps_links_changes_which_rows_it_holds(fleet):
+    start_merge_list(fleet)
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        [step] = [message for message in state["messages"] if message["kind"] == "step"]
+        assert list_pull_requests(state) == []
+        for how, rows in ((" then ".join(map(link_pull_request, (1, 2, 3))), [4]), (" then ".join(map(link_pull_request, (4, 3, 2, 1))), [])):
+            status, printed = fleet.run_command("step", "edit", str(step["id"]), "The order changed", "--how", how)
+            assert status == 0, printed
+            assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(number) for number in rows]
+
+
+def test_the_page_stays_on_the_mission_of_an_open_pull_request_a_new_step_lists(fleet, open_page):
+    start_merge_list(fleet, how="Ask the lead for the order")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current h2"), "PR 1: Change 1")
+        fleet.set_running_sessions(
+            ("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"), ("s3", "billing", "/work/projects/billing", "idle"),
+        )
+        bridge.wait_for_ship("billing")
+        fleet.leave_question("Should I bill the unused seats?", session="s3", cwd="/work/projects/billing")
+        wait_for_missions(page, "billing", "Account pages")
+        fleet.file_step("Merge the account page pull requests in this order", how=" then ".join(map(link_pull_request, range(1, 5))))
+        wait_for_titles(page, "Merge the account page pull requests in this order")
+        expect_text(page.locator(".mission-head h2"), "Account pages")
+        expect_text(page.locator("#card .current h2"), "PR 1: Change 1")
+
+
+def test_a_listed_pull_request_the_bridge_gave_up_on_keeps_its_row(fleet, open_page):
+    failing = {"headRefOid": "1" * 40, "statusCheckRollup": [write_check("lint", "FAILURE")]}
+    start_merge_list(fleet, pr_2=failing, pr_3=failing)
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET fixes_sent = 3 WHERE url = ?", (link_pull_request(3),))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.locator("#rows .row", has_text="PR 3: Change 3").get_by_text("Still failing after 3 fixes").wait_for()
+        assert sorted(list_titles(page)) == ["Merge the account page pull requests in this order", "PR 3: Change 3"]
+        assert page.title() == "(1) Bridge"
+        page.locator("#rows .row-title", has_text="Merge the account").click()
+        wait_for_listed_parts(
+            page, "web#4 Ready to merge (part 4).", "web#3 1 check failed Still failing after 3 fixes (part 3).",
+            "web#2 1 check failed (part 2).", "web#1 Ready to merge (part 1).",
+        )
+
+
+def test_a_pull_request_a_step_names_only_in_a_command_still_shows_how_it_stands(fleet, open_page):
+    commands = " ".join(f"{number}. Run `gh pr merge {link_pull_request(number)}`." for number in (1, 2, 3, 4))
+    start_merge_list(fleet, how=commands, pr_2={"state": "MERGED"}, pr_3={"body": "Review: pending"})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        wait_for_titles(page, "Merge the account page pull requests in this order")
+        page.locator("#card .step p", has_text="web#2 Merged").wait_for()
+        shown = [" ".join(line.split()) for line in page.locator("#card .step").first.locator("p").all_inner_texts()]
+        assert shown == ["web#1 Ready to merge", "web#2 Merged", "web#3 Ready to merge", "web#4 Ready to merge"]
+
+
 def read_two_pull_requests(fleet):
     """One ship with a report and two open pull requests, and another ship with a report."""
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "deploy", "/work/projects/infra", "idle"))

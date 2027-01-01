@@ -13,7 +13,7 @@ const openedReports = new Map();
 // The reports you opened while they were cards; the bridge can open the others you read again as update cards.
 const openedCards = new Set();
 const shownReports = new Set();
-let fleet = { paired: false, ships: [], messages: [], unlisted_pull_requests: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
+let fleet = { paired: false, ships: [], messages: [], step_pull_requests: [], unlisted_pull_requests: [], orders: [], briefings: [], missions: [], ended_missions: [], repos: [], checklists: [] };
 let lastClear = null;
 let shownCard;
 let refreshCount = 0;
@@ -60,7 +60,9 @@ const listWaits = entry => {
 const MACHINE_PLACE = "/";
 const describePlace = repo => repo === MACHINE_PLACE ? "on this machine" : `at ${repo}`;
 const listNames = names => new Intl.ListFormat("en", { type: "conjunction" }).format(names);
-const checkWaiting = message => fleet.messages.some(({ id }) => id === message.id);
+// A pull request an open step lists waits on you there, with no row of its own.
+const findWaiting = id => [...fleet.messages, ...fleet.step_pull_requests].find(message => message.id === id);
+const checkWaiting = message => Boolean(findWaiting(message.id));
 
 function countKinds(messages) {
   return Object.keys(KINDS).map(kind => [kind, messages.filter(message => findKind(message) === kind).length]).filter(([, count]) => count);
@@ -96,7 +98,7 @@ const describeMissionCount = count => `${count} ${count === 1 ? "mission" : "mis
 
 // Unless the reader is on a mission, it shows the one whose card is open, else the first that waits on you: one starting sorts above it.
 const findShownMission = (missions = listMissions()) => missions.find(({ key }) => key === view.mission)
-  || missions.find(entry => entry.messages.some(({ id }) => id === view.open?.id)) || missions.find(entry => listWaits(entry).length) || missions[0];
+  || missions.find(entry => entry.messages.some(checkRowOpen)) || missions.find(entry => listWaits(entry).length) || missions[0];
 const findCardTop = () => findElement("card").querySelector(".current")?.getBoundingClientRect().top;
 const checkTyping = () => Boolean(document.activeElement?.closest("#order-box")?.querySelector("textarea")?.value);
 // A mission's briefing is its own, whichever mission its lead is on now; a mission of one has its ship's.
@@ -111,7 +113,7 @@ const findStepShip = step => {
 
 function describeMessageText(message) {
   const ship = findShip(message.session_id);
-  const details = message.kind === "step" ? [`step ${message.id}`, ...Object.values(message.options), ...message.waiters.map(waiter => waiter.ship)] : [];
+  const details = message.kind === "step" ? [`step ${message.id}`, ...Object.values(message.options), ...message.waiters.map(waiter => waiter.ship), ...listStepPullRequests(message).map(describeMessageText)] : [];
   return [message.title, message.text, ...details, message.url, message.ship || ship?.name, findRepo(message)].join(" ");
 }
 
@@ -291,7 +293,7 @@ function dropMessages(ids, text, open) {
 
 function removeMessages(ids, mission = findShownMission()?.key) {
   forgetReports(ids);
-  fleet.messages = fleet.messages.filter(({ id }) => !ids.includes(id));
+  for (const list of ["messages", "step_pull_requests"]) fleet[list] = fleet[list].filter(({ id }) => !ids.includes(id));
   if (view.open && ids.includes(view.open.id)) openNextWait(mission, true);
   drawBridge();
   refreshBridge();
@@ -440,8 +442,14 @@ async function resumeShip(ship, note, button) {
   refreshBridge();
 }
 
+/** A step's row stays highlighted while a pull request it lists, with no row of its own, is open. */
+function checkRowOpen({ id, kind, pull_requests: listed }) {
+  const open = view.open?.id;
+  return open === id || kind === "step" && fleet.step_pull_requests.some(pullRequest => pullRequest.id === open) && listed.some(pullRequest => pullRequest.id === open);
+}
+
 function drawRow(message, container) {
-  const row = makeElement("div", { class: "row", "data-open": view.open?.id === message.id && "", "data-reply": checkCardReport(message) && "" }, container);
+  const row = makeElement("div", { class: "row", "data-open": checkRowOpen(message) && "", "data-reply": checkCardReport(message) && "" }, container);
   makeElement("span", { class: `icon ${findKind(message)}`, "aria-hidden": "true" }, row);
   const title = makeButton(undefined, () => openMessage(message), { class: "row-title", "data-field": `row ${message.id}` }, row);
   const text = makeElement("span", { class: "row-text" }, title);
@@ -594,15 +602,16 @@ function drawReader(top) {
     return;
   }
   const above = !view.day && entry && [describeMissionLine(entry), entry.messages.map(({ id }) => id), entry.mission?.error];
+  const listed = open?.kind === "step" && describeListedStates(open);
   const buttons = [
-    card, above, open?.kind === "pr" ? open.words?.map(({ text }) => text) : open?.options, open?.request?.key, sentAnswers.get(open?.id),
+    card, above, listed, open?.kind === "pr" ? open.words?.map(({ text }) => text) : open?.options, open?.request?.key, sentAnswers.get(open?.id),
     findElement("ship-links").offsetHeight,
   ];
   pauseClicks("card", buttons);
   const briefing = findEntryBriefing(entry);
   const content = view.day ? [view.day, countKinds(fleet.messages)] : [
     fleet.paired, entry, view.ended, entry?.ships.map(findShip), briefing, [...shownReports], [...shownTexts],
-    open, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
+    open, listed, waiting, ship?.listening, open?.kind === "pr" && ship?.state, notices[open?.id], sentAnswers.get(open?.id),
   ];
   redrawElement("card", content, element => {
     if (view.day) drawDay(view.day, element);
@@ -620,7 +629,7 @@ function drawBridge() {
   chooseCard();
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
-  const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || checkFixesUsed(message) || message.comments_held).length;
+  const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || message.fixes_used || message.comments_held).length;
   const shown = listMissions().filter(({ key }) => key !== STEPS_KEY && key !== ENDED_KEY);
   const counts = describeCounts(countKinds(fleet.messages)), ships = new Set(shown.flatMap(entry => entry.ships)).size;
   const size = `${ships} ${ships === 1 ? "ship" : "ships"} on ${shown.length} ${shown.length === 1 ? "mission" : "missions"}.`;
@@ -643,7 +652,7 @@ function followFleet(shown) {
   if (moved) view.mission = `m${moved}`;
   if (view.mission && !listMissions().some(({ key }) => key === view.mission)) view.mission = null;
   if (!fleet.paired) view.open = null;
-  view.open = fleet.messages.find(({ id }) => id === view.open?.id) || view.open;
+  view.open = findWaiting(view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
   if (view.open && !checkWaiting(view.open) && (sentAnswers.has(view.open.id) || !view.picked && !checkTyping())) openNextWait(shown, sentAnswers.has(view.open.id));
 }

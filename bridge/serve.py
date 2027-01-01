@@ -858,7 +858,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], repos=[], checklists=[])
+            state.update(messages=[], step_pull_requests=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], repos=[], checklists=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
