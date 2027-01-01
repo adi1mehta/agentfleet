@@ -66,8 +66,8 @@ A mission groups the sessions working on one piece of work, so the bridge shows 
 - A session is on one mission at a time. It stays on it when it exits and resumes, until the mission ends.
 
 A mission's lead splits the work. A session on no mission that asks for a worker starts one, named after itself, and leads it. For each part, `agentfleet worker '<repo>' '<what to do>'` asks the bridge for a worker: a
-Claude Code session started in that repo, given by its name or its path, on the mission. Up to four run at once in the mission's repos; past that, or in another
-repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
+Claude Code session started in that repo, given by its name, its owner/name or its path, on the mission. Up to four run at once in the mission's repos; past that,
+in another repo, or in one that isn't on this Mac yet, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
 Workers' reports and questions about the work come to you at your next tool call, or once your turn ends; answer one with `agentfleet tell '<worker>' '<text>'`.
 When a worker's part needs the user's yes, such as marking its pull request ready or spending money, tell the worker to ask for it: a yes given
 to you doesn't count for the worker, so the user would be asked twice.

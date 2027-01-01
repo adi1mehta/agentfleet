@@ -341,6 +341,7 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **A `claude -p` run that hits a permission prompt can wait while the bridge runs,** until you answer it on the bridge or the bridge marks its ship gone. With no bridge it is denied at once.
 - **A session started from the bridge needs its repo opened in Claude Code once,** in a terminal, since `claude --bg` won't start in a folder you never trusted. A new clone is always one, also inside a folder you trusted, and the bridge never marks it trusted for you.
 - **The forms offer only repos your GitHub account reaches.** A clone with no GitHub remote, or of a repo the account lost, isn't in the search; `agentfleet worker` still takes it when a session ran there.
+- **A clone cut off when the bridge stops can leave a hidden `.agentfleet-clone-` folder** beside your clones. Nothing uses it, and you can delete it.
 - **The bridge finds a clone only where sessions ran or beside one.** One elsewhere shows as not on this Mac.
 - **The pairing link doesn't stop everything:** see `docs/architecture.md` for what it leaves open.
 
