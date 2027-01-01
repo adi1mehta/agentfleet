@@ -95,7 +95,7 @@ After a Bash call that runs `git push`, whether it succeeded or not, `fleet-log.
 
 ## Briefings are one-off model calls the bridge makes for each ship or mission
 
-`bridge/briefings.py` runs in a thread of `serve.py`. Every two seconds it looks for running ships on no mission, and open missions with a running ship, that have something their newest briefing, from any day, hasn't taken in: a report newer than its `covered_until`, or a ship that started a turn (`ships.status_since` while `working`) after its last try. A mission's reports are its ships' since each joined (`mission_members.joined_at`), and its prompts name the ship of each report and direction. A ship or mission is due at once when it has two reports and no briefing yet, or when the page asked for it; otherwise when its last try is 5 minutes old. One call runs at a time, and the log is closed meanwhile, since every hook waits on its write lock.
+`bridge/briefings.py` runs in a thread of `serve.py`. Every two seconds it looks for running ships on no mission, and open missions with a running ship, that have something their newest briefing, from any day, hasn't taken in: a report newer than its `covered_until`, a question that opened after its last try and still waits, one open then that no longer is (`briefings.check_questions_changed`), or a ship that started a turn (`ships.status_since` while `working`) after its last try. A mission's reports are its ships' since each joined (`mission_members.joined_at`), and its prompts name the ship of each report and direction. A ship or mission is due at once when it has two reports and no briefing yet, or when the page asked for it; otherwise when its last try is 5 minutes old. One call runs at a time, and the log is closed meanwhile, since every hook waits on its write lock.
 
 | `briefings` column | Holds |
 |---|---|
@@ -114,7 +114,7 @@ Each call is `claude -p --tools "" --safe-mode --output-format json --no-session
 | The last briefing, and whether it was written today or on an earlier day: from an earlier day, the model leaves out the directions it marks `Done` or `Answered` | `briefings.text`, `briefings.day` |
 | The user's directions, newest last, each with its ship, time and source | `transcript.list_directions`: each ship's newest 100 prompts, bridge orders and picker answers since `mission_members.directions_from`, or `joined_at` on a row written before that column, read back from the end of its transcript a page at a time; a worker's typed prompts are its lead's and are left out |
 | The reports newer than the last briefing's `covered_until`, or for the first briefing every report since each ship joined | `entries` |
-| The open pull requests and steps, each with its entry id as its number, and whether a pull request's review still runs (no `entries.reviewed_at`) | `entries` and `step_waiters` |
+| The open questions, pull requests and steps, each with its entry id as its number, a step with its instructions, each cut at `ITEM_CHARACTERS`, and whether a pull request's review still runs (no `entries.reviewed_at`) | `entries` and `step_waiters` |
 | The pull requests that merged or closed and the steps that were done or closed since the last briefing's `written_at`, or ever for the first briefing, and for a mission since each ship joined | `entries` |
 
 A failed call sets only `error`. The page sorts a mission's pull requests and steps by `item_order`, after replies and hails, and puts ids it doesn't name after it; an id that isn't an open item matches nothing.

@@ -37,7 +37,7 @@ The column on the left belongs to the mission you opened, else the one whose car
 | Step | Something only you can do, with its number, as "Step 12 · checkout at api" | |
 | Release checklist | The link a ship pinned with `agentfleet checklist '<link>'`, with "Open ↗", which opens it in a new tab, and Dismiss. It doesn't count as waiting on you and never opens in the reader | Below the list, where it stays in view while the list scrolls; once per link however many of the mission's ships pinned it |
 
-The briefing's model call also returns the order to take the mission's open pull requests and steps in, a step after the pull request it waits on. Items it doesn't name, such as a pull request opened since it was written, follow it: pull requests, then steps. Without a briefing, pull requests come before steps. Within each kind, what waits longest comes first, except replies and updates, newest first. Clicking a row opens it in the reader; the open one is highlighted. Other reports don't get rows: the briefing shows them.
+The briefing's model call also returns the order to take the mission's open pull requests and steps in, a step after the pull request it waits on. It gets each step's instructions, so when a step lists pull requests in an order, it is asked to keep that order. Items it doesn't name, such as a pull request opened since it was written, follow it: pull requests, then steps. Without a briefing, pull requests come before steps. Within each kind, what waits longest comes first, except replies and updates, newest first. Clicking a row opens it in the reader; the open one is highlighted. Other reports don't get rows: the briefing shows them.
 
 ## Opening a mission puts its first item in the reader
 
@@ -82,13 +82,13 @@ Under it, "2 reports not in the briefing" lists, folded, the reports it hasn't t
 | When | What happens |
 |---|---|
 | A ship's second report arrives, on any day | The bridge starts its briefing; one report alone shows as itself |
-| A ship ends a turn or takes a prompt or an order, one of its pull requests merges or closes, or a step it waits on is done or closed | The briefing is rewritten at most every 5 minutes, and only when something came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
+| A ship ends a turn or takes a prompt or an order, opens a question or has one answered, one of its pull requests merges or closes, or a step it waits on is done or closed | The briefing is rewritten at most every 5 minutes, and only when something came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
 | You open its mission while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
 | A pull request of the ship merges or closes, or a step it waits on is done or closed | The next update gets it from the fleet log |
 | A new day starts | Yesterday's briefing stays on the page, and its first update today starts from it. Directions still open carry over, and those done or answered on earlier days stay under Done and Answered |
 | The model call fails, offline or at your plan's limit | The last briefing stays with "Not updated since 10:30" and why; it's tried again 5 minutes later, or when you open it |
 
-The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each update is one call with the last briefing and what came after it, so a busy day doesn't grow one long session. A mission still starting gets none until its lead joins; its page lists its ships' unread reports. A briefing knows only what your directions, the reports and the log say, and may repeat words they quote, such as a pull request description; it goes only to the paired page.
+The bridge writes briefings with `claude -p` on your sign-in and default model, with no tools, hooks or instructions files, so they count against your plan like a session does. Each update is one call with the last briefing and what came after it, so a busy day doesn't grow one long session. A mission still starting gets none until its lead joins; its page lists its ships' unread reports. A briefing knows only what your directions, the reports and the log say, open questions and each step's first 4,000 characters included, and may repeat words they quote, such as a pull request description; it goes only to the paired page.
 
 ## A mission shows the sessions on one piece of work as one
 
