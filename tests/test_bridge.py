@@ -323,6 +323,18 @@ class Fleet:
         assert result.stdout == "", "the hook must print nothing: stdout becomes session context"
         return result
 
+    def ask_question(self, *questions, session="s1", **fields):
+        """Open a picker the way Claude Code does; return the reason when the hook sends the ship back instead."""
+        tool_input = {"questions": [{"question": text, "header": "Next", "multiSelect": False, "options": [{"label": "Yes", "description": "Do it"}, {"label": "Not now", "description": "Wait"}]} for text in questions]}
+        event = build_event("PreToolUse", session=session, tool_name="AskUserQuestion", tool_input=tool_input, **fields)
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=self.env, timeout=10)
+        assert result.returncode == 0, result.stderr
+        if not result.stdout:
+            return None
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert (decision["hookEventName"], decision["permissionDecision"]) == ("PreToolUse", "deny")
+        return decision["permissionDecisionReason"]
+
     def run_command(self, *args, session="s1"):
         """Run `agentfleet` the way a session's Bash tool does; return its exit code and what it printed."""
         env = {**self.env, "CLAUDE_CODE_SESSION_ID": session}
@@ -896,6 +908,62 @@ def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
         assert list_hails(bridge.read_fleet()) == []
 
 
+NIGHTLY_EXPORT = "Should the nightly invoice export keep running in the billing service, or move to the shared scheduler?"
+MOVE_EXPORT = "The shared scheduler could run the nightly invoice export at half the cost. Should the billing service give it up?"
+
+
+def list_picker_texts(fleet):
+    with fleet.start_bridge() as bridge:
+        return [(hail["session_id"], hail["text"]) for hail in list_hails(bridge.read_fleet())]
+
+
+def test_a_question_another_session_has_open_goes_back_once(fleet):
+    fleet.set_running_sessions(("s1", "billing", "/work/projects/api", "busy"), ("s2", "scheduler", "/work/projects/jobs", "busy"))
+    with fleet.start_bridge():
+        assert fleet.run_command("mission", "Invoice exports")[0] == 0
+    assert fleet.ask_question(NIGHTLY_EXPORT) is None
+    reason = fleet.ask_question(MOVE_EXPORT, session="s2")
+    assert f"> {NIGHTLY_EXPORT}" in reason and "> Options: Yes / Not now" in reason
+    assert "From billing, on the mission Invoice exports:" in reason
+    assert list_picker_texts(fleet) == [("s1", NIGHTLY_EXPORT)]
+    reworded = "May the billing service hand the nightly invoice export over to the shared scheduler?"
+    assert fleet.ask_question(reworded, session="s2") is None
+    assert list_picker_texts(fleet) == [("s1", NIGHTLY_EXPORT), ("s2", reworded)]
+
+
+@pytest.mark.parametrize("open_question, question, goes_back", [
+    ("Should I merge web#42 before the release?", "The docs build fails on PR 42. Rerun it?", True),
+    ("Should I merge https://github.com/acme/web/pull/42 now?", "Is pull request #42 yours to review?", True),
+    ("Which part of OPS-17 comes first?", "OPS-17 needs a second reviewer. Who?", True),
+    ("Should I merge web#42 before the release?", "The docs build fails on PR 421. Rerun it?", False),
+    ("Which payment provider should we use?", "Which color should the header use?", False),
+], ids=["a pull request", "its link", "an issue", "another pull request", "nothing in common"])
+def test_only_a_question_like_an_open_one_goes_back(fleet, open_question, question, goes_back):
+    assert fleet.ask_question(open_question) is None
+    assert bool(fleet.ask_question(question, session="s2")) == goes_back
+
+
+def test_a_question_goes_through_when_the_one_like_it_is_no_longer_open(fleet):
+    fleet.ask_question(NIGHTLY_EXPORT)
+    fleet.send_hook(build_event("SessionEnd"))
+    assert fleet.ask_question(MOVE_EXPORT, session="s2") is None
+    fleet.send_hook(build_event("UserPromptSubmit", session="s2", prompt="Keep it where it is"))
+    assert fleet.ask_question(NIGHTLY_EXPORT, session="s3") is None
+    assert fleet.ask_question(MOVE_EXPORT, session="s3") is None
+
+
+def test_a_reply_that_went_back_for_a_picker_shows_above_it_when_the_picker_goes_back_too(fleet):
+    fleet.set_running_sessions(("s1", "billing", "/work/projects/api", "busy"), ("s2", "scheduler", "/work/projects/jobs", "busy"))
+    fleet.ask_question(NIGHTLY_EXPORT)
+    reply = f"The scheduler has room for it.\n\n{MOVE_EXPORT}"
+    assert "AskUserQuestion" in fleet.end_turn(reply, session="s2")
+    assert fleet.ask_question(MOVE_EXPORT, session="s2")
+    assert fleet.ask_question(MOVE_EXPORT, session="s2") is None
+    with fleet.start_bridge() as bridge:
+        [hail] = [hail for hail in list_hails(bridge.read_fleet()) if hail["session_id"] == "s2"]
+    assert hail["explanation"] == reply
+
+
 def test_an_open_picker_is_one_hail_when_claude_code_also_asks_for_permission(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     questions = [{"question": "Which payment provider?", "header": "Provider", "multiSelect": False,
@@ -944,6 +1012,74 @@ def open_pull_request(fleet, number, session="s1", cwd="/work/projects/api"):
 def write_check(name, conclusion, started="2026-12-15T11:25:56Z"):
     return {"__typename": "CheckRun", "name": name, "workflowName": "ci", "startedAt": started,
             "status": "COMPLETED" if conclusion else "IN_PROGRESS", "conclusion": conclusion}
+
+
+def ask_about_pull_request(fleet, question, session="s1", cwd="/work/projects/api"):
+    options = [{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Wait"}]
+    questions = [{"question": question, "header": "Next", "multiSelect": False, "options": options}]
+    fleet.send_hook(build_event("PreToolUse", session=session, cwd=cwd, tool_name="AskUserQuestion", tool_input={"questions": questions}))
+
+
+FAILING = {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "FAILURE"), write_check("lint", "")]}
+
+
+@pytest.mark.parametrize("question, before, after, change", [
+    ("May I rerun the failed check on api#42?", FAILING, {"headRefOid": "bbb", "statusCheckRollup": [write_check("e2e", "SUCCESS")]}, "New commits and all checks passed since this was asked"),
+    ("May I rerun the failed check on PR 42?", FAILING, {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "SUCCESS")]}, "All checks passed since this was asked"),
+    ("Should https://github.com/acme/api/pull/42 go out?", {"headRefOid": "aaa", "statusCheckRollup": [write_check("lint", "SUCCESS")]},
+     {"headRefOid": "bbb", "statusCheckRollup": [write_check("lint", "FAILURE")]}, "New commits and lint failed since this was asked"),
+    ("Should I mark #42 ready?", {"isDraft": True}, {"isDraft": False}, "Marked ready for review since this was asked"),
+    ("Should I merge #42?", {}, {"state": "MERGED"}, "Merged since this was asked"),
+    ("Should I merge #42?", {}, {"state": "CLOSED"}, "Closed without merging since this was asked"),
+    ("May I rerun the failed check on PR 42?", FAILING, {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "FAILURE"), write_check("lint", "SUCCESS")]}, None),
+    ("May I rerun the failed check on PR 421?", FAILING, {"headRefOid": "bbb"}, None),
+], ids=["a fix", "a rerun", "a new failure", "marked ready", "merged", "closed", "nothing new", "another pull request"])
+def test_a_question_says_what_changed_on_its_pull_request_since_it_was_asked(fleet, question, before, after, change):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "release lead", "/work/projects/web", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", **before)
+    with fleet.start_bridge() as bridge:
+        ask_about_pull_request(fleet, question, session="s2", cwd="/work/projects/web")
+        fleet.wait_for_check()
+        [hail] = list_hails(bridge.read_fleet())
+        assert hail["changes"] == []
+    fleet.describe_pull_request(42, "Refund part of an order", **after)
+    with fleet.start_bridge() as bridge:
+        [hail] = list_hails(bridge.read_fleet())
+    assert [(found["pull_request"], found["text"]) for found in hail["changes"]] == ([("api#42", change)] if change else [])
+    assert all(time.time() - 60 < found["at"] <= time.time() for found in hail["changes"])
+
+
+def test_a_push_the_bridge_had_not_read_when_its_ship_asked_is_no_change(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", headRefOid="aaa")
+    with fleet.start_bridge() as bridge:
+        fleet.describe_pull_request(42, "Refund part of an order", headRefOid="bbb")
+        ask_about_pull_request(fleet, "Should I mark #42 ready?")
+        fleet.wait_for_check()
+    with fleet.start_bridge() as bridge:
+        [hail] = list_hails(bridge.read_fleet())
+    assert hail["changes"] == []
+
+
+def test_a_picker_card_shows_what_changed_and_stays_answerable(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", **FAILING)
+    with fleet.start_bridge():
+        ask_about_pull_request(fleet, "May I rerun the failed check on #42?")
+        fleet.wait_for_check()
+    fleet.describe_pull_request(42, "Refund part of an order", headRefOid="bbb", statusCheckRollup=[write_check("e2e", "SUCCESS")])
+    event = build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input={"questions": [
+        {"question": "May I rerun the failed check on #42?", "header": "Next", "multiSelect": False,
+         "options": [{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Wait"}]}]})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        expect_text(page.locator("#card .changed"), "api#42: New commits and all checks passed since this was asked, just now")
+        waiting = fleet.start_answer_hook(event)
+        page.locator("#card .option").filter(has_text="No").click()
+        page.get_by_role("button", name="Send", exact=True).click()
+        assert fleet.read_decision(waiting)["updatedInput"]["answers"] == {"May I rerun the failed check on #42?": "No"}
 
 
 def make_page(fleet, title, name=None, tool="mcp__claude-artifacts__publish_files", session="s1", **fields):
@@ -6025,9 +6161,6 @@ def start_merge_list(fleet, how=None, count=4, **states):
     fleet.end_turn("All are up.", session="s2", cwd="/work/projects/web")
     how = how or "Merge them in this order. " + " ".join(f"{at}. `{link_pull_request(number)}` (part {number})." for at, number in enumerate(reversed(numbers), 1))
     fleet.file_step("Merge the account page pull requests in this order", how=how, check="All are merged")
-
-
-MERGE_STEP = "Merge the account page pull requests in this order"
 
 
 def start_waiting_pull_requests(fleet, count, **states):

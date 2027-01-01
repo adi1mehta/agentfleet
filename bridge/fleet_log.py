@@ -27,6 +27,10 @@ SUMMARY_SOURCE_LIMIT = 2000
 PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
 # The place of a step about the machine rather than a repo: a folder name never contains a slash.
 MACHINE_PLACE = "/"
+# What two questions share when they may be the same decision: a pull request or issue, or this many words that make up this part of the shorter one.
+SHARED_WORDS, SHARED_PART = 7, 0.2
+QUESTION_WORD = re.compile(r"[a-z0-9]{4,}")
+QUESTION_REFERENCE = re.compile(r"(?:/pull/|#|\b(?:PRs?|pull requests?) #?)(\d+)\b|\b([A-Z]{2,}-\d+)\b")
 ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
@@ -37,12 +41,13 @@ ADDED_COLUMNS = (
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
-    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
+    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("entries", "asked_about", "TEXT"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
     ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"), ("mission_members", "told_at", "REAL"),
     ("ships", "parked", "INTEGER"), ("ships", "start_error", "TEXT"), ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "bot_comments_sent", "INTEGER NOT NULL DEFAULT 0"),
+    ("ships", "question_held", "INTEGER"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -550,6 +555,31 @@ def check_entry_open(db, entry_id):
     return row is not None and row["resolved_at"] is None
 
 
+def check_similar_questions(first, second):
+    references = [{number or issue for number, issue in QUESTION_REFERENCE.findall(text)} for text in (first, second)]
+    words = [set(QUESTION_WORD.findall(text.lower())) for text in (first, second)]
+    shared = len(words[0] & words[1])
+    return bool(references[0] & references[1]) or shared >= SHARED_WORDS and shared >= SHARED_PART * min(map(len, words))
+
+
+def hold_similar_question(db, session_id, text):
+    """The pickers like this question that other sessions have open, when it should go back to its ship; the next question it asks goes through."""
+    ship = read_ship(db, session_id)
+    rows = [] if ship and ship["question_held"] else db.execute(
+        "SELECT session_id, text, options, COALESCE(name, substr(session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
+        " WHERE kind = 'picker' AND resolved_at IS NULL AND status != 'left' AND session_id != ? ORDER BY entries.id", (session_id,),
+    ).fetchall()
+    similar = [row for row in rows if check_similar_questions(row["text"], text)]
+    save_ship(db, session_id, question_held=bool(similar))
+    return similar
+
+
+def quote_open_question(db, picker):
+    mission = find_ship_mission(db, picker["session_id"])
+    lines = [f"{question['question']}\nOptions: {' / '.join(question['options'])}" for question in json.loads(picker["options"])]
+    return f"From {picker['ship']}{', on the mission ' + mission['name'] if mission else ''}:\n" + quote_lines("\n".join(lines))
+
+
 def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
@@ -620,6 +650,54 @@ def save_pull_request(db, entry_id, title, details):
     # Only a branch GitHub found mergeable is told of its next conflict; it answers UNKNOWN while it works that out.
     if details["mergeable"]:
         db.execute("UPDATE entries SET conflict_told = 0 WHERE id = ?", (entry_id,))
+
+
+def list_unread_subjects(db, since):
+    """The open pull requests that a picker opened after `since` names and the bridge hasn't read since it opened."""
+    pickers = db.execute("SELECT text, asked_about FROM entries WHERE kind = 'picker' AND resolved_at IS NULL AND created_at > ?", (since,)).fetchall()
+    pull_requests = db.execute("SELECT id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL").fetchall() if pickers else []
+    return {row["id"] for picker in pickers for row in pull_requests if row["url"] not in json.loads(picker["asked_about"] or "{}") and find_own_mention(row["url"], picker["text"])}
+
+
+def describe_progress(details):
+    failed = details["failed"]
+    checks = f"{failed[0]} failed" if len(failed) == 1 else f"{len(failed)} checks failed" if failed else "all checks passed" if details["passed"] and not details["running"] else None
+    return {"head": details["head"], "draft": details["draft"], "checks": checks}
+
+
+def describe_change(before, now):
+    moved = before["head"] != now["head"]
+    parts = ["new commits"] if moved else []
+    if now["checks"] and (moved or now["checks"] != before["checks"]):
+        parts.append(now["checks"])
+    if before["draft"] and not now["draft"]:
+        parts.append("marked ready for review")
+    return join_names(parts) if parts else None
+
+
+def note_question_changes(db, url, read_at, details=None, state=None):
+    """Save on each open picker that names the pull request how it stood when the bridge first read it after the picker opened, then what
+    changed since. What the log held when the picker opened can be a minute old, and the ship's own push would count as a change."""
+    for picker in db.execute("SELECT id, text, asked_about, created_at FROM entries WHERE kind = 'picker' AND resolved_at IS NULL").fetchall():
+        asked_about = json.loads(picker["asked_about"] or "{}")
+        subject = asked_about.get(url)
+        if subject:
+            change = {"merged": "merged", "closed": "closed without merging"}.get(state) or describe_change(subject["before"], describe_progress(details))
+            if change == subject["change"]:
+                continue
+            subject.update(change=change, at=time.time())
+        elif details and picker["created_at"] < read_at and find_own_mention(url, picker["text"]):
+            asked_about[url] = {"before": describe_progress(details), "change": None}
+        else:
+            continue
+        db.execute("UPDATE entries SET asked_about = ? WHERE id = ?", (json.dumps(asked_about), picker["id"]))
+
+
+def list_question_changes(asked_about):
+    return [
+        {"pull_request": "#".join(url.split("/")[-3::2]), "text": f"{subject['change'][0].upper()}{subject['change'][1:]} since this was asked", "at": subject["at"]}
+        for url, subject in json.loads(asked_about or "{}").items() if subject["change"]
+    ]
 
 
 def list_seen_comments(db, entry_id):
@@ -953,7 +1031,7 @@ def write_message_title(entry):
 def describe_message(row):
     entry = {**row, "options": json.loads(row["options"]) if row["options"] else None}
     title, preview = split_first_sentence(row["text"]) if row["kind"] == "report" else (write_message_title(entry), "")
-    return {**entry, "title": title[:200], "preview": preview[:240]}
+    return {**entry, "title": title[:200], "preview": preview[:240], "changes": list_question_changes(row["asked_about"])}
 
 
 def list_steps_to_show(db):
