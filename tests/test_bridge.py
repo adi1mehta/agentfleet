@@ -83,10 +83,11 @@ if "--bg" in args:
     fcntl.flock(lock, fcntl.LOCK_EX)
     # A session that ran in the background keeps its name, and any flag starts a copy of it; one from a terminal gets a made-up name unless it's passed one.
     jobs = json.load(open(os.environ["FAKE_AGENTS_FILE"] + ".jobs"))
-    copied = resumed in jobs and args[:4] != ["--bg", "--resume", resumed, "--"]
+    runs = any(agent["sessionId"] == resumed and "pid" in agent for agent in json.load(open(os.environ["FAKE_AGENTS_FILE"])))
+    copied = runs or resumed in jobs and args[:4] != ["--bg", "--resume", resumed, "--"]
     session = resumed if resumed and not copied else str(uuid.uuid4())
     name = args[args.index("--name") + 1] if "--name" in args else jobs[resumed]["name"] if resumed in jobs else "a made-up name"
-    agents = json.load(open(os.environ["FAKE_AGENTS_FILE"]))
+    agents = [agent for agent in json.load(open(os.environ["FAKE_AGENTS_FILE"])) if agent["sessionId"] != session]
     agents.append({{"id": session[:8], "sessionId": session, "name": name, "cwd": os.getcwd(), "status": "idle", "kind": "background", "pid": 1, "startedAt": 0}})
     open(os.environ["FAKE_AGENTS_FILE"], "w").write(json.dumps(agents))
     open(os.environ["FAKE_AGENTS_FILE"] + ".jobs", "w").write(json.dumps({{**jobs, session: agents[-1]}}))
@@ -95,6 +96,9 @@ if "--bg" in args:
     # Claude Code starts the session in a process that was already running, with that process's variables and not the caller's.
     stale = {{name: "1" for name in ("AGENTFLEET_MISSION", "AGENTFLEET_WORKER", "AGENTFLEET_SHIP")}}
     subprocess.run([sys.executable, {str(HOOK)!r}], input=json.dumps(event), text=True, check=True, env={{**os.environ, **stale}})
+    if resumed:
+        event = {{**event, "hook_event_name": "UserPromptSubmit", "prompt": args[-1]}}
+        subprocess.run([sys.executable, {str(HOOK)!r}], input=json.dumps(event), text=True, check=True, env={{**os.environ, **stale}})
     print(f"backgrounded · {{session[:8]}} · {{name}}")
     sys.exit()
 with open(os.environ["FAKE_MODEL_CALLS"], "a") as calls:
@@ -224,6 +228,21 @@ class Fleet:
         jobs.write_text(json.dumps({
             **json.loads(jobs.read_text()), **{agent["sessionId"]: agent for agent in json.loads(self.agents_file.read_text()) if agent["kind"] == "background"},
         }))
+
+    def stop_process(self, session):
+        """Claude Code stops an idle background session's process: it stays listed, with no process and no status, and no hook runs."""
+        agents = json.loads(self.agents_file.read_text())
+        for agent in agents:
+            if agent["sessionId"] == session:
+                del agent["pid"], agent["status"]
+                agent["state"] = "blocked"
+        self.agents_file.write_text(json.dumps(agents))
+
+    def write_ship(self, session, **fields):
+        log = sqlite3.connect(Path(self.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5)
+        with log:
+            log.execute(f"UPDATE ships SET {', '.join(f'{field} = ?' for field in fields)} WHERE session_id = ?", (*fields.values(), session))
+        log.close()
 
     def describe_pull_request(self, number, title, **fields):
         """What GitHub says about one pull request from now on."""
@@ -7786,6 +7805,7 @@ def test_resuming_a_ship_opens_its_mission_again_or_joins_the_open_one_by_its_na
         bridge.wait_for_ship("sign-in lead")
         assert read_missions(bridge) == [("Sign-in pages", "s1", ["s1", "s2"])]
         fleet.end_turn("The API is in.", session="s2", cwd=str(web))
+        fleet.end_turn("The sign-in pages wait for the API.", session="s1", cwd=str(web))
         fleet.wait_for_check()
         assert fleet.read_stopped_sessions() == ["s1"]
         assert bridge.end_mission(mission) == 200
@@ -9326,3 +9346,205 @@ def test_bridge_start_says_why_the_bridge_stopped_before_it_was_ready(fleet):
     assert status == 1 and printed.startswith("The bridge stopped before it was ready:\n"), printed
     assert "unable to open database file" in printed and printed.endswith(f"Everything it printed is in {log}.\n")
     assert "Traceback" in log.read_text() and check_port_free(fleet.env["AGENTFLEET_BRIDGE_PORT"])
+
+
+def park_ship(fleet, bridge, session="s1", name="checkout", folder=None):
+    """Claude Code stops a background ship that ended its turn on a question; return the folder it ran in."""
+    if folder is None:
+        folder = fleet.open_repo("api", "old1")
+        fleet.set_running_sessions((session, name, str(folder), "idle", "background"))
+    fleet.write_transcript({"type": "user", "cwd": str(folder), "message": {"role": "user", "content": "Move the sign-in button."}}, session=session, project=folder)
+    fleet.send_hook(build_event("UserPromptSubmit", session=session, cwd=str(folder), prompt="Move the sign-in button."))
+    waiting = fleet.start_orders_hook(session=session)
+    # A worker's question goes to its lead, so only another ship's is sent back for a picker.
+    if fleet.end_turn("Should the button sit under the logo?", session=session, cwd=str(folder)):
+        fleet.end_turn("Should the button sit under the logo?", session=session, cwd=str(folder), stop_hook_active=True)
+    bridge.wait_for_listening_ship(name)
+    waiting.kill()
+    fleet.stop_process(session)
+    for _ in range(80):
+        if find_ship(bridge.read_fleet(), name)["parked"]:
+            return folder
+        time.sleep(0.1)
+    raise AssertionError("the bridge never saw that the process stopped")
+
+
+def list_resumes(fleet, count=1):
+    return [call for call in fleet.read_background_calls(count) if "--resume" in call["args"]]
+
+
+def test_an_order_starts_a_ship_whose_process_claude_code_stopped(fleet):
+    with fleet.start_bridge() as bridge:
+        folder = park_ship(fleet, bridge)
+        orders = ("Yes, under the logo.", "Keep the old size.")
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(bridge.order, orders)) == [200, 200]
+        [call] = list_resumes(fleet)
+        assert call["cwd"] == str(folder) and call["args"][:4] == ["--bg", "--resume", "s1", "--"]
+        first, second = sorted(orders, key=lambda text: text not in call["args"][4])
+        assert call["args"][4] == f"{transcript.ORDER_INTRODUCTION}\n\n{first}"
+        state = bridge.read_fleet()
+        ship = find_ship(state, "checkout")
+        assert (ship["orders"], ship["in_turn"], ship["parked"], list_hails(state)) == (first, True, False, [])
+        # The order sent while the first one started the ship waits for it like any other.
+        assert second in wait_for_handover(fleet, second)
+
+
+def test_failed_checks_wait_for_a_stopped_ship_until_an_order_starts_it(fleet):
+    with fleet.start_bridge() as bridge:
+        folder = fleet.open_repo("api", "old1")
+        fleet.set_running_sessions(("s1", "checkout", str(folder), "idle", "background"))
+        open_pull_request(fleet, 42, cwd=str(folder))
+        park_ship(fleet, bridge, folder=folder)
+    fleet.describe_pull_request(42, "Move the sign-in button", headRefOid="1" * 40, baseRefName="main", statusCheckRollup=[write_check("lint", "FAILURE")])
+    with fleet.start_bridge() as bridge:
+        fleet.wait_for_check()
+        assert ["pull/42" in order["text"] for order in list_orders(bridge.read_fleet())] == [True]
+        assert list_resumes(fleet, 0) == []
+        assert bridge.order("Yes, under the logo.") == 200
+        told = wait_for_handover(fleet, "pull/42")
+        assert told.startswith(transcript.FIX_NOTICE_INTRODUCTION) and "lint" in told
+
+
+def test_a_merge_starts_a_stopped_worker_which_stops_after_its_merge_turn(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        open_pull_request(fleet, 42, session=worker, cwd=str(web))
+        park_ship(fleet, bridge, worker, "web-worker-1", web)
+    set_pull_request_state(fleet, 42)
+    Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+    with fleet.start_bridge() as bridge:
+        list_resumes(fleet, 2)
+        fleet.wait_for_check()
+        assert len(list_resumes(fleet, 2)) == 1 and fleet.read_stopped_sessions(0) == []
+        os.unlink(fleet.env["FAKE_BACKGROUND_ERROR"])
+        fleet.write_ship(worker, start_error=None)
+        list_resumes(fleet, 3)
+        fleet.wait_for_check()
+        call = list_resumes(fleet, 3)[1]
+        assert call["args"][4].startswith(transcript.NOTICE_INTRODUCTION) and "https://github.com/acme/web/pull/42" in call["args"][4]
+        assert fleet.read_stopped_sessions(0) == []
+        fleet.end_turn("Cleaned up after 42.", session=worker, cwd=str(web))
+        assert fleet.read_stopped_sessions() == [worker]
+
+
+def test_a_workers_report_starts_its_stopped_lead(fleet):
+    web = start_led_mission(fleet)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle", "background"))
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        wait_for_handover(fleet, "web-worker-1", session="s1")
+        fleet.send_hook(build_event("UserPromptSubmit", session=worker, cwd=str(web), prompt="Move the sign-in button."))
+        park_ship(fleet, bridge, "s1", "sign-in lead", web)
+        fleet.end_turn("The button sits under the logo.", session=worker, cwd=str(web))
+        list_resumes(fleet, 2)
+        fleet.wait_for_check()
+        [call] = list_resumes(fleet, 2)
+        assert call["args"][2] == "s1" and call["args"][4].startswith(transcript.WORKER_NEWS_INTRODUCTION)
+        assert "web-worker-1 reported:\n> The button sits under the logo." in call["args"][4]
+
+
+def test_a_failed_start_keeps_your_order_and_says_why(fleet, open_page):
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        park_ship(fleet, bridge)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+        box = page.get_by_label("Orders for checkout")
+        page.get_by_text("Claude Code stopped checkout while it waited. Your order starts it again, which takes a few seconds longer.").wait_for()
+        box.fill("Yes, under the logo.")
+        box.press("Enter")
+        page.get_by_text("checkout didn't start, so your order is still here: You've hit your usage limit.").wait_for()
+        assert box.input_value() == "Yes, under the logo."
+        assert [hail["text"] for hail in list_hails(bridge.read_fleet())] == ["Should the button sit under the logo?"]
+
+        os.unlink(fleet.env["FAKE_BACKGROUND_ERROR"])
+        box.press("Enter")
+        page.wait_for_function("() => document.querySelector('#order-box textarea')?.value === ''")
+        assert list_resumes(fleet, 2)[-1]["args"][4].endswith("Yes, under the logo.")
+
+
+def test_an_order_is_refused_when_the_bridge_cannot_tell_whether_the_ship_runs(fleet):
+    with fleet.start_bridge() as bridge:
+        park_ship(fleet, bridge)
+        fleet.break_session_list()
+        assert bridge.order("Yes, under the logo.") == 409
+        assert b"can't find it in Claude Code's list of sessions" in bridge.last_body
+        assert list_resumes(fleet, 0) == []
+
+
+def test_a_leads_message_starts_a_stopped_ship_once(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        park_ship(fleet, bridge, worker, "web-worker-1", web)
+        status, printed = fleet.run_command("tell", "web-worker-1", "Match the logo's color.")
+        assert status == 0 and "Claude Code stopped web-worker-1 while it waited. The bridge starts it again with your message, marked as from you." in printed
+        list_resumes(fleet, 2)
+        time.sleep(1)
+        [call] = list_resumes(fleet, 2)
+        assert call["args"][4] == f"{transcript.TELL_INTRODUCTION}\n\nFrom sign-in lead:\n> Match the logo's color."
+
+
+def test_a_lead_hears_why_its_message_could_not_start_a_ship(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        park_ship(fleet, bridge, worker, "web-worker-1", web)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+        assert fleet.run_command("tell", "web-worker-1", "Match the logo's color.")[0] == 0
+        told = wait_for_handover(fleet, "web-worker-1 (web) never got your message", session="s1")
+        assert "couldn't start it again: You've hit your usage limit. If it still applies" in told and "> Match the logo's color." in told
+        status, printed = fleet.run_command("tell", "web-worker-1", "Keep the old size.")
+        assert status == 0 and "Starting it again failed: You've hit your usage limit. It gets your message once it runs." in printed
+        time.sleep(1)
+        assert len(list_resumes(fleet, 2)) == 1
+
+
+def test_pressing_done_starts_a_stopped_ship_to_check_its_step(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+        fleet.file_step(session=worker)
+        park_ship(fleet, bridge, worker, "web-worker-1", web)
+        [step] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "step"]
+        assert [waiter["listening"] for waiter in step["waiters"]] == [True]
+        assert bridge.finish_step(step) == 200
+        list_resumes(fleet, 2)
+        time.sleep(1)
+        [call] = list_resumes(fleet, 2)
+        assert call["args"][4].startswith(transcript.ORDER_INTRODUCTION) and "> Revoke the test API key" in call["args"][4]
+
+
+def test_a_check_that_could_not_start_its_ship_comes_after_the_order_that_does(fleet):
+    with fleet.start_bridge() as bridge:
+        folder = fleet.open_repo("api", "old1")
+        fleet.set_running_sessions(("s1", "checkout", str(folder), "idle", "background"))
+        fleet.file_step()
+        park_ship(fleet, bridge, folder=folder)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+        [step] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "step"]
+        assert bridge.finish_step(step) == 200
+        list_resumes(fleet)
+        time.sleep(1)
+        assert len(list_resumes(fleet)) == 1
+        assert find_ship(bridge.read_fleet(), "checkout")["start_error"] == "You've hit your usage limit."
+
+        os.unlink(fleet.env["FAKE_BACKGROUND_ERROR"])
+        assert bridge.order("Yes, under the logo.") == 200
+        assert "> Revoke the test API key" in wait_for_handover(fleet, "Revoke the test API key")
+        assert find_ship(bridge.read_fleet(), "checkout")["start_error"] is None
+
+
+def test_an_order_that_started_a_ship_shows_as_yours_in_its_conversation(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle", "background"))
+    fleet.write_transcript({"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": f"{transcript.ORDER_INTRODUCTION}\n\nYes, under the logo."}})
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship()
+        [message] = bridge.read_channel()["messages"]
+    assert (message["kind"], message["text"], message["bridge"]) == ("prompt", "Yes, under the logo.", True)

@@ -37,7 +37,7 @@ ADDED_COLUMNS = (
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
     ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"), ("mission_members", "told_at", "REAL"),
-    ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "bot_comments_sent", "INTEGER NOT NULL DEFAULT 0"),
+    ("ships", "parked", "INTEGER"), ("ships", "start_error", "TEXT"), ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "bot_comments_sent", "INTEGER NOT NULL DEFAULT 0"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS ships (
     turn_offset INTEGER,
     orders_hook TEXT,
     orders_returned_at REAL,
+    parked INTEGER,
+    start_error TEXT,
     last_order TEXT,
     bridge_order TEXT,
     typed_order TEXT,
@@ -500,12 +502,12 @@ def return_orders(db, session_id):
     return_tells(db, session_id)
 
 
-def return_tells(db, session_id):
+def return_tells(db, session_id, reason="an API error ended its turn, or it stopped or restarted, before it could take it"):
     """Give each lead back what it told a session that never took it; it is then as good as told, so the session doesn't wait for it."""
     ship = db.execute("SELECT COALESCE(name, substr(session_id, 1, 8)) AS name, COALESCE(repo, 'unknown') AS repo FROM ships WHERE session_id = ?", (session_id,)).fetchone()
     for tell in db.execute("SELECT * FROM tells WHERE session_id = ? AND told_at IS NULL ORDER BY id", (session_id,)).fetchall():
         db.execute("UPDATE tells SET told_at = ? WHERE id = ?", (time.time(), tell["id"]))
-        add_ship_notice(db, tell["sender"], f"{ship['name']} ({ship['repo']}) never got your message: an API error ended its turn, or it stopped or restarted, before it could take it."
+        add_ship_notice(db, tell["sender"], f"{ship['name']} ({ship['repo']}) never got your message: {reason}."
                         f" If it still applies, send it again with agentfleet tell.\n{quote_lines(tell['text'])}")
 
 
@@ -799,7 +801,7 @@ def mark_notices_told(db, session_id, ids):
 
 
 def mark_ship_left(db, session_id):
-    save_ship(db, session_id, status="left")
+    save_ship(db, session_id, status="left", parked=False)
     return_orders(db, session_id)
     # One missed read of the session list also lands here, so the marks to stop it stay until it starts again.
     resolve_entries(db, session_id, BLOCKING_KINDS)
@@ -924,7 +926,7 @@ def describe_ship(ship, messages, pages, mission_id, workers):
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["last_order"] or ""),
         "in_turn": check_in_turn(ship), "pages": pages,
         "working_on": strip_markdown(ship["working_on"] or ""), "background": [task.get("description") or task.get("type") for task in json.loads(ship["background"] or "[]")], "mission": mission_id, "worker": ship["session_id"] in workers,
-        "session_kind": ship["session_kind"],
+        "session_kind": ship["session_kind"], "parked": bool(ship["parked"]), "start_error": ship["start_error"],
     }
 
 
@@ -1130,6 +1132,26 @@ def list_untold_steps(db, session_id=None):
         " WHERE step_waiters.told_at IS NULL AND entries.resolved_at IS NOT NULL AND entries.outcome != 'dismissed'"
         " AND (? IS NULL OR step_waiters.session_id = ?) ORDER BY entries.resolved_at, step_id", (session_id, session_id),
     ).fetchall()
+
+
+def list_ships_to_start(db):
+    """The ships whose process Claude Code stopped that start again for what waits: a merged or closed pull request, a step to check, a worker's news or a lead's message."""
+    parked = {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE parked AND start_error IS NULL AND status != 'left'")}
+    settled = [*list_untold_pull_requests(db), *list_untold_steps(db)]
+    return parked & ({row["session_id"] for row in settled if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]})
+
+
+def restore_untold_messages(db, session_id, taken_at, reason):
+    """Undo taking the messages a failed start carried, so they wait for the next one; each lead gets what it told the ship back, with the reason."""
+    for table in ("mission_notices", "step_waiters", "tells"):
+        db.execute(f"UPDATE {table} SET told_at = NULL WHERE session_id = ? AND told_at >= ?", (session_id, taken_at))
+    db.execute("UPDATE entries SET told_at = NULL WHERE session_id = ? AND kind IN ('pr', 'worker') AND told_at >= ?", (session_id, taken_at))
+    db.execute(
+        "UPDATE entries SET told_at = NULL WHERE kind = 'report' AND told_at >= ? AND session_id IN (SELECT members.session_id FROM mission_members AS members"
+        " JOIN missions ON missions.id = mission_id WHERE lead = ?)", (taken_at, session_id),
+    )
+    db.execute("UPDATE workers SET merge_told_at = NULL WHERE session_id = ? AND merge_told_at >= ?", (session_id, taken_at))
+    return_tells(db, session_id, reason)
 
 
 def take_step_message(db, session_id):

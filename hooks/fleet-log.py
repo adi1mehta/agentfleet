@@ -257,15 +257,20 @@ def record_event(db, event):
         fleet_log.save_ship(db, session, cwd)
         # Compaction starts no session, and it can come in the middle of a turn.
         if event.get("source") != "compact":
-            fleet_log.save_ship(db, session, status="idle", queue_offset=None, changes_left=None, expected_stop_at=None, dismissed_at=None)
+            parked = (fleet_log.read_ship(db, session) or {"parked": False})["parked"]
+            fleet_log.save_ship(
+                db, session, status="idle", queue_offset=None, changes_left=None, expected_stop_at=None, dismissed_at=None, parked=False, start_error=None,
+            )
             # The bridge can put a new ship on a mission that ended meanwhile before this runs, and the mark that stops the ship stays.
-            if event.get("source") != "startup":
+            if event.get("source") != "startup" and not parked:
                 fleet_log.clear_stop_marks(db, session)
-            fleet_log.return_orders(db, session)
+            # A ship whose process Claude Code stopped goes on as if it had sat idle, so what waited still reaches it.
+            if not parked:
+                fleet_log.return_orders(db, session)
     elif name == "UserPromptSubmit":
-        # The bridge's prompt to a session it resumed reads none of the ship's reports, as a waking message doesn't.
+        # The bridge's prompt to a session it starts again reads none of the ship's reports, as a waking message doesn't.
         prompt = event.get("prompt", "")
-        ship, typed = fleet_log.read_ship(db, session), not transcript.WAKING_PROMPT.match(prompt) and prompt != transcript.RESUME_PROMPT
+        ship, typed = fleet_log.read_ship(db, session), not transcript.check_bridge_prompt(prompt)
         running = ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path"))
         # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
         if typed and running:
