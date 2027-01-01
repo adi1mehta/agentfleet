@@ -82,7 +82,7 @@ Under it, "2 reports not in the briefing" lists, folded, the reports it hasn't t
 | When | What happens |
 |---|---|
 | A ship's second report arrives, on any day | The bridge starts its briefing; one report alone shows as itself |
-| A ship ends a turn, or takes a prompt or an order | The briefing is rewritten at most every 5 minutes, and only when something came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
+| A ship ends a turn or takes a prompt or an order, one of its pull requests merges or closes, or a step it waits on is done or closed | The briefing is rewritten at most every 5 minutes, and only when something came in, so a quiet night runs nothing; until then it says "It takes in 2 new reports at the next update" |
 | You open its mission while reports newer than it wait | It says "Updating with 2 new reports", and the update runs at once |
 | A pull request of the ship merges or closes, or a step it waits on is done or closed | The next update gets it from the fleet log |
 | A new day starts | Yesterday's briefing stays on the page, and its first update today starts from it. Directions still open carry over, and those done or answered on earlier days stay under Done and Answered |

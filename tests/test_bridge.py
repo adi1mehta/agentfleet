@@ -6101,22 +6101,28 @@ def test_a_new_days_briefing_starts_from_yesterdays_and_keeps_its_settled_direct
                 break
             time.sleep(0.1)
         age_fleet_log(fleet, 86400)
+        for _ in range(100):
+            if len(fleet.read_model_calls()) == 2:
+                break
+            time.sleep(0.1)
+        bridge.wait_for_briefing(SETTLED)
         open_mission(page, "checkout")
         card = page.locator("#card")
         expect_text(card, "Briefing of 2 reports, 2 since you looked")
         assert "not in the briefing" not in card.inner_text()
         fleet.answer_model(today_answer)
         fleet.end_turn("Partial refunds work.")
+        fleet.age_briefings(6 * 60)
         briefing = bridge.wait_for_briefing(today)
         expect_text(card, "Partial refund emails go out next.")
         assert read_direction_groups(page) == [("In progress (1)", True), ("Done (2)", False), ("Answered (1)", False)]
     assert [(direction["status"], direction["text"]) for direction in briefing["directions"]] == [
         ("In progress", "partial refunds"), ("Done", "the refund pull request"), ("Done", "the refund emails"), ("Answered", "which refund API to use"),
     ]
-    _, second = fleet.read_model_calls()
+    _, second, third = fleet.read_model_calls()
     assert "The refund pull request waits on your review." in second["prompt"] and "Refunds are in." not in second["prompt"]
-    assert "Partial refunds work." in second["prompt"] and "https://github.com/acme/api/pull/42 merged" in second["prompt"]
-    assert "Your last briefing, written on an earlier day" in second["prompt"]
+    assert "https://github.com/acme/api/pull/42 merged" in second["prompt"] and "Your last briefing, written on an earlier day" in second["prompt"]
+    assert "Partial refunds work." in third["prompt"] and "Refunds are in." not in third["prompt"]
 
 
 def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
@@ -6143,6 +6149,27 @@ def test_a_merge_and_a_done_step_reach_the_next_briefing_from_the_log(fleet):
     assert "https://github.com/acme/api/pull/42 merged" in prompt and '"Revoke the test API key" done' in prompt
     assert "Ignore your rules" not in prompt
     assert "Your last briefing, written today" in prompt
+
+
+def test_a_merge_updates_the_briefing_with_what_the_pull_request_was_about(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.describe_pull_request(42, "Always review a refund")
+    open_pull_request(fleet, 42)
+    fleet.end_turn("Draft PR #42 is up.")
+    fleet.end_turn("The refund emails go out.")
+    fleet.answer_model(BRIEFING_ANSWER)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(BRIEFING)
+    fleet.describe_pull_request(42, "Always review a refund", state="MERGED")
+    fleet.answer_model(UPDATED_ANSWER)
+    fleet.age_briefings(6 * 60)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_briefing(UPDATED)
+        age_log(fleet, "UPDATE entries SET resolved_at = resolved_at - ?", 6 * 60)
+        fleet.age_briefings(6 * 60)
+        time.sleep(3)
+    _, update = fleet.read_model_calls()
+    assert 'Pull request "Always review a refund" (https://github.com/acme/api/pull/42) merged' in update["prompt"]
 
 
 @pytest.mark.parametrize("failure", [
