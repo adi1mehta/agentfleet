@@ -1011,7 +1011,7 @@ def read_last_report(db, session_id):
 # Steps only you can do
 
 # The waiters no hook can tell of a change to their step.
-UNREACHABLE = "session_id NOT IN (SELECT session_id FROM ships WHERE status != 'left' AND orders_hook IS NOT NULL)"
+UNREACHABLE_WAITER = "session_id NOT IN (SELECT session_id FROM ships WHERE status != 'left' AND orders_hook IS NOT NULL)"
 
 
 def find_session_repo(db, session_id, cwd):
@@ -1033,7 +1033,8 @@ def list_open_steps(db):
         " WHERE entries.resolved_at IS NULL ORDER BY joined_at, step_waiters.rowid"
     ).fetchall()
     edits = db.execute(
-        "SELECT step_edits.*, COALESCE(ships.name, substr(session_id, 1, 8)) AS ship FROM step_edits LEFT JOIN ships USING (session_id) ORDER BY step_edits.rowid"
+        "SELECT step_edits.*, COALESCE(ships.name, substr(session_id, 1, 8)) AS ship FROM step_edits LEFT JOIN ships USING (session_id)"
+        " WHERE step_id IN (SELECT id FROM entries WHERE kind = 'step' AND resolved_at IS NULL) ORDER BY step_edits.rowid"
     ).fetchall()
     return [
         {**describe_message(row), "waiters": [
@@ -1049,7 +1050,7 @@ def list_open_steps(db):
 
 def file_step(db, session_id, place, title, options):
     """File a step, or join the open one with its title and give it your text; a title you dismissed stays dismissed."""
-    title, options = " ".join(title.split()), json.dumps(options)
+    title = " ".join(title.split())
     last = db.execute(
         "SELECT * FROM entries WHERE kind = 'step' AND repo = ? AND text = ? COLLATE NOCASE ORDER BY resolved_at IS NULL DESC, id DESC",
         (place, title),
@@ -1057,12 +1058,13 @@ def file_step(db, session_id, place, title, options):
     if last and last["outcome"] == "dismissed":
         return "dismissed", last
     if last and last["resolved_at"] is None:
-        db.execute("UPDATE entries SET session_id = ?, text = ?, options = ? WHERE id = ?", (session_id, title, options, last["id"]))
+        db.execute("UPDATE entries SET session_id = ?, text = ? WHERE id = ?", (session_id, title, last["id"]))
         add_waiter(db, last, session_id)
+        edit_step(db, session_id, find_open_step(db, last["id"]), options, "Filed again with this text")
         return "joined", last
     db.execute(
         "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'step', ?, ?, ?, ?)",
-        (session_id, title, options, place, time.time()),
+        (session_id, title, json.dumps(options), place, time.time()),
     )
     step = db.execute("SELECT * FROM entries WHERE id = last_insert_rowid()").fetchone()
     add_waiter(db, step, session_id)
@@ -1122,7 +1124,7 @@ def edit_step(db, session_id, step, changes, reason):
         (step["id"], session_id, json.dumps(parts), reason, now),
     )
     db.execute(
-        f"UPDATE step_waiters SET edit_told_at = ? WHERE step_id = ? AND (session_id = ? OR {UNREACHABLE})", (now, step["id"], session_id),
+        f"UPDATE step_waiters SET edit_told_at = ? WHERE step_id = ? AND (session_id = ? OR {UNREACHABLE_WAITER})", (now, step["id"], session_id),
     )
     return "edited", step
 
@@ -1154,7 +1156,7 @@ def settle_step(db, step_id, outcome, session_id=None):
     now = time.time()
     db.execute("UPDATE entries SET resolved_at = ?, outcome = ? WHERE id = ?", (now, outcome, step_id))
     db.execute(
-        f"UPDATE step_waiters SET told_at = ? WHERE step_id = ? AND told_at IS NULL AND (session_id IS ? OR {UNREACHABLE})",
+        f"UPDATE step_waiters SET told_at = ? WHERE step_id = ? AND told_at IS NULL AND (session_id IS ? OR {UNREACHABLE_WAITER})",
         (now, step_id, session_id),
     )
 

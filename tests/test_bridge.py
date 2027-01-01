@@ -5271,6 +5271,9 @@ def test_a_session_corrects_an_open_step_and_it_keeps_its_place(fleet):
         [renamed, _] = list_steps(bridge.read_fleet())
         assert (renamed["id"], renamed["title"], renamed["options"]) == (before[0]["id"], "Email the new supplier", {"how": "Send: renews on 3 May", "check": "They reply"})
         assert [edit["reason"] for edit in renamed["edits"]] == ["The renewal date was wrong", "They moved"]
+        fleet.file_step("Email the new supplier", how="Send: renews on 3 March", check="They reply")
+        [refiled, _] = list_steps(bridge.read_fleet())
+        assert [(edit["ship"], edit["parts"]) for edit in refiled["edits"]][2:] == [("checkout", ["how"])]
         listed = fleet.run_command("steps")[1]
         assert "Changed by search" in listed and "They moved" in listed
 
@@ -5458,7 +5461,8 @@ def test_a_ship_that_joins_a_step_filed_again_never_gets_the_old_check(fleet):
         fleet.file_step(how="Open Developers, then API keys, then the test key", session="s2")
         state = bridge.read_fleet()
         [again] = list_steps(state)
-        assert (list_waiters(again), state["orders"]) == ([("checkout", True), ("search", True)], [])
+        assert list_waiters(again) == [("checkout", True), ("search", True)]
+        assert [(order["ship"], order["notice"]) for order in state["orders"]] == [("checkout", True)] and "then the test key" in state["orders"][0]["text"]
 
 
 def test_taking_back_a_check_of_a_step_filed_again_moves_its_ship_to_the_newer_one(fleet):
