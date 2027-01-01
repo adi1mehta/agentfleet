@@ -14,16 +14,25 @@ the E2E suite does not?** Answer it by breaking the code, not by reading the tes
 2. Find the E2E/flow tests: tests that drive a surface a real caller uses (HTTP
    endpoint, admin form, MCP tool, browser, or a script run as a subprocess the way
    its real caller runs it). A test that reaches the surface through a shared
-   helper (`form_post`, a client wrapper) counts. Everything else is a candidate.
-   List your split and ask once before going further.
+   helper (`form_post`, a client wrapper) counts. Everything else is a candidate. Make this split
+   again for every prune: an old one misses tests added since.
+   List your split and ask once before going further. If most tests are E2E, offer a
+   second pass, in its own PR, for E2E tests that repeat each other: they become the
+   candidates, except any that a delete in the first pass relies on.
 3. Count the candidates. Over about 1,000, offer to do one area per PR as well as
-   all at once, with a rough time and usage cost for each. A full pass on 4,000
+   all at once, with a rough time and usage cost for each. For areas, agree on the order
+   once, then start the next as soon as a PR is up, without waiting for the merge, and
+   say in each report which areas are left. Put the deletes of a PR that isn't merged in
+   the next queue's `ignore_tests`. Before deleting, also run `check` on each earlier queue
+   folder with its deletes and the new ones in one file: an earlier delete may rely on a
+   test you are about to delete. A full pass on 4,000
    tests took about nine hours and ran into the usage limit.
 4. Run the whole suite with `--durations=30`. Record the counts, the time, and
    which failures are environmental (a missing system binary) and pass in CI. If
    fixed per-test costs dominate (an engine or server built per test, a serial
-   run), fixing those is the first PR; offer it before pruning, which may then not
-   be needed.
+   run), fixing those is its own PR; offer it first. It doesn't replace the prune:
+   a useless test goes even if it is fast. A time saved on your machine is a guess
+   until CI shows it.
 5. **Build an E2E coverage map once,** at the commit the queue will use:
    `COVERAGE_FILE=<scratchpad>/flow.coverage pytest <E2E files> --cov=<src>
    --cov-context=test --cov-report=`. The queue uses it to run only the E2E tests
@@ -54,7 +63,7 @@ Create `<scratchpad>/queue/breaks/` and `<scratchpad>/queue/queue.json`:
 | Key | Meaning |
 |---|---|
 | `repo`, `commit` | the repo's path, and the commit to test. A queue stays on the commit it first ran on; for another commit, use a new queue folder |
-| `command` | the test command from inside a worktree, such as `[".venv/bin/python", "-m", "pytest"]`. Never `uv run --with`: it needs the network on every run |
+| `command` | the test command from inside a worktree, such as `[".venv/bin/python", "-m", "pytest"]`. Never `uv run --with`: it needs the network on every run. For pytest, install `pytest-timeout` in `setup` and add `--timeout=30` (more if a normal test takes longer), so one hanging test fails instead of using up the run. A hang counts as noticing the break only if the broken rule causes it |
 | `setup` | shell command run once per worktree, such as `uv sync --frozen` |
 | `env` | variables for each run. `{worker}` becomes the worker's number and `{queue}` a name unique to this queue, for tests that need their own database (`prune_{queue}_{worker}`). `SENTRY_DSN` is already blank; blank any other error reporter here, or the broken code reports to the real one |
 | `coverage`, `flow_tests` | the map's path, and the list of E2E test ids |
@@ -105,7 +114,10 @@ For each candidate test:
      reads that state. If a later step reads it, treat the state as a contract and
      break the code instead.
    - It asserts logging, a metric call, a default value, an import, or that a
-     function was called.
+     function was called. Not when people rely on the line or number: an audit record,
+     a log support searches, a metric behind an alert. Break that instead.
+   - It tests code nothing calls. Mark it; the lead searches the app, docs, scripts and
+     skills, then deletes the code with the test.
    - It guards a decision rather than a behavior: a removed check stays absent,
      a list stays as written. That is review's job.
    - It tests a data migration that has already run in every environment. Mark
@@ -116,11 +128,12 @@ For each candidate test:
    generic condition flip that ignores the claim is weaker evidence; mark the row if
    you used one. Append one JSON line to `<queue>/breaks/g<N>.jsonl`:
 
-   `{"id": "a1", "path": "app/x.py", "old": "if seats < 1:", "new": "if False:",
+   `{"id": "g1-a1", "path": "app/x.py", "old": "if seats < 1:", "new": "if False:",
    "tests": ["tests/test_x.py::test_name"], "also_run": []}`
 
-   - `path` is relative to the repo, and `old` must occur exactly once in that file. Use a new `id` for every retry.
-   - `tests`: every candidate that claims this behavior. One break can serve several.
+   - `path` is relative to the repo, and `old` must occur exactly once in that file. Start each `id` with your group, and use a new one for every retry.
+   - `tests`: only candidates whose name claims exactly this behavior, by function, never
+     a whole file. Passing on another test's break says nothing.
    - `also_run`: tests the map can't pick. These are the subprocess E2E tests that
      reach this code, and the kept test when you suspect a repeat.
    - `skip`: tests or files already marked for deletion, so they never count as the ones that
@@ -130,8 +143,10 @@ For each candidate test:
      breaks the claim, then delete.
    - `caught_elsewhere`: a test in `caught_by` failed too. Check that its message
      shows it failed for the same reason, then compare the two tests (step 4)
-     before deleting.
-   - `only_here`: nothing else noticed. Keep, write one sentence on the user-visible
+     before deleting. A snapshot that one command rewrites isn't enough to delete a test
+     of what someone or an agent may do.
+   - `only_here`: no test outside `tests` noticed. If several in `tests` failed, keep the
+     clearest and compare the others with it (step 4). Otherwise keep it, write one sentence on the user-visible
      bug it catches, and report it as an E2E gap. If `warning` says the map can't
      name every test, retry with likely E2E tests in `also_run`.
    - `unclear`: `problem` says why. Fix the edit and retry. If it stays unclear (the
@@ -170,9 +185,13 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    override goes in the PR body with its reason.
    Then put every test you'll delete in one file and run `run_mutations.py check`.
    Two tests can each be caught by the other, in different groups, so keep one test
-   for each break it names. It also lists tests no break covers: each must be a
+   for each break it names, or give the reason nobody would see that bug in the PR
+   body. It also lists tests no break covers: each must be a
    delete from the reading checks, not a mistyped id. It refuses a test that `plan`
    kept or left waiting for its saved break, since nobody judged it this time.
+   Then one reviewer subagent reads every test on the list next to the one that caught
+   its break, and queues a break for anything only the deleted one covers. Take what it
+   finds off the list and run `check` again, since its breaks count too.
 3. Delete the `delete` rows, then any class or file left with no tests.
 4. Remove helpers and imports only the deleted tests used, with care:
    - An autouse fixture, or a fixture imported and used only as a parameter name,
@@ -184,20 +203,21 @@ Plus a list of E2E gaps: user-visible bugs that only a unit test caught. End wit
    `uvx ruff check --select F,E9` where the repo has none. Fix every finding that
    is new against `develop`. A name-matching script misses an import whose name
    also appears in a string or comment.
-6. Run the full suite: green apart from the baseline's environmental failures.
-7. Spot-check: re-apply three breaks behind "E2E catches it" deletes against the
-   remaining suite. Each must fail a test. If one doesn't, restore what was deleted
-   for it.
-8. Commit and `/review`. The reviewer reads every deleted test next to the one
-   that caught its break, and breaks what only the deleted one covered. Restore what it finds, then
-   raise the PR against `develop`. The body gives counts before and after,
+6. Run the folders you changed: green apart from the baseline's environmental failures.
+   CI runs the full suite; where the repo has none, run it here. Tell the user to merge
+   only once it is green: deleting tests changes which ones share a worker, and can expose
+   one that depends on the order.
+7. Compare the test names before and after: exactly the tests on the list are gone.
+8. Commit, run `/review`, and raise the PR against `develop`. Step 2 already compared
+   the deleted tests, so the review doesn't repeat that. The body gives counts before and after,
    deletions by reason, overrides, the unsure tests left in, and the E2E gaps by
-   area, so they can become flow tests. Publish the merged per-test tables as an
-   artifact and link it; a scratchpad doesn't outlive the session.
-9. Take any test the review restored off the list of deletes, then run
-   `run_mutations.py save` with it. The next prune skips what is still true.
+   area, so they can become flow tests. List each deleted test next to the one that
+   covers it. If that is too long for the body, publish the tables as an artifact and
+   link it, but don't ask the user to share it.
+9. Run `run_mutations.py save` with the final list of deletes. The next prune skips what is still true.
 10. Clean up: `run_mutations.py clean <queue>`, and stop any shell or database the
    prune left running.
 
-Don't write new tests in this pass. Note the gaps; filling them is a separate
-change.
+Don't write new tests in this pass. Once the PRs are up, offer to fill the gaps in
+a separate one: extend an existing test where one comes close, and show that each
+gap's break now fails it.
