@@ -9498,7 +9498,9 @@ def test_a_lead_hears_why_its_message_could_not_start_a_ship(fleet):
         Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
         assert fleet.run_command("tell", "web-worker-1", "Match the logo's color.")[0] == 0
         told = wait_for_handover(fleet, "web-worker-1 (web) never got your message", session="s1")
-        assert "You've hit your usage limit." in told and "> Match the logo's color." in told
+        assert "couldn't start it again: You've hit your usage limit. If it still applies" in told and "> Match the logo's color." in told
+        status, printed = fleet.run_command("tell", "web-worker-1", "Keep the old size.")
+        assert status == 0 and "Starting it again failed: You've hit your usage limit. It gets your message once it runs." in printed
         time.sleep(1)
         assert len(list_resumes(fleet, 2)) == 1
 

@@ -521,7 +521,7 @@ def start_parked_ship(session_id, desk, order=None):
             with db:
                 if error:
                     fleet_log.save_ship(db, session_id, start_error=error, in_turn=False)
-                    fleet_log.restore_untold_messages(db, session_id, taken_at, f"Claude Code couldn't start it again: {error}")
+                    fleet_log.restore_untold_messages(db, session_id, taken_at, f"Claude Code couldn't start it again: {error.rstrip('.')}")
                 else:
                     fleet_log.save_ship(db, session_id, parked=False, start_error=None)
                     if order:
