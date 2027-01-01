@@ -7071,6 +7071,45 @@ def test_one_missed_session_list_does_not_hand_a_running_ships_cleanup_to_the_le
     assert "web-worker-1's pull request merged" in notice and "are yours" not in notice
 
 
+def start_worker_with_untold_merge(fleet, web):
+    """A worker whose pull request merges while it works, so its notice waits, and the lead's hook."""
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    start_orders_hook_before_bridge(fleet, worker).kill()
+    fleet.send_hook(build_event("UserPromptSubmit", session=worker, prompt="Test it again."))
+    set_pull_request_state(fleet, 42)
+    return worker, start_orders_hook_before_bridge(fleet, "s1")
+
+
+def test_a_worker_ended_before_it_hears_of_its_merge_leaves_that_to_its_lead(fleet):
+    worker, lead = start_worker_with_untold_merge(fleet, start_led_mission(fleet))
+    lead.kill()
+    with fleet.start_bridge() as bridge:
+        fleet.wait_for_check()
+        assert "web-worker-1" in [order["ship"] for order in bridge.read_fleet()["orders"]]
+        fleet.run_command("worker", "end", "web-worker-1")
+        fleet.end_turn("The tests pass.", session=worker)
+        assert fleet.read_stopped_sessions() == [worker]
+        wait_for_ship_left(bridge, worker)
+        assert "web-worker-1" not in [order["ship"] for order in bridge.read_fleet()["orders"]]
+        notice = fleet.read_order(fleet.start_orders_hook(session="s1"))
+        assert "web-worker-1 ended, so its steps for a pull request that merged or closed are yours" in notice
+        assert bridge.read_fleet()["orders"] == []
+
+
+def test_a_worker_ended_after_its_lead_heard_of_the_merge_keeps_its_untaken_notice(fleet):
+    worker, lead = start_worker_with_untold_merge(fleet, start_led_mission(fleet))
+    with fleet.start_bridge() as bridge:
+        assert "are yours" not in fleet.read_order(lead)
+        fleet.run_command("worker", "end", "web-worker-1")
+        fleet.end_turn("The tests pass.", session=worker)
+        assert fleet.read_stopped_sessions() == [worker]
+        wait_for_ship_left(bridge, worker)
+        assert [(order["ship"], order["returned"]) for order in bridge.read_fleet()["orders"]] == [("web-worker-1", True)]
+
+
 def add_worktree(repo, name):
     folder = repo / ".claude" / "worktrees" / name
     subprocess.run(["git", "init", "-q", str(repo)], check=True)

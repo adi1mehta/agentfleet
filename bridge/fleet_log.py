@@ -743,6 +743,9 @@ def list_untold_pull_requests(db, session_id=None):
         "SELECT entries.id, entries.session_id, url, outcome, ships.name AS ship, NULL AS member, 0 AS worker, 0 AS ended,"
         " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) AS returned"
         " FROM entries JOIN ships USING (session_id) WHERE kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL AND (? IS NULL OR entries.session_id = ?)"
+        # Once the bridge stopped a ship, its lead's own notice hands the lead these steps.
+        " AND NOT (status = 'left' AND EXISTS (SELECT 1 FROM mission_notices WHERE entry_id = entries.id"
+        " AND COALESCE(mission_notices.told_at, expected_stop_at) >= expected_stop_at))"
         " UNION ALL SELECT entries.id, notices.session_id, url, outcome, ships.name, COALESCE(members.name, substr(entries.session_id, 1, 8)),"
         " entries.session_id IN (SELECT session_id FROM workers) AND COALESCE(members.status, 'left') != 'left',"
         " COALESCE(members.status, 'left') = 'left' AND (members.expected_stop_at IS NOT NULL OR COALESCE(members.status_since, 0) < ?),"
