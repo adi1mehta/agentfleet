@@ -108,7 +108,7 @@ def clone_repo(repo, folder):
     """Clone a repo from GitHub into a folder that doesn't exist yet; return why not, or None."""
     with CLONE_LOCKS[folder]:
         if os.path.lexists(folder):
-            if (read_clone_repo(folder) or "").lower() == repo.lower():
+            if fleet_log.check_repo_folder(folder) and (read_clone_repo(folder) or "").lower() == repo.lower():
                 return None
             return f"{folder} already exists and isn't a clone of {repo}. Move it away, then try again."
         parent, staging = os.path.dirname(folder), None
@@ -138,11 +138,15 @@ def clone_repo(repo, folder):
 def clone_missing_repos(kind, start_id):
     """Clone what a start needs that isn't on this Mac; return why one failed, or None."""
     db = fleet_log.open_log()
-    needed = fleet_log.list_start_clones(db, kind, start_id)
-    db.close()
-    for clone in needed:
-        if error := clone_repo(clone["repo"], clone["folder"]):
-            return error
+    try:
+        for clone in fleet_log.list_start_clones(db, kind, start_id):
+            if error := clone_repo(clone["repo"], clone["folder"]):
+                return error
+            # Saved at once: the next check looks only in folders sessions ran in and beside the clones it knows.
+            with db:
+                fleet_log.save_clones(db, [(clone["folder"], clone["repo"], 0)])
+    finally:
+        db.close()
     return None
 
 

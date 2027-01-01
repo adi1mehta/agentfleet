@@ -1861,7 +1861,7 @@ LAUNCH_SECONDS = 120
 def add_worker_request(db, session_id, mission_id, repo, task):
     return db.execute(
         "INSERT INTO entries (session_id, kind, text, options, repo, created_at) VALUES (?, 'worker', ?, ?, ?, ?)",
-        (session_id, task, json.dumps({"mission": mission_id, "github": repo["repo"], "folder": repo["folder"]}), repo["name"], time.time()),
+        (session_id, task, json.dumps({"mission": mission_id, "github": repo["repo"], "folder": repo["folder"] if repo["cloned"] else None}), repo["name"], time.time()),
     ).lastrowid
 
 
@@ -1880,7 +1880,7 @@ def list_mission_folders(db, mission):
 def find_request_repo(db, request):
     """Where a requested worker runs: its folder while that is there, else its repo's clone or the folder it would be cloned into; None when neither is known."""
     options = json.loads(request["options"])
-    if check_repo_folder(options.get("folder") or ""):
+    if options.get("folder") and check_repo_folder(options["folder"]):
         return {"repo": options["github"], "name": request["repo"], "folder": options["folder"], "cloned": True}
     return find_listed_repo(db, options.get("github"))
 
