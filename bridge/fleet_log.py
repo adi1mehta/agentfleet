@@ -13,6 +13,8 @@ FIX_LIMIT = 3
 # Notices of new comments a pull request's ship gets before you write to it again: fewer when only bots wrote them, which answer each push.
 BOT_COMMENT_LIMIT, COMMENT_LIMIT = 3, 10
 COMMENT_QUIET_SECONDS, COMMENT_WAIT_SECONDS = 120, 600
+# One missed read of the session list marks a running ship as left, so one the bridge didn't stop counts as ended only after this long.
+ENDED_AFTER_SECONDS = 600
 # The outcome of a report read before the update it waits for; the pull request's next Review line opens it again as the card.
 UPDATE_AWAITED = "update awaited"
 WAITING_KINDS = {"hailing": BLOCKING_KINDS, "docking": ("pr",), "reporting": ("report",)}
@@ -743,10 +745,11 @@ def list_untold_pull_requests(db, session_id=None):
         " FROM entries JOIN ships USING (session_id) WHERE kind = 'pr' AND told_at IS NULL AND outcome IS NOT NULL AND (? IS NULL OR entries.session_id = ?)"
         " UNION ALL SELECT entries.id, notices.session_id, url, outcome, ships.name, COALESCE(members.name, substr(entries.session_id, 1, 8)),"
         " entries.session_id IN (SELECT session_id FROM workers) AND COALESCE(members.status, 'left') != 'left',"
-        " COALESCE(members.status, 'left') = 'left',"
+        " COALESCE(members.status, 'left') = 'left' AND (members.expected_stop_at IS NOT NULL OR COALESCE(members.status_since, 0) < ?),"
         " entries.resolved_at < COALESCE(ships.orders_returned_at, 0) FROM mission_notices AS notices JOIN entries ON entries.id = entry_id"
         " JOIN ships ON ships.session_id = notices.session_id LEFT JOIN ships AS members ON members.session_id = entries.session_id"
-        " WHERE notices.told_at IS NULL AND (? IS NULL OR notices.session_id = ?) ORDER BY id", (session_id, session_id, session_id, session_id),
+        " WHERE notices.told_at IS NULL AND (? IS NULL OR notices.session_id = ?) ORDER BY id",
+        (session_id, session_id, time.time() - ENDED_AFTER_SECONDS, session_id, session_id),
     ).fetchall()
 
 

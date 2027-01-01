@@ -7056,6 +7056,20 @@ def test_the_lead_hears_the_bridge_stops_a_worker_whose_pull_request_merged(flee
     assert "are yours" not in notice
 
 
+def test_one_missed_session_list_does_not_hand_a_running_ships_cleanup_to_the_lead(fleet):
+    web = start_led_mission(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("sign-in lead")
+        worker = start_worker(fleet, bridge)
+    open_pull_request(fleet, 42, session=worker, cwd=str(web))
+    lead = start_orders_hook_before_bridge(fleet, "s1")
+    set_pull_request_state(fleet, 42)
+    fleet.set_running_sessions(("s1", "sign-in lead", str(web), "idle"))
+    with fleet.start_bridge():
+        notice = fleet.read_order(lead)
+    assert "web-worker-1's pull request merged" in notice and "are yours" not in notice
+
+
 def add_worktree(repo, name):
     folder = repo / ".claude" / "worktrees" / name
     subprocess.run(["git", "init", "-q", str(repo)], check=True)

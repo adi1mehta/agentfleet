@@ -101,7 +101,8 @@ MISSION_END_NOTICE = "You lead the mission {name}: once its work is done, run `a
 WORKER_END_NOTICE = "The bridge stops {names} after the turn that does its merge steps, which frees its place."
 ENDED_SHIP_NOTICE = (
     "{names} ended, so its steps for a pull request that merged or closed are yours. Once it merged, remove its worktree, branch and test databases "
-    "without asking the user. Ask first only if the worktree has changes that aren't committed and pushed, or a process still holds its lock."
+    "without asking the user. Ask first if the worktree holds work that isn't in the merged pull request, "
+    "another open pull request uses it, or a running process holds its lock."
 )
 ENDED_MISSION_NOTICE = (
     "The mission {name} ended, so this session is on no mission now. Finish the step you are on, then say in a line where your part stands; "
