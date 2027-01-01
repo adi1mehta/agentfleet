@@ -274,23 +274,29 @@ def describe_pull_request(found):
 
 
 def refresh_pull_requests(db, new_only):
-    """Read open pull requests from GitHub; `new_only` takes the ones under a minute old that have no title yet."""
+    """Read open pull requests from GitHub; `new_only` takes the ones under a minute old that have no title yet, and those a new question names."""
+    since = time.time() - PR_POLL_SECONDS
     rows = db.execute(
-        "SELECT id, session_id, url, comments_from FROM entries WHERE kind = 'pr' AND resolved_at IS NULL AND (NOT ? OR (text = '' AND created_at > ?))",
-        (new_only, time.time() - PR_POLL_SECONDS),
+        "SELECT id, session_id, url, comments_from, text, created_at FROM entries WHERE kind = 'pr' AND resolved_at IS NULL",
     ).fetchall()
+    if new_only:
+        named = fleet_log.list_unread_subjects(db, since)
+        rows = [row for row in rows if row["id"] in named or not row["text"] and row["created_at"] > since]
     # Ask GitHub with no transaction open: hooks in every session wait on the write lock meanwhile.
     for row in rows:
-        pull_request = read_pull_request(row["url"])
+        read_at, pull_request = time.time(), read_pull_request(row["url"])
         comments = read_new_comments(pull_request, fleet_log.list_seen_comments(db, row["id"]), row["comments_from"]) if pull_request.get("state") == "OPEN" else []
         with db:
             if pull_request.get("state") in ("MERGED", "CLOSED"):
                 fleet_log.close_pull_request(db, row, pull_request["state"].lower())
+                fleet_log.note_question_changes(db, row["url"], read_at, state=pull_request["state"].lower())
             elif pull_request.get("state") == "OPEN":
                 fleet_log.save_review(db, row["id"], read_review(pull_request.get("body")))
                 fleet_log.save_comments(db, row["id"], comments)
                 if pull_request.get("title"):
-                    fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
+                    details = describe_pull_request(pull_request)
+                    fleet_log.save_pull_request(db, row["id"], pull_request["title"], details)
+                    fleet_log.note_question_changes(db, row["url"], read_at, details)
 
 
 def fill_picker_texts(db):
