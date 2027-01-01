@@ -166,6 +166,8 @@ a.ship-link { color: var(--text); }
 .step ol { max-width: 75ch; margin: 0; padding-left: 32px; overflow-wrap: anywhere; }
 .step li::marker { color: var(--step); font-weight: 700; }
 .step a { overflow-wrap: anywhere; }
+.listed-state { display: inline-flex; flex-wrap: wrap; gap: 0 10px; min-height: 0; padding: 0 8px; border: 2px solid var(--edge); background: none; line-height: 1.5; vertical-align: baseline; text-align: left; }
+.listed-state:hover { background: var(--open); }
 .step .command { display: inline; min-height: 0; padding: 2px 6px; border: 0; background: var(--bg); font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
 .step .command:hover { text-decoration: underline; }
 .step .command[aria-label="Copied"]::after { content: " copied"; color: var(--step); }

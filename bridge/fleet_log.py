@@ -10,6 +10,8 @@ import traceback
 
 BLOCKING_KINDS = ("question", "refusal", "picker", "permission")
 FIX_LIMIT = 3
+# A step that links fewer of its mission's pull requests mentions them; one with this many lists them to merge.
+MERGE_LIST_SIZE = 3
 # Notices of new comments a pull request's ship gets before you write to it again: fewer when only bots wrote them, which answer each push.
 BOT_COMMENT_LIMIT, COMMENT_LIMIT = 3, 10
 COMMENT_QUIET_SECONDS, COMMENT_WAIT_SECONDS = 120, 600
@@ -635,6 +637,12 @@ def check_comments_held(pull_request, comments):
     return bool(comments) and used
 
 
+def check_fixes_used(pull_request):
+    """Whether the bridge stopped sending the ship back, so its failing checks wait on you."""
+    details = json.loads(pull_request["options"] or "{}")
+    return bool(details.get("failed")) and pull_request["fixes_sent"] >= FIX_LIMIT and details.get("head") != pull_request["checks_told"]
+
+
 def check_comments_settled(comments):
     """Whether nobody added a comment for a while, or the first has waited long enough, so comments close together make one notice."""
     times, now = [comment["created_at"] for comment in comments], time.time()
@@ -875,9 +883,27 @@ def describe_message(row):
     return {**entry, "title": title[:200], "preview": preview[:240]}
 
 
+def list_steps_to_show(db):
+    """Every open step, each that is a merge list with the pull requests of its mission it links, settled ones too, so the last one open stays in it."""
+    steps = list_open_steps(db)
+    missions = {row["session_id"]: row["mission_id"] for row in db.execute("SELECT session_id, mission_id FROM mission_members")}
+    rows = db.execute("SELECT id, session_id, url, outcome FROM entries WHERE kind = 'pr' ORDER BY resolved_at IS NULL, id") if steps else []
+    opened = {row["url"]: row for row in rows}.values()
+    for step in steps:
+        sessions = {waiter["session_id"] for waiter in step["waiters"]}
+        places, text = {missions.get(session, session) for session in sessions}, f"{step['text']}\n{step['options']['how']}"
+        linked = [
+            (link.start(), {"id": row["id"], "url": row["url"], "outcome": row["outcome"]}) for row in opened
+            if missions.get(row["session_id"], row["session_id"]) in places and (link := re.search(rf"{re.escape(row['url'])}(?!\d)", text))
+        ]
+        step["pull_requests"] = [listed for _, listed in sorted(linked, key=lambda found: found[0])] if len(linked) >= MERGE_LIST_SIZE else []
+    return steps
+
+
 def list_messages(db, ships, ended=()):
     """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first; and apart from
-    them the pull requests that don't wait on you yet: their Review line isn't filled in, or their ship is still in the turn that opened them.
+    them the pull requests an open step lists to merge, which wait on you there, and those that don't wait on you yet: their Review line
+    isn't filled in, or their ship is still in the turn that opened them. One that needs you for its own reason stays among the messages.
 
     A ship that ended on a mission still shown keeps its pull requests there, whatever their Review line, until they merge or close, and its
     reports until you read them."""
@@ -887,7 +913,9 @@ def list_messages(db, ships, ended=()):
         " FROM entries WHERE resolved_at IS NULL AND kind NOT IN ('step', 'checklist') AND (kind != 'worker' OR outcome = 'waiting') ORDER BY created_at, id"
     ).fetchall()
     reviewed = {row["url"]: row["reviewed_at"] for row in rows if row["kind"] == "pr"}
-    hails, pull_requests, unlisted, reports = [], [], [], []
+    steps = list_steps_to_show(db)
+    in_steps = {pull_request["id"] for step in steps for pull_request in step["pull_requests"]}
+    hails, pull_requests, listed, unlisted, reports = [], [], [], [], []
     for row in rows:
         ship = ships.get(row["session_id"])
         if not ship and not (row["kind"] in ("pr", "report") and row["session_id"] in ended):
@@ -897,12 +925,16 @@ def list_messages(db, ships, ended=()):
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
         else:
-            pull_request = {**describe_message(row), "comments_held": check_comments_held(row, list_untold_comments(db, row["id"]))}
-            if not ship or row["reviewed_at"] and (row["turn_ended"] or not check_in_turn(ship)):
+            held, used = check_comments_held(row, list_untold_comments(db, row["id"])), check_fixes_used(row)
+            pull_request = {**describe_message(row), "comments_held": held, "fixes_used": used}
+            ready = not ship or row["reviewed_at"] and (row["turn_ended"] or not check_in_turn(ship))
+            if row["id"] in in_steps and not (ready and (held or used)):
+                listed.append({**pull_request, "words": list_words(db, row)})
+            elif ready:
                 pull_requests.append({**pull_request, "words": list_words(db, row)})
             else:
                 unlisted.append(pull_request)
-    return hails + list_open_steps(db) + pull_requests + reports, unlisted
+    return hails + steps + pull_requests + reports, listed, unlisted
 
 
 def check_update(report, reviewed):
@@ -933,7 +965,7 @@ def describe_ship(ship, messages, pages, mission_id, workers):
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
     missions, ended_missions = list_shown_missions(db) + list_starting_missions(db), list_ended_missions(db) + list_ended_lone_ships(db)
-    messages, unlisted = list_messages(db, rows, {ship["session_id"] for mission in [*missions, *ended_missions] for ship in mission.get("ended", [])})
+    messages, listed, unlisted = list_messages(db, rows, {ship["session_id"] for mission in [*missions, *ended_missions] for ship in mission.get("ended", [])})
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
     workers = {row["session_id"] for row in db.execute("SELECT session_id FROM workers")}
     ships = [
@@ -941,7 +973,7 @@ def read_fleet(db):
         for session_id, row in rows.items()
     ]
     return {
-        "ships": ships, "messages": messages, "unlisted_pull_requests": unlisted, "missions": missions, "ended_missions": ended_missions,
+        "ships": ships, "messages": messages, "step_pull_requests": listed, "unlisted_pull_requests": unlisted, "missions": missions, "ended_missions": ended_missions,
         "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url, json_extract(options, '$.mission') AS mission FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id")],
         "repos": [{"name": name, "folder": folder} for name, folder in list_repo_folders(db).items()],
     }
