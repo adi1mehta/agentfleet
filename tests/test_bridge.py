@@ -3442,6 +3442,66 @@ def test_a_newer_update_takes_the_pull_request_off_a_report_you_read_before_its_
         assert [(report["text"], report["update"]) for report in list_reports(bridge.read_fleet())] == [("Pushed the refund email.", True)]
 
 
+@pytest.mark.parametrize("line_changes", ["after the newer report", "before the older report", "between the two"])
+@pytest.mark.parametrize("read_first", [False, True], ids=["unread", "read"])
+def test_a_newer_report_that_names_the_pull_request_takes_the_card(fleet, line_changes, read_first):
+    api = start_waiting_report(fleet)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, api)
+        if line_changes == "before the older report":
+            save_review_seen(fleet, "full at 2222222")
+        fleet.end_turn("PR 42 isn't ready to merge yet: the tests still run.")
+        if read_first:
+            assert bridge.resolve(*list_reports(bridge.read_fleet()), plain=True) == 200
+        if line_changes == "between the two":
+            save_review_seen(fleet, "full at 2222222")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>The tests passed.</task-notification>"))
+        fleet.end_turn("PR 42 is ready to merge.")
+        if line_changes == "after the newer report":
+            assert not any(report["update"] for report in list_reports(bridge.read_fleet()))
+            save_review_seen(fleet, "full at 2222222")
+        updates = [report for report in list_reports(bridge.read_fleet()) if report["update"]]
+    assert [report["text"] for report in updates] == ["PR 42 is ready to merge."]
+    assert updates[0]["options"] == {"pull_requests": ["https://github.com/acme/api/pull/42"], "after": "Round refunds to the cent"}
+
+
+def test_a_newer_report_takes_only_the_pull_requests_it_names(fleet):
+    email, api = start_two_pull_requests(fleet)
+    with fleet.start_bridge() as bridge:
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="Round refunds to the cent"))
+        push_commit(fleet, email)
+        push_commit(fleet, api)
+        fleet.end_turn("Pushed the rounding to both. The tests still run.")
+        for text in ("The export script is done.", "PR 42 is ready to merge."):
+            fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>Done.</task-notification>"))
+            fleet.end_turn(text)
+        save_review_seen(fleet, "full at 2222222")
+        updates = {report["text"]: report["options"]["pull_requests"] for report in list_reports(bridge.read_fleet()) if report["update"]}
+    assert updates == {
+        "PR 42 is ready to merge.": ["https://github.com/acme/api/pull/42"],
+        "Pushed the rounding to both. The tests still run.": ["https://github.com/acme/api/pull/41"],
+    }
+
+
+def test_a_newer_report_takes_the_pull_request_from_a_reply_that_stays(fleet):
+    api = start_waiting_report(fleet)
+    orders_hook = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_listening_ship("checkout")
+        assert bridge.order("Round refunds to the cent") == 200
+        assert "Round refunds" in fleet.read_order(orders_hook)
+        push_commit(fleet, api)
+        fleet.end_turn("PR 42 isn't ready to merge yet.")
+        fleet.send_hook(build_event("UserPromptSubmit", prompt="<task-notification>The tests passed.</task-notification>"))
+        fleet.end_turn("PR 42 is ready to merge.")
+        save_review_seen(fleet, "full at 2222222")
+        reports = {report["text"]: report["options"] for report in list_reports(bridge.read_fleet())}
+    assert reports == {
+        "PR 42 isn't ready to merge yet.": {"order": "Round refunds to the cent"},
+        "PR 42 is ready to merge.": {"pull_requests": ["https://github.com/acme/api/pull/42"]},
+    }
+
 
 @pytest.mark.parametrize("how", ["a prompt", "an order"])
 def test_a_report_you_read_stays_read_after_a_prompt_or_order_when_its_review_line_changes(fleet, how):
