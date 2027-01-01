@@ -375,6 +375,18 @@ class Fleet:
         assert result.stdout == "", "the hook must print nothing: stdout becomes session context"
         return result
 
+    def ask_question(self, *questions, session="s1", **fields):
+        """Open a picker the way Claude Code does; return the reason when the hook sends the ship back instead."""
+        tool_input = {"questions": [{"question": text, "header": "Next", "multiSelect": False, "options": [{"label": "Yes", "description": "Do it"}, {"label": "Not now", "description": "Wait"}]} for text in questions]}
+        event = build_event("PreToolUse", session=session, tool_name="AskUserQuestion", tool_input=tool_input, **fields)
+        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=self.env, timeout=10)
+        assert result.returncode == 0, result.stderr
+        if not result.stdout:
+            return None
+        decision = json.loads(result.stdout)["hookSpecificOutput"]
+        assert (decision["hookEventName"], decision["permissionDecision"]) == ("PreToolUse", "deny")
+        return decision["permissionDecisionReason"]
+
     def run_command(self, *args, session="s1"):
         """Run `agentfleet` the way a session's Bash tool does; return its exit code and what it printed."""
         env = {**self.env, "CLAUDE_CODE_SESSION_ID": session}
@@ -961,6 +973,62 @@ def test_a_picker_question_is_a_hail_with_its_options_until_answered(fleet):
         assert list_hails(bridge.read_fleet()) == []
 
 
+NIGHTLY_EXPORT = "Should the nightly invoice export keep running in the billing service, or move to the shared scheduler?"
+MOVE_EXPORT = "The shared scheduler could run the nightly invoice export at half the cost. Should the billing service give it up?"
+
+
+def list_picker_texts(fleet):
+    with fleet.start_bridge() as bridge:
+        return [(hail["session_id"], hail["text"]) for hail in list_hails(bridge.read_fleet())]
+
+
+def test_a_question_another_session_has_open_goes_back_once(fleet):
+    fleet.set_running_sessions(("s1", "billing", "/work/projects/api", "busy"), ("s2", "scheduler", "/work/projects/jobs", "busy"))
+    with fleet.start_bridge():
+        assert fleet.run_command("mission", "Invoice exports")[0] == 0
+    assert fleet.ask_question(NIGHTLY_EXPORT) is None
+    reason = fleet.ask_question(MOVE_EXPORT, session="s2")
+    assert f"> {NIGHTLY_EXPORT}" in reason and "> Options: Yes / Not now" in reason
+    assert "From billing, on the mission Invoice exports:" in reason
+    assert list_picker_texts(fleet) == [("s1", NIGHTLY_EXPORT)]
+    reworded = "May the billing service hand the nightly invoice export over to the shared scheduler?"
+    assert fleet.ask_question(reworded, session="s2") is None
+    assert list_picker_texts(fleet) == [("s1", NIGHTLY_EXPORT), ("s2", reworded)]
+
+
+@pytest.mark.parametrize("open_question, question, goes_back", [
+    ("Should I merge web#42 before the release?", "The docs build fails on PR 42. Rerun it?", True),
+    ("Should I merge https://github.com/acme/web/pull/42 now?", "Is pull request #42 yours to review?", True),
+    ("Which part of OPS-17 comes first?", "OPS-17 needs a second reviewer. Who?", True),
+    ("Should I merge web#42 before the release?", "The docs build fails on PR 421. Rerun it?", False),
+    ("Which payment provider should we use?", "Which color should the header use?", False),
+], ids=["a pull request", "its link", "an issue", "another pull request", "nothing in common"])
+def test_only_a_question_like_an_open_one_goes_back(fleet, open_question, question, goes_back):
+    assert fleet.ask_question(open_question) is None
+    assert bool(fleet.ask_question(question, session="s2")) == goes_back
+
+
+def test_a_question_goes_through_when_the_one_like_it_is_no_longer_open(fleet):
+    fleet.ask_question(NIGHTLY_EXPORT)
+    fleet.send_hook(build_event("SessionEnd"))
+    assert fleet.ask_question(MOVE_EXPORT, session="s2") is None
+    fleet.send_hook(build_event("UserPromptSubmit", session="s2", prompt="Keep it where it is"))
+    assert fleet.ask_question(NIGHTLY_EXPORT, session="s3") is None
+    assert fleet.ask_question(MOVE_EXPORT, session="s3") is None
+
+
+def test_a_reply_that_went_back_for_a_picker_shows_above_it_when_the_picker_goes_back_too(fleet):
+    fleet.set_running_sessions(("s1", "billing", "/work/projects/api", "busy"), ("s2", "scheduler", "/work/projects/jobs", "busy"))
+    fleet.ask_question(NIGHTLY_EXPORT)
+    reply = f"The scheduler has room for it.\n\n{MOVE_EXPORT}"
+    assert "AskUserQuestion" in fleet.end_turn(reply, session="s2")
+    assert fleet.ask_question(MOVE_EXPORT, session="s2")
+    assert fleet.ask_question(MOVE_EXPORT, session="s2") is None
+    with fleet.start_bridge() as bridge:
+        [hail] = [hail for hail in list_hails(bridge.read_fleet()) if hail["session_id"] == "s2"]
+    assert hail["explanation"] == reply
+
+
 def test_an_open_picker_is_one_hail_when_claude_code_also_asks_for_permission(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
     questions = [{"question": "Which payment provider?", "header": "Provider", "multiSelect": False,
@@ -1009,6 +1077,74 @@ def open_pull_request(fleet, number, session="s1", cwd="/work/projects/api"):
 def write_check(name, conclusion, started="2026-12-15T11:25:56Z"):
     return {"__typename": "CheckRun", "name": name, "workflowName": "ci", "startedAt": started,
             "status": "COMPLETED" if conclusion else "IN_PROGRESS", "conclusion": conclusion}
+
+
+def ask_about_pull_request(fleet, question, session="s1", cwd="/work/projects/api"):
+    options = [{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Wait"}]
+    questions = [{"question": question, "header": "Next", "multiSelect": False, "options": options}]
+    fleet.send_hook(build_event("PreToolUse", session=session, cwd=cwd, tool_name="AskUserQuestion", tool_input={"questions": questions}))
+
+
+FAILING = {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "FAILURE"), write_check("lint", "")]}
+
+
+@pytest.mark.parametrize("question, before, after, change", [
+    ("May I rerun the failed check on api#42?", FAILING, {"headRefOid": "bbb", "statusCheckRollup": [write_check("e2e", "SUCCESS")]}, "New commits and all checks passed since this was asked"),
+    ("May I rerun the failed check on PR 42?", FAILING, {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "SUCCESS")]}, "All checks passed since this was asked"),
+    ("Should https://github.com/acme/api/pull/42 go out?", {"headRefOid": "aaa", "statusCheckRollup": [write_check("lint", "SUCCESS")]},
+     {"headRefOid": "bbb", "statusCheckRollup": [write_check("lint", "FAILURE")]}, "New commits and lint failed since this was asked"),
+    ("Should I mark #42 ready?", {"isDraft": True}, {"isDraft": False}, "Marked ready for review since this was asked"),
+    ("Should I merge #42?", {}, {"state": "MERGED"}, "Merged since this was asked"),
+    ("Should I merge #42?", {}, {"state": "CLOSED"}, "Closed without merging since this was asked"),
+    ("May I rerun the failed check on PR 42?", FAILING, {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "FAILURE"), write_check("lint", "SUCCESS")]}, None),
+    ("May I rerun the failed check on PR 421?", FAILING, {"headRefOid": "bbb"}, None),
+], ids=["a fix", "a rerun", "a new failure", "marked ready", "merged", "closed", "nothing new", "another pull request"])
+def test_a_question_says_what_changed_on_its_pull_request_since_it_was_asked(fleet, question, before, after, change):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "release lead", "/work/projects/web", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", **before)
+    with fleet.start_bridge() as bridge:
+        ask_about_pull_request(fleet, question, session="s2", cwd="/work/projects/web")
+        fleet.wait_for_check()
+        [hail] = list_hails(bridge.read_fleet())
+        assert hail["changes"] == []
+    fleet.describe_pull_request(42, "Refund part of an order", **after)
+    with fleet.start_bridge() as bridge:
+        [hail] = list_hails(bridge.read_fleet())
+    assert [(found["pull_request"], found["text"]) for found in hail["changes"]] == ([("api#42", change)] if change else [])
+    assert all(time.time() - 60 < found["at"] <= time.time() for found in hail["changes"])
+
+
+def test_a_push_the_bridge_had_not_read_when_its_ship_asked_is_no_change(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", headRefOid="aaa")
+    with fleet.start_bridge() as bridge:
+        fleet.describe_pull_request(42, "Refund part of an order", headRefOid="bbb")
+        ask_about_pull_request(fleet, "Should I mark #42 ready?")
+        fleet.wait_for_check()
+    with fleet.start_bridge() as bridge:
+        [hail] = list_hails(bridge.read_fleet())
+    assert hail["changes"] == []
+
+
+def test_a_picker_card_shows_what_changed_and_stays_answerable(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", **FAILING)
+    with fleet.start_bridge():
+        ask_about_pull_request(fleet, "May I rerun the failed check on #42?")
+        fleet.wait_for_check()
+    fleet.describe_pull_request(42, "Refund part of an order", headRefOid="bbb", statusCheckRollup=[write_check("e2e", "SUCCESS")])
+    event = build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input={"questions": [
+        {"question": "May I rerun the failed check on #42?", "header": "Next", "multiSelect": False,
+         "options": [{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Wait"}]}]})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        expect_text(page.locator("#card .changed"), "api#42: New commits and all checks passed since this was asked, just now")
+        waiting = fleet.start_answer_hook(event)
+        page.locator("#card .option").filter(has_text="No").click()
+        page.get_by_role("button", name="Send", exact=True).click()
+        assert fleet.read_decision(waiting)["updatedInput"]["answers"] == {"May I rerun the failed check on #42?": "No"}
 
 
 def make_page(fleet, title, name=None, tool="mcp__claude-artifacts__publish_files", session="s1", **fields):
@@ -6071,6 +6207,293 @@ def test_a_docking_request_says_how_its_pull_request_stands(fleet, open_page):
         assert "money back" not in card.inner_text()
         page.locator(".row-title", has_text="PR 44").click()
         expect_text(card, "1 check passed")
+
+
+def link_pull_request(number, repo="web"):
+    return f"https://github.com/acme/{repo}/pull/{number}"
+
+
+def start_merge_list(fleet, how=None, count=4, **states):
+    """A mission whose ship at web opened `count` pull requests and whose lead filed the step that lists them, the last one first."""
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("SessionStart", source="startup"))
+    fleet.run_command("mission", "Account pages")
+    fleet.run_command("mission", "join", "Account pages", session="s2")
+    numbers = range(1, count + 1)
+    for number in numbers:
+        fleet.describe_pull_request(number, f"Change {number}", **states.get(f"pr_{number}", {}))
+        open_pull_request(fleet, number, session="s2", cwd="/work/projects/web")
+    fleet.end_turn("All are up.", session="s2", cwd="/work/projects/web")
+    how = how or "Merge them in this order. " + " ".join(f"{at}. `{link_pull_request(number)}` (part {number})." for at, number in enumerate(reversed(numbers), 1))
+    fleet.file_step("Merge the account page pull requests in this order", how=how, check="All are merged")
+
+
+def start_waiting_pull_requests(fleet, count, **states):
+    """A mission whose ship at web opened `count` pull requests that wait on you, with no step that lists them."""
+    start_merge_list(fleet, how="Ask the lead for the order", count=count, **states)
+
+
+def start_lead_turn(fleet):
+    """The lead works on a prompt, so what waits for it goes at its next tool call."""
+    fleet.set_running_sessions(("s1", "lead", "/work/projects/api", "busy"), ("s2", "accounts-web", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("UserPromptSubmit", prompt="Check the account pages"))
+    fleet.start_orders_hook()
+
+
+def take_merge_notice(fleet, **fields):
+    return wait_for_handover(fleet, "wait for the user", **fields)
+
+
+def check_no_merge_notice(fleet):
+    fleet.wait_for_check()
+    return "wait for the user" not in (fleet.finish_tool() or "")
+
+
+def write_merge_list(*numbers):
+    return " then ".join(map(link_pull_request, numbers))
+
+
+def test_a_lead_hears_once_that_five_waiting_pull_requests_need_a_merge_step(fleet):
+    start_waiting_pull_requests(fleet, 4)
+    with fleet.start_bridge():
+        start_lead_turn(fleet)
+        assert check_no_merge_notice(fleet)
+        fleet.set_running_sessions(("s1", "lead", "/work/projects/api", "busy"), ("s2", "accounts-web", "/work/projects/web", "busy"))
+        fleet.send_hook(build_event("UserPromptSubmit", session="s2", cwd="/work/projects/web", prompt="Add the last page"))
+        open_pull_request(fleet, 5, session="s2", cwd="/work/projects/web")
+        assert check_no_merge_notice(fleet)
+        fleet.end_turn("One more is up.", session="s2", cwd="/work/projects/web")
+        told = take_merge_notice(fleet)
+        assert told.startswith(transcript.MERGE_STEP_INTRODUCTION) and "5 pull requests" in told and "file one step" in told
+        assert re.findall(r"/pull/(\d+)", told) == ["1", "2", "3", "4", "5"]
+        assert check_no_merge_notice(fleet)
+    with fleet.start_bridge():
+        assert check_no_merge_notice(fleet)
+        open_pull_request(fleet, 6, session="s2", cwd="/work/projects/web")
+        fleet.end_turn("The sixth is up.", session="s2", cwd="/work/projects/web")
+        assert "/pull/6" in take_merge_notice(fleet)
+
+
+def test_a_lead_with_a_merge_step_hears_only_of_the_pull_requests_missing_from_it(fleet):
+    failing = {"headRefOid": "1" * 40, "statusCheckRollup": [write_check("lint", "FAILURE")]}
+    start_merge_list(fleet, how=write_merge_list(1, 2, 3, 4), count=5, pr_1=failing)
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET fixes_sent = 3 WHERE url = ?", (link_pull_request(1),))
+        [step] = log.execute("SELECT id FROM entries WHERE kind = 'step'").fetchone()
+    with fleet.start_bridge():
+        start_lead_turn(fleet)
+        told = take_merge_notice(fleet)
+        assert re.findall(r"/pull/(\d+)", told) == ["5"] and f"step {step}" in told and "agentfleet step edit" in told
+
+
+@pytest.mark.parametrize("close", ["list", "edit", "close", "dismiss"])
+def test_a_merge_step_keeps_the_notice_from_the_lead_also_after_it_closes(fleet, close):
+    start_merge_list(fleet, how=write_merge_list(*range(1, 5 if close == "edit" else 6)), count=5)
+    with fleet.start_bridge() as bridge:
+        [step] = [message for message in bridge.read_fleet()["messages"] if message["kind"] == "step"]
+        if close == "edit":
+            assert fleet.run_command("step", "edit", str(step["id"]), "It left one out", "--how", write_merge_list(1, 2, 3, 4, 5))[0] == 0
+        elif close == "close":
+            assert fleet.run_command("step", "close", str(step["id"]), "The order changed")[0] == 0
+        elif close == "dismiss":
+            assert bridge.resolve(step) == 200
+        start_lead_turn(fleet)
+        assert check_no_merge_notice(fleet)
+
+
+def test_a_mission_of_one_hears_of_its_own_pull_requests_once_their_review_is_in(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/web", "idle"))
+    fleet.describe_pull_request(5, "Change 5", body="Review: pending")
+    for number in range(1, 6):
+        open_pull_request(fleet, number, cwd="/work/projects/web")
+    fleet.end_turn("All are up.", cwd="/work/projects/web")
+    waiting = start_orders_hook_before_bridge(fleet)
+    with fleet.start_bridge():
+        fleet.wait_for_check()
+        assert waiting.poll() is None
+    fleet.describe_pull_request(5, "Change 5")
+    with fleet.start_bridge():
+        assert re.findall(r"/pull/(\d+)", fleet.read_order(waiting)) == ["1", "2", "3", "4", "5"]
+
+
+def test_the_merge_step_notice_waits_in_the_leads_box_until_you_take_it_back(fleet):
+    start_waiting_pull_requests(fleet, 5)
+    with fleet.start_bridge() as bridge:
+        start_lead_turn(fleet)
+        fleet.wait_for_check()
+        [notice] = bridge.read_fleet()["orders"]
+        assert notice["notice"] and notice["session_id"] == "s1" and "5 pull requests" in notice["text"]
+        assert bridge.cancel_order(notice) == 200
+        assert bridge.read_fleet()["orders"] == [] and check_no_merge_notice(fleet)
+
+
+def test_the_merge_step_notice_starts_a_stopped_lead_again_after_a_failed_start(fleet):
+    with fleet.start_bridge() as bridge:
+        folder = park_ship(fleet, bridge)
+        Path(fleet.env["FAKE_BACKGROUND_ERROR"]).write_text("You've hit your usage limit.")
+        for number in range(1, 6):
+            open_pull_request(fleet, number, cwd="/work/projects/web")
+        fleet.end_turn("All are up.", cwd=str(folder))
+        list_resumes(fleet)
+        fleet.wait_for_check()
+        os.unlink(fleet.env["FAKE_BACKGROUND_ERROR"])
+        fleet.write_ship("s1", start_error=None)
+        calls = list_resumes(fleet, 2)
+        assert len(calls) == 2 and all(call["args"][4].startswith(transcript.MERGE_STEP_INTRODUCTION) for call in calls)
+
+
+def read_listed_parts(page):
+    return [" ".join(part.split()) for part in page.locator("#card .step li").all_inner_texts()]
+
+
+def wait_for_listed_parts(page, *parts):
+    for _ in range(60):
+        if read_listed_parts(page) == list(parts):
+            return
+        page.wait_for_timeout(100)
+    assert read_listed_parts(page) == list(parts)
+
+
+def test_pull_requests_a_step_lists_show_in_it_and_get_their_rows_back_when_it_closes(fleet, open_page):
+    start_merge_list(fleet, pr_1={"isDraft": True}, pr_2={"mergeable": "CONFLICTING"}, pr_3={"headRefOid": "1" * 40, "statusCheckRollup": [write_check("lint", "FAILURE")]})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        step = "Merge the account page pull requests in this order"
+        wait_for_titles(page, step)
+        wait_for_listed_parts(
+            page, "web#4 Ready to merge (part 4).", "web#3 1 check failed (part 3).", "web#2 Has conflicts (part 2).", "web#1 Draft (part 1).",
+        )
+        expect_text(page.locator("#summary"), "Waiting on you: 1 step, 1 report.")
+        assert page.locator(".fleet-group .mark").evaluate_all("marks => marks.map(mark => mark.title)") == ["1 step", "1 report"]
+        assert page.locator('.fleet-ship[data-waiting]').evaluate_all("ships => ships.map(ship => ship.title)") == ["lead, standing by, waiting on you"]
+        page.get_by_role("searchbox").fill("change 2")
+        wait_for_missions(page, "Account pages")
+        page.get_by_role("searchbox").fill("")
+
+        page.locator("#card:not([data-paused])").wait_for()
+        page.get_by_role("button", name="PR 3: Change 3: 1 check failed").click()
+        expect_text(page.locator("#card .current h2"), "PR 3: Change 3")
+        expect_text(page.locator("#card"), "1 check failed: lint")
+        assert page.locator("#card").get_by_role("link", name="Open on GitHub").get_attribute("href") == link_pull_request(3)
+        page.locator("#card").get_by_role("button", name="Open the conversation").click()
+        expect_text(page.locator("#reader-heading"), "accounts-web")
+        page.get_by_role("button", name="Close the conversation").click()
+        assert page.locator("#rows .row[data-open] .row-title b").all_inner_texts() == [step]
+        page.locator("#card:not([data-paused])").wait_for()
+        page.locator("#card").get_by_role("button", name="Dismiss").click()
+        wait_for_listed_parts(
+            page, "web#4 Ready to merge (part 4).", "web#3 (part 3).", "web#2 Has conflicts (part 2).", "web#1 Draft (part 1).",
+        )
+        page.get_by_role("button", name="Undo").click()
+        expect_text(page.locator("#card .current h2"), "PR 3: Change 3")
+        wait_for_titles(page, step)
+
+        page.locator("#rows .row-title", has_text=step).click()
+        page.locator("#card:not([data-paused])").wait_for()
+        page.locator("#card").get_by_role("button", name="Done", exact=True).click()
+        wait_for_titles(page, *(f"PR {number}: Change {number}" for number in range(1, 5)))
+        page.get_by_role("button", name="Undo").click()
+        wait_for_titles(page, step)
+        fleet.run_command("step", "close", str(list_steps(bridge.read_fleet())[0]["id"]), "The order changed")
+        wait_for_titles(page, *(f"PR {number}: Change {number}" for number in range(1, 5)))
+
+
+def test_the_last_open_pull_request_of_a_merge_step_stays_in_it(fleet, open_page):
+    start_merge_list(fleet, pr_4={"state": "MERGED"}, pr_3={"state": "MERGED"}, pr_2={"state": "CLOSED"})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        wait_for_titles(page, "Merge the account page pull requests in this order")
+        wait_for_listed_parts(page, "web#4 Merged (part 4).", "web#3 Merged (part 3).", "web#2 Closed (part 2).", "web#1 Ready to merge (part 1).")
+
+
+def test_a_step_that_only_mentions_pull_requests_leaves_their_rows(fleet):
+    mention = f"Once {link_pull_request(1)} and {link_pull_request(2)} merge, rotate the key. Not {link_pull_request(40)}."
+    start_merge_list(fleet, how=mention)
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+    assert [pull_request["url"] for pull_request in list_pull_requests(state)] == [link_pull_request(number) for number in range(1, 5)]
+    assert find_ship(state, "accounts-web")["state"] == "docking"
+
+
+def test_a_merge_step_folds_only_its_own_missions_pull_requests(fleet):
+    other = link_pull_request(9, repo="billing")
+    how = f"1. Merge {link_pull_request(1)} (a), {link_pull_request(2)} (b) and {link_pull_request(3)} (c). 2. Once {other} no longer needs it, delete the key."
+    start_merge_list(fleet, how=how)
+    fleet.send_hook(build_event("SessionStart", session="s3", cwd="/work/projects/billing"))
+    fleet.describe_pull_request(9, "Bill the seats")
+    open_pull_request(fleet, 9, session="s3", cwd="/work/projects/billing")
+    fleet.end_turn("PR 9 is up.", session="s3", cwd="/work/projects/billing")
+    fleet.set_running_sessions(
+        ("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"), ("s3", "billing", "/work/projects/billing", "idle"),
+    )
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship("billing")
+        assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(4), other]
+
+
+def test_filing_a_step_again_with_other_links_changes_which_rows_it_holds(fleet):
+    start_merge_list(fleet)
+    title = "Merge the account page pull requests in this order"
+    with fleet.start_bridge() as bridge:
+        assert list_pull_requests(bridge.read_fleet()) == []
+        fleet.file_step(title, how=" then ".join(map(link_pull_request, (1, 2, 3))))
+        assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(4)]
+        fleet.file_step(title, how="Ask the lead for the order")
+        assert len(list_pull_requests(bridge.read_fleet())) == 4
+
+
+def test_editing_a_steps_links_changes_which_rows_it_holds(fleet):
+    start_merge_list(fleet)
+    with fleet.start_bridge() as bridge:
+        state = bridge.read_fleet()
+        [step] = [message for message in state["messages"] if message["kind"] == "step"]
+        assert list_pull_requests(state) == []
+        for how, rows in ((" then ".join(map(link_pull_request, (1, 2, 3))), [4]), (" then ".join(map(link_pull_request, (4, 3, 2, 1))), [])):
+            status, printed = fleet.run_command("step", "edit", str(step["id"]), "The order changed", "--how", how)
+            assert status == 0, printed
+            assert [pull_request["url"] for pull_request in list_pull_requests(bridge.read_fleet())] == [link_pull_request(number) for number in rows]
+
+
+def test_the_page_stays_on_the_mission_of_an_open_pull_request_a_new_step_lists(fleet, open_page):
+    start_merge_list(fleet, how="Ask the lead for the order")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        expect_text(page.locator("#card .current h2"), "PR 1: Change 1")
+        fleet.set_running_sessions(
+            ("s1", "lead", "/work/projects/api", "idle"), ("s2", "accounts-web", "/work/projects/web", "idle"), ("s3", "billing", "/work/projects/billing", "idle"),
+        )
+        bridge.wait_for_ship("billing")
+        fleet.leave_question("Should I bill the unused seats?", session="s3", cwd="/work/projects/billing")
+        wait_for_missions(page, "billing", "Account pages")
+        fleet.file_step("Merge the account page pull requests in this order", how=" then ".join(map(link_pull_request, range(1, 5))))
+        wait_for_titles(page, "Merge the account page pull requests in this order")
+        expect_text(page.locator(".mission-head h2"), "Account pages")
+        expect_text(page.locator("#card .current h2"), "PR 1: Change 1")
+
+
+def test_a_listed_pull_request_the_bridge_gave_up_on_keeps_its_row(fleet, open_page):
+    failing = {"headRefOid": "1" * 40, "statusCheckRollup": [write_check("lint", "FAILURE")]}
+    start_merge_list(fleet, pr_2=failing, pr_3=failing)
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db", timeout=5) as log:
+        log.execute("UPDATE entries SET fixes_sent = 3 WHERE url = ?", (link_pull_request(3),))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.locator("#rows .row", has_text="PR 3: Change 3").get_by_text("Still failing after 3 fixes").wait_for()
+        assert sorted(list_titles(page)) == ["Merge the account page pull requests in this order", "PR 3: Change 3"]
+        assert page.title() == "(1) Bridge"
+        page.locator("#rows .row-title", has_text="Merge the account").click()
+        wait_for_listed_parts(
+            page, "web#4 Ready to merge (part 4).", "web#3 1 check failed Still failing after 3 fixes (part 3).",
+            "web#2 1 check failed (part 2).", "web#1 Ready to merge (part 1).",
+        )
+
+
+def test_a_pull_request_a_step_names_only_in_a_command_still_shows_how_it_stands(fleet, open_page):
+    commands = " ".join(f"{number}. Run `gh pr merge {link_pull_request(number)}`." for number in (1, 2, 3, 4))
+    start_merge_list(fleet, how=commands, pr_2={"state": "MERGED"}, pr_3={"body": "Review: pending"})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        wait_for_titles(page, "Merge the account page pull requests in this order")
+        page.locator("#card .step p", has_text="web#2 Merged").wait_for()
+        shown = [" ".join(line.split()) for line in page.locator("#card .step").first.locator("p").all_inner_texts()]
+        assert shown == ["web#1 Ready to merge", "web#2 Merged", "web#3 Ready to merge", "web#4 Ready to merge"]
 
 
 def read_two_pull_requests(fleet):

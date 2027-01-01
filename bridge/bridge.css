@@ -147,6 +147,7 @@ a.ship-link { color: var(--text); }
 .message h2 { font-size: 23px; line-height: 1.25; overflow-wrap: anywhere; }
 .message p { max-width: 75ch; overflow-wrap: anywhere; }
 .hint { color: var(--muted); }
+.changed { padding-left: 14px; border-left: 6px solid var(--hail); font-weight: 700; }
 .question { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px 16px; background: #2a1a2c; }
 .question h3 { font: 400 24px/1 var(--pixel); color: var(--hail); }
 .question p { font-weight: 700; white-space: pre-line; }
@@ -167,6 +168,8 @@ a.ship-link { color: var(--text); }
 .step ol { max-width: 75ch; margin: 0; padding-left: 32px; overflow-wrap: anywhere; }
 .step li::marker { color: var(--step); font-weight: 700; }
 .step a { overflow-wrap: anywhere; }
+.listed-state { display: inline-flex; flex-wrap: wrap; gap: 0 10px; min-height: 0; padding: 0 8px; border: 2px solid var(--edge); background: none; line-height: 1.5; vertical-align: baseline; text-align: left; }
+.listed-state:hover { background: var(--open); }
 .step .command { display: inline; min-height: 0; padding: 2px 6px; border: 0; background: var(--bg); font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
 .step .command:hover { text-decoration: underline; }
 .step .command[aria-label="Copied"]::after { content: " copied"; color: var(--step); }

@@ -92,18 +92,22 @@ function splitNumberedParts(text) {
   return parts.length > 1 ? [...parts, text.slice(start)] : [text];
 }
 
-/** Shows a step's text, its numbered parts as a list. */
-function drawStepText(title, text, card) {
+/** Shows a step's text, its numbered parts as a list, and under it each pull request in `listed` that has no link in it, such as one in a command. */
+function drawStepText(title, text, card, listed = []) {
   const section = makeElement("section", { class: "step" }, card);
   makeElement("h3", { text: title }, section);
   const [before, ...parts] = splitNumberedParts(revealHiddenCharacters(text));
-  if (before) drawStepLine(before, makeElement("p", {}, section));
+  if (before) drawStepLine(before, makeElement("p", {}, section), listed);
   const list = parts.length && makeElement("ol", {}, section);
-  for (const part of parts) drawStepLine(part, makeElement("li", {}, list));
+  for (const part of parts) drawStepLine(part, makeElement("li", {}, list), listed);
+  const linked = [...section.querySelectorAll("a")].map(({ href }) => findPullRequestAddress(href));
+  for (const { url } of listed.filter(each => !linked.includes(each.url))) drawStepLine(url, makeElement("p", {}, section), listed);
 }
 
+const findPullRequestAddress = address => address.match(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/)?.[0];
+
 /** Shows an address as a link, a command as text you click to copy, and a ``` block as text with one Copy button. */
-function drawStepLine(text, line) {
+function drawStepLine(text, line, listed) {
   text.split(/(\s*```[^]*?```\s*|`[^`\n]+`|https?:\/\/[^\s`]*[^\s`.,;:!?)\]'"])/).forEach((part, index) => {
     if (index % 2 === 0) return line.append(part);
     const block = part.match(/```(?:\w*\n)?([^]*?)```/);
@@ -122,6 +126,8 @@ function drawStepLine(text, line) {
       // A lookalike letter or a tab can make an address read as another site, so that one shows as the browser opens it.
       const href = written.toLowerCase().startsWith(`${address.protocol}//${address.host}`) ? written : address.href;
       makeElement("a", { href, target: "_blank", rel: "noopener noreferrer", text: pullRequest ? `${pullRequest[1]}#${pullRequest[2]}` : href }, line);
+      const entry = listed.find(({ url }) => url === findPullRequestAddress(href));
+      if (entry) drawListedState(entry, line);
       return;
     }
     const command = makeButton(written, async () => {
@@ -147,7 +153,7 @@ function drawStep(card, actions, step, waiting) {
   makeElement("p", { class: "kicker", text: labelChangedPart(`Step ${step.id}`, "title") }, card);
   makeElement("h2", { text: revealHiddenCharacters(step.title) }, card);
   if (step.edits.length) drawStepEdits(step.edits, card);
-  drawStepText(labelChangedPart("How", "how"), step.options.how, card);
+  drawStepText(labelChangedPart("How", "how"), step.options.how, card, step.pull_requests);
   drawStepText(labelChangedPart("What you should see after", "check"), step.options.check, card);
   if (!waiting) return;
   const line = makeElement("p", { class: "waiters" }, card);
@@ -288,10 +294,18 @@ function drawHail(card, actions, hail, waiting) {
     makeElement("p", { class: "hint", text: "Sent. Waiting for the ship to take your answer." }, card);
     return;
   }
+  drawQuestionChanges(hail, card);
   if (waiting && hail.request && hail.kind === "picker") drawPicker(card, actions, hail);
   else if (waiting && hail.request) drawPermission(card, actions, hail);
   else drawUnanswerableHail(card, hail, waiting);
   if (notices[hail.id]) makeElement("p", { class: "hint", text: notices[hail.id] }, card);
+}
+
+function drawQuestionChanges(hail, card) {
+  for (const change of hail.changes) {
+    const line = makeElement("p", { class: "changed", text: `${change.pull_request}: ${change.text}, ` }, card);
+    makeAge(change.at, line, { "data-past": "" });
+  }
 }
 
 function drawUnanswerableHail(card, hail, waiting) {

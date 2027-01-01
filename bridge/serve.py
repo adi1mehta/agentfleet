@@ -134,6 +134,15 @@ CHECKS_NOTICE = (
 COMMENTS_NOTICE = (
     "{names} commented on {url}:\n{links}\nRead what they wrote there, fix what is worth fixing, and say in your report what you left and why."
 )
+MERGE_STEP_NOTICE = "{count} pull requests of your mission wait for the user, and no open step lists these:\n{links}\n\n{action}"
+FILE_MERGE_STEP = (
+    "Now file one step that lists them in merge order, with a link to each, what it does and any wait between two: `agentfleet step --help` shows how. "
+    "File it even while a check still runs, and say in the step which pull request to wait for and why."
+)
+EDIT_MERGE_STEP = (
+    "Now add them to step {step_id}, each in its place in the merge order, with `agentfleet step edit`: `agentfleet step --help` shows how. "
+    "Add them even while a check still runs, and say in the step which pull request to wait for and why."
+)
 CONFLICT_NOTICE = "{url} conflicts with {base}. Fetch, merge the latest {base} from GitHub into your branch, resolve the conflicts, run the tests and push. Never rebase."
 
 
@@ -284,23 +293,29 @@ def describe_pull_request(found):
 
 
 def refresh_pull_requests(db, new_only):
-    """Read open pull requests from GitHub; `new_only` takes the ones under a minute old that have no title yet."""
+    """Read open pull requests from GitHub; `new_only` takes the ones under a minute old that have no title yet, and those a new question names."""
+    since = time.time() - PR_POLL_SECONDS
     rows = db.execute(
-        "SELECT id, session_id, url, comments_from FROM entries WHERE kind = 'pr' AND resolved_at IS NULL AND (NOT ? OR (text = '' AND created_at > ?))",
-        (new_only, time.time() - PR_POLL_SECONDS),
+        "SELECT id, session_id, url, comments_from, text, created_at FROM entries WHERE kind = 'pr' AND resolved_at IS NULL",
     ).fetchall()
+    if new_only:
+        named = fleet_log.list_unread_subjects(db, since)
+        rows = [row for row in rows if row["id"] in named or not row["text"] and row["created_at"] > since]
     # Ask GitHub with no transaction open: hooks in every session wait on the write lock meanwhile.
     for row in rows:
-        pull_request = read_pull_request(row["url"])
+        read_at, pull_request = time.time(), read_pull_request(row["url"])
         comments = read_new_comments(pull_request, fleet_log.list_seen_comments(db, row["id"]), row["comments_from"]) if pull_request.get("state") == "OPEN" else []
         with db:
             if pull_request.get("state") in ("MERGED", "CLOSED"):
                 fleet_log.close_pull_request(db, row, pull_request["state"].lower())
+                fleet_log.note_question_changes(db, row["url"], read_at, state=pull_request["state"].lower())
             elif pull_request.get("state") == "OPEN":
                 fleet_log.save_review(db, row["id"], read_review(pull_request.get("body")))
                 fleet_log.save_comments(db, row["id"], comments)
                 if pull_request.get("title"):
-                    fleet_log.save_pull_request(db, row["id"], pull_request["title"], describe_pull_request(pull_request))
+                    details = describe_pull_request(pull_request)
+                    fleet_log.save_pull_request(db, row["id"], pull_request["title"], details)
+                    fleet_log.note_question_changes(db, row["url"], read_at, details)
 
 
 def fill_picker_texts(db):
@@ -687,6 +702,18 @@ def describe_fix_order(session_id, fixes):
     }
 
 
+def write_merge_step_notice(notice):
+    action = EDIT_MERGE_STEP.format(step_id=notice["step_id"]) if notice["step_id"] else FILE_MERGE_STEP
+    return MERGE_STEP_NOTICE.format(count=notice["count"], links="\n".join(row["url"] for row in notice["missing"]), action=action)
+
+
+def describe_merge_step_order(session_id, notice):
+    return {
+        "id": "merge-" + "-".join(str(row["id"]) for row in notice["missing"]), "session_id": session_id, "step_id": None, "notice": True,
+        "ship": notice["ship"], "returned": False, "text": write_merge_step_notice(notice),
+    }
+
+
 def write_notice(rows, mission):
     own, members = [row for row in rows if not row["member"]], [row for row in rows if row["member"]]
     sections = [
@@ -760,6 +787,8 @@ def take_waiting_message(db, session_id, starting=False):
         return {"order": write_step_message(step), **({} if step["outcome"] == "done" else {"notice": "step" if step["outcome"] else "step_edit"})}
     if news := fleet_log.take_worker_news(db, session_id):
         return {"order": write_worker_news(news), "notice": "workers"}
+    if notice := fleet_log.take_merge_step_notice(db, session_id):
+        return {"order": write_merge_step_notice(notice), "notice": "merge_step"}
     if not starting and (news := fleet_log.take_ship_notices(db, session_id)):
         return {"order": news, "notice": "ships"}
     if tells := fleet_log.take_tells(db, session_id):
@@ -863,12 +892,13 @@ class BridgeHandler(BaseHTTPRequestHandler):
         orders = [fleet_log.describe_order(db, order) for order in self.server.orders.list_orders()]
         orders += fleet_log.list_notices(db) + [describe_fix_order(session_id, fixes) for session_id, fixes in fleet_log.list_fix_notices(db).items()]
         orders += [describe_step_order(step) for step in fleet_log.list_untold_steps(db)]
+        orders += [describe_merge_step_order(session_id, notice) for session_id, notice in fleet_log.list_merge_step_notices(db).items()]
         state["briefings"] = briefings.list_briefings(db, self.server.briefings.list_updating_briefings())
         db.close()
         state.update(paired=self.check_key(), start_id=self.server.start_id, orders=orders)
         if not state["paired"]:
             state["ships"] = [{field: ship[field] for field in UNPAIRED_FIELDS} for ship in state["ships"]]
-            state.update(messages=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], checklists=[])
+            state.update(messages=[], step_pull_requests=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], checklists=[])
             self.send_json(200, state)
             return
         waits = self.server.desk.list_entry_waits()
@@ -1076,6 +1106,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 fleet_log.mark_fixes_told(db, fixes, counted=False)
             db.close()
             return 200 if fixes else 409
+        if isinstance(order_id, str) and re.fullmatch(r"merge(-\d{1,18})+", order_id):
+            db = fleet_log.open_log()
+            with db:
+                notice = fleet_log.list_merge_step_notices(db, session_id).get(session_id)
+                if notice:
+                    fleet_log.mark_merge_step_told(db, session_id, [int(entry_id) for entry_id in order_id.split("-")[1:]])
+            db.close()
+            return 200 if notice else 409
         if isinstance(order_id, str) and (step := re.fullmatch(r"(step|edit)-(\d{1,18})-[\w-]+", order_id)):
             db = fleet_log.open_log()
             with db:

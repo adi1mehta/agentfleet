@@ -10,26 +10,48 @@ const PULL_REQUEST_STATES = [
 
 const findReaderSession = () => view.talking || view.open?.session_id;
 // Those not on the list yet still show above their ship's messages: their Review line isn't filled in, or their ship's turn goes on.
-const listPullRequests = () => [...fleet.messages.filter(({ kind }) => kind === "pr"), ...fleet.unlisted_pull_requests].sort((a, b) => a.id - b.id);
+const listPullRequests = () => [...fleet.messages.filter(({ kind }) => kind === "pr"), ...fleet.step_pull_requests, ...fleet.unlisted_pull_requests].sort((a, b) => a.id - b.id);
+
+const listStepPullRequests = step => listPullRequests().filter(({ id }) => step.pull_requests.some(listed => listed.id === id));
+
+function describePullRequestState(details) {
+  const [, tone, write] = PULL_REQUEST_STATES.find(([check]) => check(details));
+  return { tone, label: write(details) };
+}
 
 /** How a pull request stands, once GitHub has answered about it. */
 function drawPullRequestState({ options: details }, parent, describe = label => label) {
   if (!details) return;
-  const [, tone, write] = PULL_REQUEST_STATES.find(([check]) => check(details));
-  makeElement("span", { class: `pr-state ${tone}`, text: describe(write(details)) }, parent);
+  const { tone, label } = describePullRequestState(details);
+  makeElement("span", { class: `pr-state ${tone}`, text: describe(label) }, parent);
 }
 
-// Three fixes in a row failed, so the bridge stopped sending the ship back and the pull request waits on you.
-const checkFixesUsed = ({ kind, options: details, checks_told: told, fixes_sent: sent }) => kind === "pr" && Boolean(details?.failed?.length) && sent >= 3 && details.head !== told;
-
 /** What the bridge did about failing checks, a conflict or comments: sent the ship back to fix them, or stopped. */
+function describeFixes({ options: details, checks_told: told, conflict_told: conflictTold, comments_held: commentsHeld, fixes_used: fixesUsed }) {
+  const sent = (details?.failed?.length && details.head === told) || (details?.conflicts && conflictTold);
+  return [commentsHeld && "New comments not sent to the ship", fixesUsed ? "Still failing after 3 fixes" : sent && "Sent to the ship"].filter(Boolean);
+}
+
 function drawFixState(pullRequest, parent) {
-  const { options: details, checks_told: told, conflict_told: conflictTold, comments_held: commentsHeld } = pullRequest;
-  if (commentsHeld) makeElement("span", { class: "pr-fix", text: "New comments not sent to the ship" }, parent);
-  if (!details?.failed?.length && !details?.conflicts) return;
-  const sent = (details.failed.length && details.head === told) || (details.conflicts && conflictTold);
-  const text = checkFixesUsed(pullRequest) ? "Still failing after 3 fixes" : sent ? "Sent to the ship" : "";
-  if (text) makeElement("span", { class: "pr-fix", text }, parent);
+  for (const text of describeFixes(pullRequest)) makeElement("span", { class: "pr-fix", text }, parent);
+}
+
+/** How a pull request stands beside its link in a step that lists it; one still open is a button to its card. */
+function drawListedState({ id, outcome }, parent) {
+  const pullRequest = listPullRequests().find(each => each.id === id);
+  parent.append(" ");
+  if (!pullRequest) return void (outcome && makeElement("span", { class: "pr-state plain", text: outcome === "merged" ? "Merged" : "Closed" }, parent));
+  const button = makeButton(undefined, () => openMessage(pullRequest), { class: "listed-state", title: pullRequest.title, "data-field": `listed ${id}` }, parent);
+  drawPullRequestState(pullRequest, button);
+  drawFixState(pullRequest, button);
+  if (!button.childElementCount) button.textContent = "Open its card";
+  button.ariaLabel = `${pullRequest.title}: ${[...button.childNodes].map(({ textContent }) => textContent).join(", ")}`;
+}
+
+/** What a step shows of the pull requests it lists, to draw it again when one changes. */
+function describeListedStates(step) {
+  const open = listStepPullRequests(step).map(pullRequest => [pullRequest.id, pullRequest.title, pullRequest.options && describePullRequestState(pullRequest.options).label, describeFixes(pullRequest)]);
+  return [step.pull_requests, open];
 }
 
 function drawGitHubLink({ url }, parent, attrs) {
@@ -79,11 +101,13 @@ function drawShipLinks(box, pullRequests, pages, owner) {
 }
 
 function drawLinks() {
-  const session = findReaderSession(), openCard = view.talking ? null : view.open?.id;
+  const session = findReaderSession(), card = view.talking ? null : view.open;
+  // A step that lists pull requests says how each stands, so they get no links above it.
+  const inCard = [card?.id, ...(card?.pull_requests || []).map(({ id }) => id)];
   // A mission's Briefing page has the pages of all its ships, newest first.
   const entry = view.day ? null : findShownMission(), owner = session || entry?.key;
   if (view.allPagesOf !== owner) view.allPagesOf = null;
-  const pullRequests = session ? listPullRequests().filter(({ id, session_id: ship }) => ship === session && id !== openCard) : [];
+  const pullRequests = session ? listPullRequests().filter(({ id, session_id: ship }) => ship === session && !inCard.includes(id)) : [];
   const shipPages = (session ? [session] : entry?.ships || []).flatMap(ship => findShip(ship)?.pages || []).sort((a, b) => b.updated_at - a.updated_at);
   // Any local process can write the fleet log, so a page's title links only to where Claude's pages are.
   const pages = shipPages.filter(({ url }, index) => url.startsWith("https://claude.ai/") && shipPages.findIndex(page => page.url === url) === index);

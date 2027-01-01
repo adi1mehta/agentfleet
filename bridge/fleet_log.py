@@ -11,6 +11,10 @@ from collections import Counter
 
 BLOCKING_KINDS = ("question", "refusal", "picker", "permission")
 FIX_LIMIT = 3
+# A step that links fewer of its mission's pull requests mentions them; one with this many lists them to merge.
+MERGE_LIST_SIZE = 3
+# This many pull requests of a mission waiting on you need a step that lists them in merge order.
+MERGE_STEP_SIZE = 5
 # Notices of new comments a pull request's ship gets before you write to it again: fewer when only bots wrote them, which answer each push.
 BOT_COMMENT_LIMIT, COMMENT_LIMIT = 3, 10
 COMMENT_QUIET_SECONDS, COMMENT_WAIT_SECONDS = 120, 600
@@ -24,6 +28,10 @@ SUMMARY_SOURCE_LIMIT = 2000
 PERIOD_END = r"(?<=\.)(?<!\b[ei]\.[ge]\.)\s+(?![a-z])"
 # The place of a step about the machine rather than a repo: a folder name never contains a slash.
 MACHINE_PLACE = "/"
+# What two questions share when they may be the same decision: a pull request or issue, or this many words that make up this part of the shorter one.
+SHARED_WORDS, SHARED_PART = 7, 0.2
+QUESTION_WORD = re.compile(r"[a-z0-9]{4,}")
+QUESTION_REFERENCE = re.compile(r"(?:/pull/|#|\b(?:PRs?|pull requests?) #?)(\d+)\b|\b([A-Z]{2,}-\d+)\b")
 ADDED_COLUMNS = (
     ("entries", "request_key", "TEXT"), ("ships", "status_since", "REAL"), ("ships", "in_turn", "INTEGER"),
     ("entries", "agent_id", "TEXT"), ("ships", "sent_back", "TEXT"), ("ships", "orders_hook", "TEXT"),
@@ -34,13 +42,14 @@ ADDED_COLUMNS = (
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
-    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
+    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("entries", "asked_about", "TEXT"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
     ("ships", "expected_stop_at", "REAL"), ("ships", "dismissed_at", "REAL"), ("mission_members", "told_at", "REAL"),
     ("missions", "folders", "TEXT"), ("ship_starts", "folder", "TEXT"), ("ship_starts", "prompt", "TEXT"),
     ("ships", "parked", "INTEGER"), ("ships", "start_error", "TEXT"), ("entries", "comments_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "bot_comments_sent", "INTEGER NOT NULL DEFAULT 0"),
+    ("ships", "question_held", "INTEGER"),
 )
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ships (
@@ -127,6 +136,12 @@ CREATE TABLE IF NOT EXISTS mission_members (
     mission_id INTEGER NOT NULL,
     joined_at REAL NOT NULL,
     ending_at REAL
+);
+CREATE TABLE IF NOT EXISTS merge_step_notices (
+    entry_id INTEGER NOT NULL,
+    session_id TEXT NOT NULL,
+    told_at REAL NOT NULL,
+    PRIMARY KEY (entry_id, session_id)
 );
 CREATE TABLE IF NOT EXISTS mission_notices (
     entry_id INTEGER NOT NULL,
@@ -565,6 +580,31 @@ def check_entry_open(db, entry_id):
     return row is not None and row["resolved_at"] is None
 
 
+def check_similar_questions(first, second):
+    references = [{number or issue for number, issue in QUESTION_REFERENCE.findall(text)} for text in (first, second)]
+    words = [set(QUESTION_WORD.findall(text.lower())) for text in (first, second)]
+    shared = len(words[0] & words[1])
+    return bool(references[0] & references[1]) or shared >= SHARED_WORDS and shared >= SHARED_PART * min(map(len, words))
+
+
+def hold_similar_question(db, session_id, text):
+    """The pickers like this question that other sessions have open, when it should go back to its ship; the next question it asks goes through."""
+    ship = read_ship(db, session_id)
+    rows = [] if ship and ship["question_held"] else db.execute(
+        "SELECT session_id, text, options, COALESCE(name, substr(session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
+        " WHERE kind = 'picker' AND resolved_at IS NULL AND status != 'left' AND session_id != ? ORDER BY entries.id", (session_id,),
+    ).fetchall()
+    similar = [row for row in rows if check_similar_questions(row["text"], text)]
+    save_ship(db, session_id, question_held=bool(similar))
+    return similar
+
+
+def quote_open_question(db, picker):
+    mission = find_ship_mission(db, picker["session_id"])
+    lines = [f"{question['question']}\nOptions: {' / '.join(question['options'])}" for question in json.loads(picker["options"])]
+    return f"From {picker['ship']}{', on the mission ' + mission['name'] if mission else ''}:\n" + quote_lines("\n".join(lines))
+
+
 def resolve_request(db, request_key):
     db.execute("UPDATE entries SET resolved_at = ? WHERE request_key = ? AND resolved_at IS NULL", (time.time(), request_key))
 
@@ -637,6 +677,54 @@ def save_pull_request(db, entry_id, title, details):
         db.execute("UPDATE entries SET conflict_told = 0 WHERE id = ?", (entry_id,))
 
 
+def list_unread_subjects(db, since):
+    """The open pull requests that a picker opened after `since` names and the bridge hasn't read since it opened."""
+    pickers = db.execute("SELECT text, asked_about FROM entries WHERE kind = 'picker' AND resolved_at IS NULL AND created_at > ?", (since,)).fetchall()
+    pull_requests = db.execute("SELECT id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL").fetchall() if pickers else []
+    return {row["id"] for picker in pickers for row in pull_requests if row["url"] not in json.loads(picker["asked_about"] or "{}") and find_own_mention(row["url"], picker["text"])}
+
+
+def describe_progress(details):
+    failed = details["failed"]
+    checks = f"{failed[0]} failed" if len(failed) == 1 else f"{len(failed)} checks failed" if failed else "all checks passed" if details["passed"] and not details["running"] else None
+    return {"head": details["head"], "draft": details["draft"], "checks": checks}
+
+
+def describe_change(before, now):
+    moved = before["head"] != now["head"]
+    parts = ["new commits"] if moved else []
+    if now["checks"] and (moved or now["checks"] != before["checks"]):
+        parts.append(now["checks"])
+    if before["draft"] and not now["draft"]:
+        parts.append("marked ready for review")
+    return join_names(parts) if parts else None
+
+
+def note_question_changes(db, url, read_at, details=None, state=None):
+    """Save on each open picker that names the pull request how it stood when the bridge first read it after the picker opened, then what
+    changed since. What the log held when the picker opened can be a minute old, and the ship's own push would count as a change."""
+    for picker in db.execute("SELECT id, text, asked_about, created_at FROM entries WHERE kind = 'picker' AND resolved_at IS NULL").fetchall():
+        asked_about = json.loads(picker["asked_about"] or "{}")
+        subject = asked_about.get(url)
+        if subject:
+            change = {"merged": "merged", "closed": "closed without merging"}.get(state) or describe_change(subject["before"], describe_progress(details))
+            if change == subject["change"]:
+                continue
+            subject.update(change=change, at=time.time())
+        elif details and picker["created_at"] < read_at and find_own_mention(url, picker["text"]):
+            asked_about[url] = {"before": describe_progress(details), "change": None}
+        else:
+            continue
+        db.execute("UPDATE entries SET asked_about = ? WHERE id = ?", (json.dumps(asked_about), picker["id"]))
+
+
+def list_question_changes(asked_about):
+    return [
+        {"pull_request": "#".join(url.split("/")[-3::2]), "text": f"{subject['change'][0].upper()}{subject['change'][1:]} since this was asked", "at": subject["at"]}
+        for url, subject in json.loads(asked_about or "{}").items() if subject["change"]
+    ]
+
+
 def list_seen_comments(db, entry_id):
     return {row["comment_id"] for row in db.execute("SELECT comment_id FROM pull_request_comments WHERE entry_id = ?", (entry_id,))}
 
@@ -668,22 +756,33 @@ def check_comments_held(pull_request, comments):
     return bool(comments) and used
 
 
+def check_fixes_used(pull_request):
+    """Whether the bridge stopped sending the ship back, so its failing checks wait on you."""
+    details = json.loads(pull_request["options"] or "{}")
+    return bool(details.get("failed")) and pull_request["fixes_sent"] >= FIX_LIMIT and details.get("head") != pull_request["checks_told"]
+
+
 def check_comments_settled(comments):
     """Whether nobody added a comment for a while, or the first has waited long enough, so comments close together make one notice."""
     times, now = [comment["created_at"] for comment in comments], time.time()
     return bool(times) and (now - max(times) >= COMMENT_QUIET_SECONDS or now - min(times) >= COMMENT_WAIT_SECONDS)
 
 
+# The ships a notice can reach now. None goes while an API error that ended the ship's last turn is open, since it would wake the ship
+# into the same error; the next turn's start clears it.
+TAKES_NOTICES = (
+    "ships.status != 'left' AND ships.orders_hook IS NOT NULL AND NOT EXISTS (SELECT 1 FROM entries AS errors WHERE errors.session_id = ships.session_id"
+    " AND errors.kind = 'report' AND errors.resolved_at IS NULL AND json_extract(errors.options, '$.error') IS NOT NULL)"
+)
+
+
 def list_fix_notices(db, session_id=None):
     """The failing checks, conflicts and comments each ship that takes orders hasn't been told of, by ship: checks once a commit's have all
     finished, once per commit and at most FIX_LIMIT times without a commit whose checks pass; comments once they settle, or with a fix that
-    is due. None goes while an API error that ended the ship's last turn is open, since it would wake the ship into the same error; the next
-    turn's start clears it."""
+    is due."""
     rows = db.execute(
         "SELECT entries.*, COALESCE(ships.name, substr(entries.session_id, 1, 8)) AS ship FROM entries JOIN ships USING (session_id)"
-        " WHERE kind = 'pr' AND resolved_at IS NULL AND ships.status != 'left' AND ships.orders_hook IS NOT NULL AND (? IS NULL OR entries.session_id = ?)"
-        " AND NOT EXISTS (SELECT 1 FROM entries AS errors WHERE errors.session_id = entries.session_id AND errors.kind = 'report'"
-        " AND errors.resolved_at IS NULL AND json_extract(errors.options, '$.error') IS NOT NULL) ORDER BY entries.id",
+        f" WHERE kind = 'pr' AND resolved_at IS NULL AND {TAKES_NOTICES} AND (? IS NULL OR entries.session_id = ?) ORDER BY entries.id",
         (session_id, session_id),
     ).fetchall()
     notices = {}
@@ -718,6 +817,58 @@ def take_fix_notice(db, session_id):
             **({"commenters": commenters} if commenters else {}),
         }))
     return fixes
+
+
+def list_merge_step_notices(db, session_id=None):
+    """What each lead that takes orders hears when MERGE_STEP_SIZE pull requests of its mission wait on you and an open step doesn't list
+    them all: once per pull request, and not for one a settled step listed, since you or the lead closed that step."""
+    leads = {
+        row["session_id"]: row for row in db.execute(
+            f"SELECT session_id, COALESCE(name, substr(session_id, 1, 8)) AS ship FROM ships WHERE {TAKES_NOTICES} AND (? IS NULL OR session_id = ?)",
+            (session_id, session_id),
+        )
+    }
+    rows = db.execute(
+        f"SELECT entries.id, url, reviewed_at, status, in_turn, {PULL_REQUEST_TURN_ENDED}, CASE WHEN missions.id IS NULL THEN entries.session_id ELSE lead END AS lead"
+        " FROM entries JOIN ships USING (session_id) LEFT JOIN mission_members USING (session_id) LEFT JOIN missions ON missions.id = mission_id"
+        " WHERE kind = 'pr' AND resolved_at IS NULL AND ended_at IS NULL ORDER BY entries.id"
+    ).fetchall()
+    waiting = {}
+    for row in rows:
+        if row["lead"] in leads and check_ready(row, row if row["status"] != "left" else None):
+            waiting.setdefault(row["lead"], []).append(row)
+    waiting = {lead: found for lead, found in waiting.items() if len(found) >= MERGE_STEP_SIZE}
+    if not waiting:
+        return {}
+    steps = list_steps_to_show(db)
+    settled = [
+        {"text": row["text"], "options": json.loads(row["options"]), "waiters": [{"session_id": row["session_id"]}]}
+        for row in db.execute("SELECT session_id, text, options FROM entries WHERE kind = 'step' AND resolved_at IS NOT NULL")
+    ]
+    add_listed_pull_requests(db, settled)
+    places = {listed["id"]: step["id"] for step in steps for listed in step["pull_requests"]}
+    heard = {(row["entry_id"], row["session_id"]) for row in db.execute("SELECT entry_id, session_id FROM merge_step_notices")}
+    closed = {listed["id"] for step in settled for listed in step["pull_requests"]}
+    notices = {}
+    for lead, found in waiting.items():
+        missing = [row for row in found if row["id"] not in places]
+        if any(row["id"] not in closed and (row["id"], lead) not in heard for row in missing):
+            notices[lead] = {
+                "ship": leads[lead]["ship"], "count": len(found), "step_id": next((places[row["id"]] for row in found if row["id"] in places), None),
+                "missing": [{"id": row["id"], "url": row["url"]} for row in missing],
+            }
+    return notices
+
+
+def take_merge_step_notice(db, session_id):
+    notice = list_merge_step_notices(db, session_id).get(session_id)
+    if notice:
+        mark_merge_step_told(db, session_id, [row["id"] for row in notice["missing"]])
+    return notice
+
+
+def mark_merge_step_told(db, session_id, ids):
+    db.executemany("INSERT OR REPLACE INTO merge_step_notices (entry_id, session_id, told_at) VALUES (?, ?, ?)", [(entry_id, session_id, time.time()) for entry_id in ids])
 
 
 def join_names(names):
@@ -905,22 +1056,56 @@ def write_message_title(entry):
 def describe_message(row):
     entry = {**row, "options": json.loads(row["options"]) if row["options"] else None}
     title, preview = split_first_sentence(row["text"]) if row["kind"] == "report" else (write_message_title(entry), "")
-    return {**entry, "title": title[:200], "preview": preview[:240]}
+    return {**entry, "title": title[:200], "preview": preview[:240], "changes": list_question_changes(row["asked_about"])}
+
+
+def list_steps_to_show(db):
+    steps = list_open_steps(db)
+    add_listed_pull_requests(db, steps)
+    return steps
+
+
+def add_listed_pull_requests(db, steps):
+    """Give each step that is a merge list the pull requests of its mission it links, settled ones too, so the last one open stays in it."""
+    missions = {row["session_id"]: row["mission_id"] for row in db.execute("SELECT session_id, mission_id FROM mission_members")}
+    rows = db.execute("SELECT id, session_id, url, outcome FROM entries WHERE kind = 'pr' ORDER BY resolved_at IS NULL, id") if steps else []
+    opened = {row["url"]: row for row in rows}.values()
+    for step in steps:
+        sessions = {waiter["session_id"] for waiter in step["waiters"]}
+        places, text = {missions.get(session, session) for session in sessions}, f"{step['text']}\n{step['options']['how']}"
+        linked = [
+            (link.start(), {"id": row["id"], "url": row["url"], "outcome": row["outcome"]}) for row in opened
+            if missions.get(row["session_id"], row["session_id"]) in places and (link := re.search(rf"{re.escape(row['url'])}(?!\d)", text))
+        ]
+        step["pull_requests"] = [listed for _, listed in sorted(linked, key=lambda found: found[0])] if len(linked) >= MERGE_LIST_SIZE else []
+
+
+PULL_REQUEST_TURN_ENDED = (
+    "EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
+    " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
+)
+
+
+def check_ready(pull_request, ship):
+    """Whether a pull request waits on you: its ship left, or its Review line is filled in and the turn that opened it is over."""
+    return not ship or bool(pull_request["reviewed_at"] and (pull_request["turn_ended"] or not check_in_turn(ship)))
 
 
 def list_messages(db, ships, ended=()):
     """What waits on you: hails, steps and then docking requests with the longest wait first, then reports, newest first; and apart from
-    them the pull requests that don't wait on you yet: their Review line isn't filled in, or their ship is still in the turn that opened them.
+    them the pull requests an open step lists to merge, which wait on you there, and those that don't wait on you yet: their Review line
+    isn't filled in, or their ship is still in the turn that opened them. One that needs you for its own reason stays among the messages.
 
     A ship that ended on a mission still shown keeps its pull requests there, whatever their Review line, until they merge or close, and its
     reports until you read them."""
     rows = db.execute(
-        "SELECT *, EXISTS (SELECT 1 FROM entries AS later WHERE later.session_id = entries.session_id"
-        " AND later.kind IN ('report', 'question') AND later.id > entries.id) AS turn_ended"
+        f"SELECT *, {PULL_REQUEST_TURN_ENDED}"
         " FROM entries WHERE resolved_at IS NULL AND kind NOT IN ('step', 'checklist') AND (kind != 'worker' OR outcome = 'waiting') ORDER BY created_at, id"
     ).fetchall()
     reviewed = {row["url"]: row["reviewed_at"] for row in rows if row["kind"] == "pr"}
-    hails, pull_requests, unlisted, reports = [], [], [], []
+    steps = list_steps_to_show(db)
+    in_steps = {pull_request["id"] for step in steps for pull_request in step["pull_requests"]}
+    hails, pull_requests, listed, unlisted, reports = [], [], [], [], []
     for row in rows:
         ship = ships.get(row["session_id"])
         if not ship and not (row["kind"] in ("pr", "report") and row["session_id"] in ended):
@@ -930,12 +1115,16 @@ def list_messages(db, ships, ended=()):
         elif row["kind"] != "pr":
             hails.append(describe_message(row))
         else:
-            pull_request = {**describe_message(row), "comments_held": check_comments_held(row, list_untold_comments(db, row["id"]))}
-            if not ship or row["reviewed_at"] and (row["turn_ended"] or not check_in_turn(ship)):
+            held, used = check_comments_held(row, list_untold_comments(db, row["id"])), check_fixes_used(row)
+            pull_request = {**describe_message(row), "comments_held": held, "fixes_used": used}
+            ready = check_ready(row, ship)
+            if row["id"] in in_steps and not (ready and (held or used)):
+                listed.append({**pull_request, "words": list_words(db, row)})
+            elif ready:
                 pull_requests.append({**pull_request, "words": list_words(db, row)})
             else:
                 unlisted.append(pull_request)
-    return hails + list_open_steps(db) + pull_requests + reports, unlisted
+    return hails + steps + pull_requests + reports, listed, unlisted
 
 
 def check_update(report, reviewed):
@@ -966,7 +1155,7 @@ def describe_ship(ship, messages, pages, mission_id, workers):
 def read_fleet(db):
     rows = {row["session_id"]: row for row in db.execute("SELECT * FROM ships WHERE status != 'left' ORDER BY rowid")}
     missions, ended_missions = list_shown_missions(db) + list_starting_missions(db), list_ended_missions(db) + list_ended_lone_ships(db)
-    messages, unlisted = list_messages(db, rows, {ship["session_id"] for mission in [*missions, *ended_missions] for ship in mission.get("ended", [])})
+    messages, listed, unlisted = list_messages(db, rows, {ship["session_id"] for mission in [*missions, *ended_missions] for ship in mission.get("ended", [])})
     mission_ids = {session_id: mission["id"] for mission in missions for session_id in mission["ships"]}
     workers = {row["session_id"] for row in db.execute("SELECT session_id FROM workers")}
     ships = [
@@ -974,7 +1163,7 @@ def read_fleet(db):
         for session_id, row in rows.items()
     ]
     return {
-        "ships": ships, "messages": messages, "unlisted_pull_requests": unlisted, "missions": missions, "ended_missions": ended_missions,
+        "ships": ships, "messages": messages, "step_pull_requests": listed, "unlisted_pull_requests": unlisted, "missions": missions, "ended_missions": ended_missions,
         "checklists": [dict(row) for row in db.execute("SELECT id, session_id, url, json_extract(options, '$.mission') AS mission FROM entries WHERE kind = 'checklist' AND resolved_at IS NULL ORDER BY id")],
     }
 
@@ -1216,10 +1405,10 @@ def list_untold_steps(db, session_id=None):
 
 
 def list_ships_to_start(db):
-    """The ships whose process Claude Code stopped that start again for what waits: a merged or closed pull request, a step to check or that changed, a worker's news or a lead's message."""
+    """The ships whose process Claude Code stopped that start again for what waits: a merged or closed pull request, a step to check or that changed, a worker's news, a lead's message or a merge step to file."""
     parked = {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE parked AND start_error IS NULL AND status != 'left'")}
     waiting = [*list_untold_pull_requests(db), *list_untold_steps(db)]
-    return parked & ({row["session_id"] for row in waiting if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]})
+    return parked & ({row["session_id"] for row in waiting if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]} | set(list_merge_step_notices(db)))
 
 
 def restore_untold_messages(db, session_id, taken_at, reason):
@@ -1233,6 +1422,7 @@ def restore_untold_messages(db, session_id, taken_at, reason):
         " JOIN missions ON missions.id = mission_id WHERE lead = ?)", (taken_at, session_id),
     )
     db.execute("UPDATE workers SET merge_told_at = NULL WHERE session_id = ? AND merge_told_at >= ?", (session_id, taken_at))
+    db.execute("DELETE FROM merge_step_notices WHERE session_id = ? AND told_at >= ?", (session_id, taken_at))
     return_tells(db, session_id, reason)
 
 
@@ -1251,7 +1441,7 @@ def list_notice_sessions(db):
     """The ships with a notice or a check waiting in the fleet log, so a waiting hook opens the log only for them."""
     return {row["session_id"] for row in [*list_untold_pull_requests(db), *list_untold_steps(db)] if not row["returned"]} | {
         row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db), *list_ended_mission_members(db), *list_ship_notices(db)]
-    } | set(list_fix_notices(db))
+    } | set(list_fix_notices(db)) | set(list_merge_step_notices(db))
 
 
 # Missions
