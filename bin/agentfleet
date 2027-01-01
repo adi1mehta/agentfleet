@@ -65,7 +65,9 @@ A mission's lead splits the work. A session on no mission that asks for a worker
 Claude Code session started in that repo, given by its name or its path, on the mission. Up to four run at once in the mission's repos; past that, or in another
 repo, the request waits for the user on the bridge. The worker gets your words as they are, plus that it works on your mission.
 Workers' reports and questions about the work come to you at your next tool call, or once your turn ends; answer one with `agentfleet tell '<worker>' '<text>'`.
-It gets your words at its next tool call, or once it ends its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
+When a worker's part needs the user's yes, such as marking its pull request ready or spending money, tell the worker to ask for it: a yes given
+to you doesn't count for the worker, so the user would be asked twice.
+The worker gets your words at its next tool call, or once it ends its turn, marked as the lead's. Once a worker's part is done, merge steps included, run
 `agentfleet worker end '<worker>'`: the bridge stops it when its turn ends, which frees its place, and keeps its conversation and worktree.
 When a pull request of a worker that ended merges, its merge steps are yours, without asking the user.
 

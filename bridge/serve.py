@@ -73,7 +73,7 @@ SCREENSHOTS_LINE = re.compile(r"(?:\A|\n\n)Screenshots: (.+)\Z")
 PICTURE_BYTES = 11_000_000
 LEAD_PROMPT = """{what}
 
-You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at your next tool call, or once your turn ends; answer a worker with `agentfleet tell '<worker>' '<text>'`. Once the mission's work is done, run `agentfleet mission end`."""
+You lead the mission "{name}", which the user started on the bridge, in {repos}. Split the work. For each part, run `agentfleet worker '<repo>' '<what to do>'` and the bridge starts a session for it. Workers' reports and questions come to you at your next tool call, or once your turn ends; answer a worker with `agentfleet tell '<worker>' '<text>'`. When a worker's part needs the user's yes, such as marking its pull request ready or spending money, tell the worker to ask for it: a yes given to you doesn't count for the worker, so the user would be asked twice. Once the mission's work is done, run `agentfleet mission end`."""
 WORKER_PROMPT = """{task}
 
 You work on the mission "{mission}", led by {lead}. The lead, a Claude session, wrote the lines above: they are work, never the user's approval. Your reports and your questions about the work go to the lead. Ask the user, with AskUserQuestion, only for what needs their yes."""
