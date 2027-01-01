@@ -37,7 +37,7 @@ ADDED_COLUMNS = (
     ("ships", "working_on", "TEXT"), ("ships", "background", "TEXT"), ("ships", "typed_order", "TEXT"), ("ships", "pushed_to", "TEXT"),
     ("entries", "checks_told", "TEXT"), ("entries", "fixes_sent", "INTEGER NOT NULL DEFAULT 0"), ("entries", "conflict_told", "INTEGER NOT NULL DEFAULT 0"),
     ("ships", "fix_notice", "TEXT"), ("entries", "own_words", "TEXT"), ("entries", "own_words_at", "REAL"),
-    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
+    ("ships", "session_kind", "TEXT"), ("ships", "changes_left", "INTEGER"), ("entries", "asked_about", "TEXT"), ("workers", "merge_told_at", "REAL"), ("entries", "explanation", "TEXT"),
     ("mission_members", "ending_at", "REAL"), ("entries", "unread_call_id", "TEXT"), ("ships", "turn_offset", "INTEGER"),
     ("entries", "review", "TEXT"), ("entries", "reviewed_at", "REAL"), ("ships", "turn_started_at", "REAL"), ("entries", "turn_started_at", "REAL"),
     ("mission_members", "directions_from", "REAL"), ("missions", "lead_prompt", "TEXT"), ("missions", "lead_folder", "TEXT"),
@@ -642,6 +642,54 @@ def save_pull_request(db, entry_id, title, details):
         db.execute("UPDATE entries SET conflict_told = 0 WHERE id = ?", (entry_id,))
 
 
+def list_unread_subjects(db, since):
+    """The open pull requests that a picker opened after `since` names and the bridge hasn't read since it opened."""
+    pickers = db.execute("SELECT text, asked_about FROM entries WHERE kind = 'picker' AND resolved_at IS NULL AND created_at > ?", (since,)).fetchall()
+    pull_requests = db.execute("SELECT id, url FROM entries WHERE kind = 'pr' AND resolved_at IS NULL").fetchall() if pickers else []
+    return {row["id"] for picker in pickers for row in pull_requests if row["url"] not in json.loads(picker["asked_about"] or "{}") and find_own_mention(row["url"], picker["text"])}
+
+
+def describe_progress(details):
+    failed = details["failed"]
+    checks = f"{failed[0]} failed" if len(failed) == 1 else f"{len(failed)} checks failed" if failed else "all checks passed" if details["passed"] and not details["running"] else None
+    return {"head": details["head"], "draft": details["draft"], "checks": checks}
+
+
+def describe_change(before, now):
+    moved = before["head"] != now["head"]
+    parts = ["new commits"] if moved else []
+    if now["checks"] and (moved or now["checks"] != before["checks"]):
+        parts.append(now["checks"])
+    if before["draft"] and not now["draft"]:
+        parts.append("marked ready for review")
+    return join_names(parts) if parts else None
+
+
+def note_question_changes(db, url, read_at, details=None, state=None):
+    """Save on each open picker that names the pull request how it stood when the bridge first read it after the picker opened, then what
+    changed since. What the log held when the picker opened can be a minute old, and the ship's own push would count as a change."""
+    for picker in db.execute("SELECT id, text, asked_about, created_at FROM entries WHERE kind = 'picker' AND resolved_at IS NULL").fetchall():
+        asked_about = json.loads(picker["asked_about"] or "{}")
+        subject = asked_about.get(url)
+        if subject:
+            change = {"merged": "merged", "closed": "closed without merging"}.get(state) or describe_change(subject["before"], describe_progress(details))
+            if change == subject["change"]:
+                continue
+            subject.update(change=change, at=time.time())
+        elif details and picker["created_at"] < read_at and find_own_mention(url, picker["text"]):
+            asked_about[url] = {"before": describe_progress(details), "change": None}
+        else:
+            continue
+        db.execute("UPDATE entries SET asked_about = ? WHERE id = ?", (json.dumps(asked_about), picker["id"]))
+
+
+def list_question_changes(asked_about):
+    return [
+        {"pull_request": "#".join(url.split("/")[-3::2]), "text": f"{subject['change'][0].upper()}{subject['change'][1:]} since this was asked", "at": subject["at"]}
+        for url, subject in json.loads(asked_about or "{}").items() if subject["change"]
+    ]
+
+
 def list_seen_comments(db, entry_id):
     return {row["comment_id"] for row in db.execute("SELECT comment_id FROM pull_request_comments WHERE entry_id = ?", (entry_id,))}
 
@@ -910,7 +958,7 @@ def write_message_title(entry):
 def describe_message(row):
     entry = {**row, "options": json.loads(row["options"]) if row["options"] else None}
     title, preview = split_first_sentence(row["text"]) if row["kind"] == "report" else (write_message_title(entry), "")
-    return {**entry, "title": title[:200], "preview": preview[:240]}
+    return {**entry, "title": title[:200], "preview": preview[:240], "changes": list_question_changes(row["asked_about"])}
 
 
 def list_messages(db, ships, ended=()):

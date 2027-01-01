@@ -147,6 +147,7 @@ a.ship-link { color: var(--text); }
 .message h2 { font-size: 23px; line-height: 1.25; overflow-wrap: anywhere; }
 .message p { max-width: 75ch; overflow-wrap: anywhere; }
 .hint { color: var(--muted); }
+.changed { padding-left: 14px; border-left: 6px solid var(--hail); font-weight: 700; }
 .question { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px 16px; background: #2a1a2c; }
 .question h3 { font: 400 24px/1 var(--pixel); color: var(--hail); }
 .question p { font-weight: 700; white-space: pre-line; }

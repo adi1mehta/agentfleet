@@ -287,10 +287,18 @@ function drawHail(card, actions, hail, waiting) {
     makeElement("p", { class: "hint", text: "Sent. Waiting for the ship to take your answer." }, card);
     return;
   }
+  drawQuestionChanges(hail, card);
   if (waiting && hail.request && hail.kind === "picker") drawPicker(card, actions, hail);
   else if (waiting && hail.request) drawPermission(card, actions, hail);
   else drawUnanswerableHail(card, hail, waiting);
   if (notices[hail.id]) makeElement("p", { class: "hint", text: notices[hail.id] }, card);
+}
+
+function drawQuestionChanges(hail, card) {
+  for (const change of hail.changes) {
+    const line = makeElement("p", { class: "changed", text: `${change.pull_request}: ${change.text}, ` }, card);
+    makeAge(change.at, line, { "data-past": "" });
+  }
 }
 
 function drawUnanswerableHail(card, hail, waiting) {

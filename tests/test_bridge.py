@@ -1014,6 +1014,74 @@ def write_check(name, conclusion, started="2026-12-15T11:25:56Z"):
             "status": "COMPLETED" if conclusion else "IN_PROGRESS", "conclusion": conclusion}
 
 
+def ask_about_pull_request(fleet, question, session="s1", cwd="/work/projects/api"):
+    options = [{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Wait"}]
+    questions = [{"question": question, "header": "Next", "multiSelect": False, "options": options}]
+    fleet.send_hook(build_event("PreToolUse", session=session, cwd=cwd, tool_name="AskUserQuestion", tool_input={"questions": questions}))
+
+
+FAILING = {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "FAILURE"), write_check("lint", "")]}
+
+
+@pytest.mark.parametrize("question, before, after, change", [
+    ("May I rerun the failed check on api#42?", FAILING, {"headRefOid": "bbb", "statusCheckRollup": [write_check("e2e", "SUCCESS")]}, "New commits and all checks passed since this was asked"),
+    ("May I rerun the failed check on PR 42?", FAILING, {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "SUCCESS")]}, "All checks passed since this was asked"),
+    ("Should https://github.com/acme/api/pull/42 go out?", {"headRefOid": "aaa", "statusCheckRollup": [write_check("lint", "SUCCESS")]},
+     {"headRefOid": "bbb", "statusCheckRollup": [write_check("lint", "FAILURE")]}, "New commits and lint failed since this was asked"),
+    ("Should I mark #42 ready?", {"isDraft": True}, {"isDraft": False}, "Marked ready for review since this was asked"),
+    ("Should I merge #42?", {}, {"state": "MERGED"}, "Merged since this was asked"),
+    ("Should I merge #42?", {}, {"state": "CLOSED"}, "Closed without merging since this was asked"),
+    ("May I rerun the failed check on PR 42?", FAILING, {"headRefOid": "aaa", "statusCheckRollup": [write_check("e2e", "FAILURE"), write_check("lint", "SUCCESS")]}, None),
+    ("May I rerun the failed check on PR 421?", FAILING, {"headRefOid": "bbb"}, None),
+], ids=["a fix", "a rerun", "a new failure", "marked ready", "merged", "closed", "nothing new", "another pull request"])
+def test_a_question_says_what_changed_on_its_pull_request_since_it_was_asked(fleet, question, before, after, change):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"), ("s2", "release lead", "/work/projects/web", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", **before)
+    with fleet.start_bridge() as bridge:
+        ask_about_pull_request(fleet, question, session="s2", cwd="/work/projects/web")
+        fleet.wait_for_check()
+        [hail] = list_hails(bridge.read_fleet())
+        assert hail["changes"] == []
+    fleet.describe_pull_request(42, "Refund part of an order", **after)
+    with fleet.start_bridge() as bridge:
+        [hail] = list_hails(bridge.read_fleet())
+    assert [(found["pull_request"], found["text"]) for found in hail["changes"]] == ([("api#42", change)] if change else [])
+    assert all(time.time() - 60 < found["at"] <= time.time() for found in hail["changes"])
+
+
+def test_a_push_the_bridge_had_not_read_when_its_ship_asked_is_no_change(fleet):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", headRefOid="aaa")
+    with fleet.start_bridge() as bridge:
+        fleet.describe_pull_request(42, "Refund part of an order", headRefOid="bbb")
+        ask_about_pull_request(fleet, "Should I mark #42 ready?")
+        fleet.wait_for_check()
+    with fleet.start_bridge() as bridge:
+        [hail] = list_hails(bridge.read_fleet())
+    assert hail["changes"] == []
+
+
+def test_a_picker_card_shows_what_changed_and_stays_answerable(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "busy"))
+    open_pull_request(fleet, 42)
+    fleet.describe_pull_request(42, "Refund part of an order", **FAILING)
+    with fleet.start_bridge():
+        ask_about_pull_request(fleet, "May I rerun the failed check on #42?")
+        fleet.wait_for_check()
+    fleet.describe_pull_request(42, "Refund part of an order", headRefOid="bbb", statusCheckRollup=[write_check("e2e", "SUCCESS")])
+    event = build_event("PermissionRequest", tool_name="AskUserQuestion", tool_input={"questions": [
+        {"question": "May I rerun the failed check on #42?", "header": "Next", "multiSelect": False,
+         "options": [{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Wait"}]}]})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        expect_text(page.locator("#card .changed"), "api#42: New commits and all checks passed since this was asked, just now")
+        waiting = fleet.start_answer_hook(event)
+        page.locator("#card .option").filter(has_text="No").click()
+        page.get_by_role("button", name="Send", exact=True).click()
+        assert fleet.read_decision(waiting)["updatedInput"]["answers"] == {"May I rerun the failed check on #42?": "No"}
+
+
 def make_page(fleet, title, name=None, tool="mcp__claude-artifacts__publish_files", session="s1", **fields):
     """A session makes or changes a page; each tool answers the way it did in real sessions."""
     page = {"url": f"https://claude.ai/artifact/{name or title.replace(' ', '-')}", "title": title, "version": "1797476083-43a1"}
