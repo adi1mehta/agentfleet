@@ -1,6 +1,6 @@
 # The bridge
 
-The bridge is a local page for the missions your Claude Code sessions work on: a strip of every mission with its ships and a count of what waits on you, the open mission's items on the left in the order to take them, and a reader with the item you opened and a box to send orders. Each session is a ship, at the repo it works in. New mission starts a lead session in the background, without a terminal. Start it with `agentfleet bridge start` from any terminal or session: it runs on its own, so closing that terminal or ending that session leaves it running, and it opens its page in your default browser. `agentfleet bridge stop` stops it, `agentfleet bridge restart` runs the code you pulled, and `AGENTFLEET_BRIDGE_PORT` moves it off 1701. Nothing starts it at login or after a crash. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
+The bridge is a local page for the missions your Claude Code sessions work on, and the Codex sessions you open: a strip of every mission with its ships and a count of what waits on you, the open mission's items on the left in the order to take them, and a reader with the item you opened and a box to send orders. Each session is a ship, at the repo it works in. New mission starts a lead session in the background, without a terminal. Start it with `agentfleet bridge start` from any terminal or session: it runs on its own, so closing that terminal or ending that session leaves it running, and it opens its page in your default browser. `agentfleet bridge stop` stops it, `agentfleet bridge restart` runs the code you pulled, and `AGENTFLEET_BRIDGE_PORT` moves it off 1701. Nothing starts it at login or after a crash. Keep that tab. The tab's title counts the hails waiting for you, such as "(2) Bridge".
 
 ## The bridge pairs your default browser each time it starts
 
@@ -296,6 +296,22 @@ It opens at the latest message, or at the first line of a finished reply that is
 
 The text comes from the session's transcript, which Claude Code keeps under `~/.claude/projects/`. Claude Code saves some of what a ship says, often the answer before a picker, as thinking that its terminal shows; the bridge shows that as a note or reply too, here, above the picker, on the ship's chip and on a pull request's card. Thinking the terminal keeps hidden never shows. When the bridge can't find or read the transcript, the conversation shows the ship's last report instead. A record in a form it doesn't know is left out.
 
+## Codex sessions
+
+A Codex session you open in a terminal is a ship marked "Codex" on the strip, its chip and beside its name.
+
+| You see | It comes from | It clears when |
+|---|---|---|
+| The ship, from when Codex opens | The lock file Codex holds for each open session in `~/.codex/thread-writer-locks/`; `lsof` names the process that holds it | Codex closes or crashes, which frees the lock |
+| Under way or standing by | The last turn in the session's transcript under `~/.codex/sessions/`, and the hooks | The turn ends, also on Esc or an API error |
+| Its latest reply, as a report | The `Stop` hook | As any report |
+| A permission hail with "Answer it in the terminal" | The `PermissionRequest` hook | The command runs, you press Esc, or the turn ends |
+| The step it filed, with the ship as waiting | `agentfleet step` | As any step |
+
+- **The lock file is internal to Codex,** so a new version can change it. While the bridge can't read the lock files, ships stay as they are rather than vanish; if Codex stops writing them, its ships leave.
+- **Scripted `codex exec` runs stay off,** and so do subagents. The first line of a transcript says where a session came from (`source`): `exec` and a subagent's are left out, and every other source is a ship. A session has no transcript before its first prompt, so until then it counts as a terminal session when its process has a terminal and its lock is at least two seconds old.
+- **After `/new` or `/resume`** Codex holds the locks of both sessions; the bridge shows the one used last.
+
 ## Answering from the bridge
 
 - **A picker** shows the text the session wrote before it, folded behind Show more when long, then each question with its options and what each means; "(pick any)" marks a multi-select question. In the ship's conversation that text is the reply just above, so the card there leaves it out. Type in the box under a question to give your own answer, or to ask something back: for a single-choice question it replaces the option you picked, for a multi-select one it joins them. A screenshot pasted or dropped there goes with that answer. Enter sends, and Shift+Enter starts a new line. Send stays greyed out until every question has an answer, and what you typed stays while you look at other messages. The card says "Sent" until the ship takes the answer, then the mission's next hail, step or docking request opens. The session gets your answer as if you had picked it in the terminal.
@@ -346,7 +362,9 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **Only sessions in a terminal take orders and get a question or a step sent back.** In an editor or the desktop app the box says "Reply in the terminal", and both stay in the text. Those sessions can still file steps.
 - **A text question in another form is a report,** for example one in the middle of the message or one whose last paragraph has no "?" at its end, and it isn't sent back.
 - **A repeated question gets past the check** when it is worded entirely differently from the open one, or when the earlier one is already answered. A background agent's question always goes through.
-- **Codex sessions don't show and can't file steps.** Ships come from `claude agents`, and only Claude Code runs the hooks and gives a command its session's id.
+- **A Codex session only shows and files steps.** It takes no orders, its approvals are answered in the terminal, it can't be on a mission, and nobody tells it when you did its step: it has to look with `agentfleet steps`.
+- **Until you trust the hooks in Codex,** its sessions show as working or standing by, with their conversation, but without reports, approvals or pull requests.
+- **A `codex exec` run that files a step** shows as a ship until the bridge's next check, a few seconds later.
 - **A session started before `setup` registered `fleet-log.py`** shows as a ship that is only under way or standing by; its conversation works.
 - **A prefixed command isn't recognized as creating a PR,** for example `timeout 30 gh pr create`.
 - **A bare `#N` in a report counts as the ship's pull request with that number,** whichever repo was meant, so the report is read when that one merges.

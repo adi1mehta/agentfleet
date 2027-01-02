@@ -129,7 +129,7 @@ function describeMissionLine(entry) {
   if (entry.key === STEPS_KEY) return "No running session waits on these steps.";
   if (entry.key === ENDED_KEY) return `${describeMissionCount(entry.ended.length)} ended or went quiet. Open one to resume its ships.`;
   if (entry.mission?.starting) return entry.mission.error ? "Its lead didn't start." : `Starting at ${listNames(entry.mission.repos)}.`;
-  if (!entry.mission) return `One session at ${ships[0].repo}. ${STATES[ships[0].state]}.`;
+  if (!entry.mission) return `One ${ships[0].runtime === "codex" ? "Codex " : ""}session at ${ships[0].repo}. ${STATES[ships[0].state]}.`;
   const lead = findShip(entry.lead)?.name;
   return `${lead ? `Led by ${lead}, ` : ""}${ships.length} ${ships.length === 1 ? "ship" : "ships"} at ${listNames(repos)}.`;
 }
@@ -410,7 +410,7 @@ function drawReaderHeading(heading) {
   if (!ship) return;
   const label = makeElement("span", { class: "ship-name" }, heading);
   drawShip(ship, label);
-  label.append(ship.name);
+  label.append(nameShip(ship.name, ship.session_id));
   makeElement("span", { text: `${describePlace(ship.repo)}, ${STATES[ship.state].toLowerCase()}` }, heading);
   // Only a background session can be stopped from here or opened in a terminal; one in a terminal is closed there.
   if (ship.session_kind === "background") {
@@ -464,8 +464,11 @@ function drawRow(message, container) {
   drawGitHubLink(message, source, { class: "row-link", text: "GitHub ↗", "aria-label": `${message.title} on GitHub` });
 }
 
-// A worker's agent shows beside its name, since its hails and pull requests come to you under the mission.
-const nameShip = (name, session) => ((findShip(session) || findEndedShip(session))?.worker ? `${name} (Claude)` : name);
+// The agent of a worker or a Codex session shows beside its name, since its hails and pull requests come to you beside other ships'.
+const nameShip = (name, session) => {
+  const ship = findShip(session) || findEndedShip(session);
+  return ship?.runtime === "codex" ? `${name} (Codex)` : ship?.worker ? `${name} (Claude)` : name;
+};
 
 function describeSource(message) {
   const ships = message.kind === "step"
@@ -486,13 +489,13 @@ function drawCard(message, parent) {
 
 function describeEmptyReader() {
   if (!fleet.paired) return ["This browser isn't paired", "Pairing lets it see what each ship needs and answer here. Each time the bridge starts, it opens its pairing link in your default browser, and a bridge tab already open there is paired again too."];
-  return ["No ships yet", "Press New mission, or start Claude Code in a terminal, and it shows here."];
+  return ["No ships yet", "Press New mission, or start Claude Code or Codex in a terminal, and it shows here."];
 }
 
 function drawMissionChips(entry, parent) {
   const chips = makeElement("div", { class: "ship-chips" }, parent);
   for (const ship of entry.ships.map(findShip).filter(Boolean)) {
-    const role = ship.worker ? "Claude worker" : entry.mission && ship.session_id === entry.lead ? "Lead" : entry.mission ? "Ship" : "Session";
+    const role = ship.runtime === "codex" ? "Codex session" : ship.worker ? "Claude worker" : entry.mission && ship.session_id === entry.lead ? "Lead" : entry.mission ? "Ship" : "Session";
     const chip = makeButton(undefined, () => openConversation(ship.session_id), {
       class: "ship-chip", ...describeShipLook(ship), title: `Open the conversation with ${ship.name}`, "data-field": `chip ${ship.session_id}`,
     }, chips);
@@ -555,7 +558,7 @@ function drawMissionPage(card, entry) {
   const chips = entry.ships.length && drawMissionChips(entry, page);
   // Only an open mission with its lead lists ships you started. A session on none starts its own with its first ship, unless it is a lead's worker.
   if (chips && entry.mission?.starting_ships) drawShipStarts(entry.mission, chips);
-  else if (chips && !entry.mission && !findShip(entry.lead).worker) drawShipStarts({ ...entry, starting_ships: [] }, chips);
+  else if (chips && !entry.mission && !findShip(entry.lead).worker && findShip(entry.lead).runtime === "claude") drawShipStarts({ ...entry, starting_ships: [] }, chips);
   if (entry.mission?.ended?.length) drawEndedShips(entry, page);
   drawMissionReports(entry, page);
   const actions = makeElement("div", { class: "actions" }, page);

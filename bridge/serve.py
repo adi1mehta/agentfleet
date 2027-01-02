@@ -561,10 +561,11 @@ def decide_workers(db):
 
 def read_messages(session_id, **cursor):
     db = fleet_log.open_log()
-    path = runtimes.find_runtime(db, session_id).find_transcript(session_id)
+    runtime = runtimes.find_runtime(db, session_id)
     db.close()
+    path = runtime.find_transcript(session_id)
     try:
-        return transcript.read_page(path, **cursor) if path else transcript.build_page([], 0)
+        return runtime.read_page(path, **cursor) if path else transcript.build_page([], 0)
     except OSError:
         return transcript.build_page([], 0)
 

@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,7 @@ def home(tmp_path, monkeypatch):
     for name in ("AGENTFLEET_HOME", "CLAUDE_HOME", "CODEX_HOME"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{tmp_path}/.local/bin:{os.environ['PATH']}")
     return tmp_path
 
 
@@ -133,6 +135,53 @@ def test_codex_setup_names_a_rule_it_cannot_read(home, tmp_path, text):
     with pytest.raises(subprocess.CalledProcessError) as failure:
         run_setup("codex", clone)
     assert "rules/go.md needs" in failure.value.stderr.splitlines()[-1]
+
+
+def read_codex_hooks(home):
+    """Each hook registered for Codex: its event, command and timeout."""
+    events = json.loads((home / ".codex" / "hooks.json").read_text())["hooks"]
+    return [(event, hook["command"], hook.get("timeout")) for event, groups in events.items() for group in groups for hook in group["hooks"]]
+
+
+def test_codex_setup_registers_hooks_that_record_a_session_and_says_what_to_approve(home):
+    (home / ".codex").mkdir()
+    mine = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
+    (home / ".codex" / "hooks.json").write_text(json.dumps(mine))
+    printed = run_setup("codex")
+    assert "Hooks need review" in printed and "Trust all and continue" in printed
+    hooks = read_codex_hooks(home)
+    assert ("Stop", "say done", None) in hooks
+    ours = {event: (command, timeout) for event, command, timeout in hooks if command != "say done"}
+    # Codex cuts these two to 3 seconds and warns at every start when they ask for more.
+    assert ours["SessionEnd"][1] <= 3 and ours["Interrupt"][1] <= 3
+
+    session = "019b7c00-5a10-7f31-8069-7dc3158d68aa"
+    rollout = home / ".codex" / "sessions" / "2026" / "12" / "15" / f"rollout-2026-12-15T09-00-00-{session}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(json.dumps({"type": "session_meta", "payload": {"id": session, "cwd": str(home), "source": "cli"}}) + "\n")
+    event = json.dumps({"hook_event_name": "Stop", "session_id": session, "cwd": str(home), "transcript_path": str(rollout), "last_assistant_message": "Done."})
+    ran = subprocess.run(["sh", "-c", ours["Stop"][0]], input=event, capture_output=True, text=True, timeout=10)
+    assert (ran.returncode, ran.stdout, ran.stderr) == (0, "", "")
+    with sqlite3.connect(home / ".agentfleet" / "fleet.db") as log:
+        assert log.execute("SELECT runtime, text FROM ships JOIN entries USING (session_id)").fetchall() == [("codex", "Done.")]
+
+    assert "\n  " not in run_setup("codex")
+    assert read_codex_hooks(home) == hooks
+
+
+def test_codex_sessions_can_run_the_step_command_outside_their_sandbox(home):
+    assert "agentfleet step" in run_setup("codex")
+    [rule] = [line for line in (home / ".codex" / "rules" / "agentfleet.rules").read_text().splitlines() if not line.startswith("#")]
+    assert rule == 'prefix_rule(pattern=["agentfleet", ["step", "steps"]], decision="allow")'
+    assert (home / ".local" / "bin" / "agentfleet").resolve() == REPO / "bin" / "agentfleet"
+
+
+def test_codex_setup_leaves_a_rules_file_you_wrote_alone(home):
+    rules = home / ".codex" / "rules" / "agentfleet.rules"
+    rules.parent.mkdir(parents=True)
+    rules.write_text('prefix_rule(pattern=["agentfleet"], decision="prompt")\n')
+    assert "left your rules/agentfleet.rules as it is" in run_setup("codex")
+    assert rules.read_text() == 'prefix_rule(pattern=["agentfleet"], decision="prompt")\n'
 
 
 @pytest.fixture

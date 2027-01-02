@@ -125,6 +125,7 @@ function drawOrderBox(ship, box, leading) {
   }
   if (!ship.listening) {
     if (readDraft(session)) makeElement("p", { class: "kept-draft", text: readDraft(session) }, box);
+    if (ship.runtime === "codex") return void makeElement("p", { class: "hint", text: "Reply in the terminal. Codex takes no orders from the bridge." }, box);
     makeElement("p", { class: "hint", text: `Reply in the terminal. ${name} takes orders from here after your next prompt there.` }, box);
     return;
   }

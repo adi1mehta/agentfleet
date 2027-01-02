@@ -89,6 +89,18 @@ def find_transcript(session_id):
     return max(found, key=os.path.getmtime, default=None)
 
 
+def read_page(path, **cursor):
+    return transcript.read_page(path, **cursor)
+
+
+def list_directions(path, since, limit):
+    return transcript.list_directions(path, since, limit)
+
+
+def read_latest_text(path):
+    return transcript.read_latest_text(path)
+
+
 def find_session_folder(session_id):
     """The folder Claude Code keeps the session's conversation under, and why the session can't start there or None."""
     path = find_transcript(session_id)

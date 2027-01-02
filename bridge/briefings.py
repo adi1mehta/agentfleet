@@ -185,9 +185,10 @@ def list_directions(db, subject):
     ).fetchall()
     directions = []
     for ship in ships:
-        path = runtimes.find_runtime(db, ship["session_id"]).find_transcript(ship["session_id"])
+        runtime = runtimes.find_runtime(db, ship["session_id"])
+        path = runtime.find_transcript(ship["session_id"])
         try:
-            found = transcript.list_directions(path, ship["since"] or 0, DIRECTION_LIMIT) if path else []
+            found = runtime.list_directions(path, ship["since"] or 0, DIRECTION_LIMIT) if path else []
         except OSError:
             continue
         directions += [

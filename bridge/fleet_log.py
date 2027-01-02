@@ -1148,7 +1148,7 @@ def describe_ship(ship, messages, pages, mission_id, workers):
         "state": state, "since": min(waits, default=ship["status_since"]), "orders": strip_markdown(ship["last_order"] or ""),
         "in_turn": check_in_turn(ship), "pages": pages,
         "working_on": strip_markdown(ship["working_on"] or ""), "background": [task.get("description") or task.get("type") for task in json.loads(ship["background"] or "[]")], "mission": mission_id, "worker": ship["session_id"] in workers,
-        "session_kind": ship["session_kind"], "parked": bool(ship["parked"]), "start_error": ship["start_error"],
+        "session_kind": ship["session_kind"], "runtime": ship["runtime"], "parked": bool(ship["parked"]), "start_error": ship["start_error"],
     }
 
 
@@ -1501,6 +1501,9 @@ def free_mission_name(db, name):
     return not find_open_mission(db, name)
 
 
+NO_MISSION_REASON = "A Codex session can't be on a mission, since the bridge can't send it word."
+
+
 def lead_own_mission(db, session_id):
     """The open mission the session leads, started now if it is on none; return it, or None and why not.
 
@@ -1511,8 +1514,11 @@ def lead_own_mission(db, session_id):
         join_mission(db, session_id, mission["id"])
     if mission:
         return (mission, None) if mission["lead"] == session_id else (None, f"That session is on {mission['name']} now, led by {mission['lead_name']}.")
-    if not read_ship(db, session_id):
+    ship = read_ship(db, session_id)
+    if not ship:
         return None, "That session isn't running."
+    if ship["runtime"] != "claude":
+        return None, NO_MISSION_REASON
     if check_worker(db, session_id):
         return None, "That session is a worker a lead started, so it can't lead a mission."
     mission_id = db.execute(
@@ -1706,6 +1712,8 @@ def bring_ship(db, session_id, mission_id):
         return "That mission isn't open with its lead."
     if not ship:
         return "That session isn't running."
+    if ship["runtime"] != "claude":
+        return NO_MISSION_REASON
     name = ship["name"] or session_id[:8]
     if old and old["id"] == mission["id"]:
         return f"{name} is on {mission['name']} already."
