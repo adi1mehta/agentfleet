@@ -20,8 +20,10 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import briefings
+import claude_code
 import fleet_log
 import repos
+import runtimes
 import transcript
 import usage
 
@@ -42,7 +44,6 @@ CONTENT_POLICY = (
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 UNPAIRED_FIELDS = ("session_id", "name", "repo", "state", "since")
-STARTED_SESSION = re.compile(r"^backgrounded · (\w+)", re.MULTILINE)
 PR_FIELDS = "state,title,body,headRefName,headRefOid,baseRefName,isDraft,mergeable,mergeStateStatus,additions,deletions,changedFiles,statusCheckRollup,comments,reviews"
 # What `gh pr view` leaves out of a review: whether you or a bot wrote it, its link, and how many line comments it holds.
 REVIEWS_QUERY = (
@@ -147,38 +148,20 @@ EDIT_MERGE_STEP = (
 CONFLICT_NOTICE = "{url} conflicts with {base}. Fetch, merge the latest {base} from GitHub into your branch, resolve the conflicts, run the tests and push. Never rebase."
 
 
-def read_session_list(*flags):
-    try:
-        result = subprocess.run(["claude", "agents", "--json", *flags], capture_output=True, text=True, timeout=20)
-        return json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-
-
-def check_process_stopped(session):
-    return session.get("kind") == "background" and not session.get("pid")
-
-
-def refresh_ships(db):
+def refresh_ships(db, runtime):
     asked_at = time.time()
-    sessions = read_session_list()
+    sessions = runtimes.RUNTIMES[runtime].list_sessions()
     if sessions is None:
         return
     # What a hook wrote since is newer than this list, and the lock keeps another from writing meanwhile.
     db.execute("BEGIN IMMEDIATE")
     seen = fleet_log.list_updated_ships(db, since=asked_at)
     for session in sessions:
-        if session["sessionId"] in seen or briefings.check_own_session(session.get("cwd")):
+        if session["session_id"] in seen or briefings.check_own_session(session["cwd"]):
             continue
-        seen.add(session["sessionId"])
-        fleet_log.save_ship(
-            db, session["sessionId"], session.get("cwd"), name=session.get("name"), runtime="claude", session_kind=session.get("kind"),
-            # A session waiting on a prompt is still in its turn.
-            status="working" if session.get("status") in ("busy", "waiting") else "idle",
-            # Claude Code stops the process of a background session that sits idle, and lists it while it waits for you.
-            parked=check_process_stopped(session),
-        )
-    for row in db.execute("SELECT session_id FROM ships WHERE runtime = 'claude' AND status != 'left'").fetchall():
+        seen.add(session["session_id"])
+        fleet_log.save_ship(db, runtime=runtime, **session)
+    for row in db.execute("SELECT session_id FROM ships WHERE runtime = ? AND status != 'left'", (runtime,)).fetchall():
         if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
     fleet_log.claim_started_sessions(db)
@@ -325,7 +308,7 @@ def fill_picker_texts(db):
         "SELECT id, session_id, explanation, unread_call_id FROM entries WHERE kind = 'picker' AND resolved_at IS NULL AND unread_call_id IS NOT NULL"
     ).fetchall()
     for row in rows:
-        text = transcript.read_picker_text(transcript.find_transcript(row["session_id"]), row["unread_call_id"])
+        text = transcript.read_picker_text(runtimes.find_runtime(db, row["session_id"]).find_transcript(row["session_id"]), row["unread_call_id"])
         if text is not None:
             with db:
                 db.execute(
@@ -336,8 +319,9 @@ def fill_picker_texts(db):
 
 def refresh_fleet(orders, new_pull_requests_only):
     db = fleet_log.open_log()
-    with db:
-        refresh_ships(db)
+    for runtime in runtimes.RUNTIMES:
+        with db:
+            refresh_ships(db, runtime)
     fill_picker_texts(db)
     repos.refresh_clones(db)
     refresh_pull_requests(db, new_pull_requests_only)
@@ -417,19 +401,9 @@ def attach_screenshots(prompt, attachments):
     return prompt + (f"\n\nScreenshots: {', '.join(attachments)}" if attachments else "")
 
 
-def launch_session(command, folder):
-    """Run `claude --bg` in the folder; return what it printed, and why it failed or None."""
-    try:
-        result = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
-        error = None if result.returncode == 0 else (result.stderr or result.stdout).strip() or f"claude exited with {result.returncode}"
-    except (OSError, subprocess.TimeoutExpired) as failure:
-        return "", str(failure)[-2000:]
-    return result.stdout, error and error[-2000:]
-
-
 def start_session(kind, start_id, name, folder, prompt):
     """Start a session in the background for a mission, an added ship or a worker request, and save the id that ties it to it."""
-    printed, error = "", repos.clone_missing_repos(kind, start_id)
+    short_id, error = None, repos.clone_missing_repos(kind, start_id)
     if not error:
         db = fleet_log.open_log()
         still_open = fleet_log.check_start_open(db, kind, start_id)
@@ -439,18 +413,14 @@ def start_session(kind, start_id, name, folder, prompt):
         db.close()
         if not still_open:
             return
-        printed, error = launch_session(["claude", "--bg", "--name", name, "--", prompt], folder)
-    # The session runs with the variables of a process Claude Code already had, not the bridge's, so only the id printed here tells it apart.
-    started = STARTED_SESSION.search(printed)
-    if not error and not started:
-        error = f"claude --bg didn't print the session it started: {printed.strip()[-1000:]}"
+        short_id, error = claude_code.start_session(name, folder, prompt)
     db = fleet_log.open_log()
     with db:
         if error:
             fleet_log.fail_session_start(db, kind, start_id, repos.explain_start_error(error, folder, "Start" if kind == "worker" else "Try again"))
         else:
             fleet_log.finish_start_clones(db, kind, start_id)
-            fleet_log.save_session_start(db, started.group(1), kind, start_id)
+            fleet_log.save_session_start(db, short_id, kind, start_id)
             fleet_log.claim_started_sessions(db)
     db.close()
 
@@ -462,19 +432,16 @@ def start_worker(worker):
 
 def stop_session(session_id):
     """Stop a background session and note how many files it left changed; return whether it stopped."""
-    try:
-        stopped = subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    db = fleet_log.open_log()
+    stopped = runtimes.find_runtime(db, session_id).stop_session(session_id)
     if stopped:
-        db = fleet_log.open_log()
         ship = db.execute("SELECT cwd FROM ships WHERE session_id = ?", (session_id,)).fetchone()
         with db:
             fleet_log.save_ship(db, session_id, changes_left=count_changed_files(ship and ship["cwd"]), expected_stop_at=time.time())
             # Left at once, so its orders hook takes nothing between the stop and the next read of the sessions.
             fleet_log.mark_ship_left(db, session_id)
             fleet_log.clear_stop_marks(db, session_id)
-        db.close()
+    db.close()
     return stopped
 
 
@@ -495,26 +462,18 @@ def count_changed_files(folder):
 
 
 def resume_session(session_id):
-    """Start a session that ended again in the background, from the folder Claude Code keeps its conversation under, and on its mission; return why it can't, or None."""
+    """Start a session that ended again in the background, from the folder its conversation is kept under, and on its mission; return why it can't, or None."""
     # One at a time, so a second press finds the session the first one started.
     with RESUME_LOCK:
         db = fleet_log.open_log()
         ship = db.execute("SELECT status, name FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+        runtime = runtimes.find_runtime(db, session_id)
         db.close()
-        path = transcript.find_transcript(session_id)
-        folder, sessions = path and transcript.read_project_folder(path), read_session_list()
+        sessions = runtime.list_sessions()
         # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
-        if not ship or ship["status"] != "left" or sessions is None or any(session.get("sessionId") == session_id for session in sessions):
+        if not ship or ship["status"] != "left" or sessions is None or any(session["session_id"] == session_id for session in sessions):
             return "It runs, or the bridge can't tell whether it does."
-        if not (folder and os.path.isdir(folder)):
-            return "The folder it ran in is gone, so Claude Code can't find its conversation."
-        background = read_session_list("--all")
-        if background is None:
-            return "The bridge can't read Claude Code's list of sessions. Try again."
-        # Claude Code keeps the name of a session that ran in the background, and any flag would start a copy of it; one from a terminal gets a new name unless it's passed its own.
-        kept = any(session.get("sessionId") == session_id for session in background)
-        name = None if kept else transcript.read_given_name(path) or ship["name"]
-        _, error = launch_session(["claude", "--bg", *(["--name", name] if name else []), "--resume", session_id, "--", transcript.RESUME_PROMPT], folder)
+        error = runtime.resume_session(session_id, ship["name"], transcript.RESUME_PROMPT)
         if not error:
             db = fleet_log.open_log()
             with db:
@@ -526,23 +485,24 @@ def resume_session(session_id):
 
 
 def start_parked_ship(session_id, desk, order=None):
-    """Start a ship whose process Claude Code stopped, with your order or else what waits for it as its prompt; return whether it started, and why it can't or None."""
+    """Start a parked ship, with your order or else what waits for it as its prompt; return whether it started, and why it can't or None."""
     # One at a time, so a second order finds the ship the first one started and waits for it there.
     with RESUME_LOCK:
-        db, sessions = fleet_log.open_log(), read_session_list()
+        db = fleet_log.open_log()
         try:
-            ship, listed = fleet_log.read_ship(db, session_id), next((session for session in sessions or [] if session["sessionId"] == session_id), None)
+            runtime = runtimes.find_runtime(db, session_id)
+            sessions = runtime.list_sessions()
+            ship, listed = fleet_log.read_ship(db, session_id), next((session for session in sessions or [] if session["session_id"] == session_id), None)
             if not ship or not ship["parked"]:
                 return False, None
             # One read of the list can miss a running session, and starting one that runs starts a copy.
             if not listed:
                 return False, "The bridge can't find it in Claude Code's list of sessions. Try again."
-            if not check_process_stopped(listed):
+            if not listed["parked"]:
                 return False, None
-            path = transcript.find_transcript(session_id)
-            folder = path and transcript.read_project_folder(path)
-            if not (folder and os.path.isdir(folder)):
-                return False, "The folder it ran in is gone, so Claude Code can't find its conversation."
+            folder, error = runtime.find_session_folder(session_id)
+            if error:
+                return False, error
             STARTING.add(session_id)
             taken_at = time.time()
             with db:
@@ -555,8 +515,7 @@ def start_parked_ship(session_id, desk, order=None):
                 # Between turns, a worker that took its last merge notice would be stopped before its start returns.
                 fleet_log.save_ship(db, session_id, in_turn=True)
             prompt = f"{transcript.NOTICE_INTRODUCTIONS.get(message.get('notice'), transcript.ORDER_INTRODUCTION)}\n\n{message['order']}"
-            # Any flag would start a copy.
-            _, error = launch_session(["claude", "--bg", "--resume", session_id, "--", prompt], folder)
+            error = runtime.start_parked_session(session_id, folder, prompt)
             with db:
                 if error:
                     fleet_log.save_ship(db, session_id, start_error=error, in_turn=False)
@@ -602,7 +561,9 @@ def decide_workers(db):
 
 
 def read_messages(session_id, **cursor):
-    path = transcript.find_transcript(session_id)
+    db = fleet_log.open_log()
+    path = runtimes.find_runtime(db, session_id).find_transcript(session_id)
+    db.close()
     try:
         return transcript.read_page(path, **cursor) if path else transcript.build_page([], 0)
     except OSError:

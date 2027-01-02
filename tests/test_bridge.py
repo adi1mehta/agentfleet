@@ -4784,7 +4784,8 @@ def test_a_restart_pairs_your_open_tab_through_the_tab_it_opens(fleet, open_page
             link = fleet.wait_for_opened_pages(2)[-1]
             with page.context.expect_page() as opened:
                 page.evaluate("link => window.open(link)", link)
-            opened.value.wait_for_event("close")
+            if not opened.value.is_closed():  # It can close before this line runs.
+                opened.value.wait_for_event("close")
             page.get_by_role("searchbox").wait_for()
             pair_api(restarted, page)
             assert restarted.read_fleet()["paired"] is True
@@ -7402,12 +7403,16 @@ ONE_PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8B
 
 
 def give_picture(element, event, name="layout.png"):
-    element.evaluate("""(element, [event, name, picture]) => {
+    # A redraw can replace the element after it is found, and a discarded one passes no event on, so it is found again.
+    while not element.evaluate("""(element, [event, name, picture]) => {
+        if (!element.isConnected) return false;
         const data = new DataTransfer();
         data.items.add(new File([Uint8Array.from(atob(picture), c => c.charCodeAt(0))], name, { type: "image/png" }));
         const init = { bubbles: true, cancelable: true, [event === "paste" ? "clipboardData" : "dataTransfer"]: data };
         element.dispatchEvent(event === "paste" ? new ClipboardEvent("paste", init) : new DragEvent("drop", init));
-    }""", [event, name, ONE_PIXEL_PNG])
+        return true;
+    }""", [event, name, ONE_PIXEL_PNG]):
+        pass
 
 
 def test_you_start_a_mission_from_the_bridge_with_a_screenshot(fleet, open_page):
