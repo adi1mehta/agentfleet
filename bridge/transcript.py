@@ -311,7 +311,7 @@ def read_record(record):
     return read_answers(record)
 
 
-def list_messages(records):
+def list_messages(records, read_record=read_record):
     """Prompts, replies, notes, answers and events in order, with each run of tool calls as one count of steps."""
     messages = []
     for offset, record in records:
@@ -337,15 +337,15 @@ def build_page(messages, start):
     return {"messages": messages, "start": start, "resume": messages[-1]["offset"] if messages else start}
 
 
-def read_page(path, before=None, after=None):
+def read_page(path, before=None, after=None, read_record=read_record):
     """The latest messages, the ones before an offset, or the ones from an offset on."""
     size = os.path.getsize(path)
     if after is not None and after <= size:
-        return build_page(list_messages(read_records(path, after, size)), after)
+        return build_page(list_messages(read_records(path, after, size), read_record), after)
     end, span = size if before is None else min(before, size), FIRST_READ_BYTES
     while True:
         start = max(0, end - span)
-        messages = list_messages(read_records(path, start, end))
+        messages = list_messages(read_records(path, start, end), read_record)
         while start and messages and messages[0]["kind"] == "steps":
             messages.pop(0)
         if not start or len(messages) >= PAGE_MESSAGES:
@@ -360,13 +360,13 @@ def read_moment(at):
         return None
 
 
-def list_directions(path, since, limit):
+def list_directions(path, since, limit, read_record=read_record):
     """The newest prompts, bridge orders and picker answers after `since`, up to `limit`, read back from the end a page at a time."""
-    page = read_page(path)
+    page = read_page(path, read_record=read_record)
     found = []
     while True:
         found[:0] = [message for message in page["messages"] if message["kind"] in ("prompt", "answer") and (read_moment(message["at"]) or 0) > since]
         oldest = read_moment(page["messages"][0]["at"]) if page["messages"] else None
         if not page["start"] or not page["messages"] or len(found) >= limit or (oldest is not None and oldest <= since):
             return found[-limit:]
-        page = read_page(path, before=page["start"])
+        page = read_page(path, before=page["start"], read_record=read_record)

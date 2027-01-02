@@ -32,8 +32,8 @@ Existing code is not evidence of the standard.
   itself, since a longer command waits for my approval. Join a step that's already
   open, from any repo, and close one you find settled. One that waits for a release
   goes on that release's checklist instead, since I release many PRs at once;
-  `agentfleet checklist '<link>'` pins it to your mission. Without the command, as in
-  Codex, end the reply with my steps.
+  `agentfleet checklist '<link>'` pins it to your mission. Without the command,
+  end the reply with my steps.
 - **A wait needs a reason for its length.** A cleanup happens once a check passes, not
   after a round number of days (fail: "your step asks to wait till 25 jan omg").
 - **Five or more PRs waiting for me to merge are one step on the bridge,** filed by the

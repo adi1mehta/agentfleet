@@ -11,6 +11,7 @@ function openShipForm(mission) {
 
 /** Why a session can't come: its mission would be left without its lead, or a worker without the lead it reports to. */
 function describeBringRefusal(ship, mission) {
+  if (ship.runtime === "codex") return "Codex can't be on a mission";
   const led = fleet.missions.find(({ lead }) => lead === ship.session_id);
   if (led) return `leads ${led.name}`;
   if (!ship.worker) return "";

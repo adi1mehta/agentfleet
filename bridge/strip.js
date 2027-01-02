@@ -33,9 +33,10 @@ function drawStripGroup(entry, strip) {
   makeButton(entry.name, () => pickMission(entry.key), { class: "fleet-name", title: entry.name, "aria-label": `Show the mission ${entry.name}`, "data-field": `strip ${entry.key}` }, group);
   const line = makeElement("span", { class: "fleet-line" }, group), ships = makeElement("span", { class: "fleet-ships" }, line);
   if (entry.mission?.starting) makeElement("span", { class: "hint", text: entry.mission.error ? "Didn't start" : entry.mission.cloning.length ? "Cloning" : "Starting" }, ships);
+  if (entry.ships.some(session => findShip(session)?.runtime === "codex")) makeElement("span", { class: "hint", text: "Codex" }, ships);
   if (entry.key === ENDED_KEY) makeElement("span", { class: "hint", text: describeMissionCount(entry.ended.length) }, ships);
   for (const ship of entry.ships.map(findShip).filter(Boolean)) {
-    const label = `${ship.name}, ${STATES[ship.state].toLowerCase()}${checkShipWaiting(ship) ? ", waiting on you" : ""}`;
+    const label = `${nameShip(ship.name, ship.session_id)}, ${STATES[ship.state].toLowerCase()}${checkShipWaiting(ship) ? ", waiting on you" : ""}`;
     const button = makeButton(undefined, () => openShip(entry.key, ship.session_id), {
       class: "fleet-ship", ...describeShipLook(ship), title: label, "aria-label": label, "data-field": `ship ${ship.session_id}`,
     }, ships);

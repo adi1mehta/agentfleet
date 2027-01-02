@@ -17,7 +17,9 @@ import time
 
 # Hooks run through links in ~/.claude/hooks, so find the repo from the link's target.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bridge"))
+import codex  # noqa: E402
 import fleet_log  # noqa: E402
+import runtimes  # noqa: E402
 import transcript  # noqa: E402
 import waiting  # noqa: E402
 
@@ -33,6 +35,12 @@ CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
 GIT_PUSH = re.compile(r"(?:^|[;&|(])[ \t]*git(?:[ \t]+-C[ \t]+(?P<folder>[^\s;&|()<>]+)|[ \t]+-c[ \t]+\S+)*[ \t]+push\b", re.M)
 GITHUB_REPO = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 PUSH_REFLOG = re.compile(r"@\{(\d+)\}\|update by push\s*$")
+# Folders a session in Codex's sandbox can't write to, for the programs this starts outside it. Apple's own tools come before /usr/bin,
+# whose git is a launcher that looks up the real one in a cache file in the temp folder, which a session can write to.
+CODEX_HOOK_PATH = ":".join((
+    "/opt/homebrew/bin", "/usr/local/bin", "/Library/Developer/CommandLineTools/usr/bin", "/Applications/Xcode.app/Contents/Developer/usr/bin",
+    "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+))
 COMMAND_ENDS = "();<>|&\n"
 RECENT_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
@@ -197,7 +205,7 @@ def read_pushed_branch(folder):
     """The GitHub repo and branch HEAD just went to. A refused push leaves HEAD ahead of its upstream, and one that sent
     nothing, like a `git push` line in a heredoc, leaves the upstream's newest reflog entry an older push."""
     try:
-        run = lambda *args: subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=5, check=True).stdout
+        run = lambda *args: subprocess.run(["git", "-c", "log.showSignature=false", "-C", folder, *args], capture_output=True, text=True, timeout=5, check=True).stdout
         head, upstream, name = run("rev-parse", "HEAD", "@{upstream}", "--abbrev-ref", "@{upstream}").split()
         pushed = PUSH_REFLOG.search(run("reflog", "show", "-1", "--date=unix", "--format=%gd|%gs", "@{upstream}"))
         remote, _, branch = name.partition("/")
@@ -249,7 +257,7 @@ def settle_typed_prompt(db, session, path, cwd):
         fleet_log.save_ship(db, session, queue_offset=None)
 
 
-def record_event(db, event):
+def record_event(db, event, runtime="claude"):
     """Record the event; return a reason when the ship should go on with its turn, or not ask its question."""
     session, name, cwd = event["session_id"], event["hook_event_name"], event.get("cwd")
     # Before the event is read, so a worker's first report already goes to its lead.
@@ -259,7 +267,7 @@ def record_event(db, event):
     # A Stop hook can send a ship back to work with no prompt; a background agent's tools say nothing about its turn.
     if name in TOOL_EVENTS and not event.get("agent_id"):
         # A tail of big tool results holds no message, and then the line it showed stays.
-        text = transcript.read_latest_text(event.get("transcript_path"))
+        text = runtimes.RUNTIMES[runtime].read_latest_text(event.get("transcript_path"))
         latest = fleet_log.read_first_line(text)[:200]
         fleet_log.save_ship(db, session, status="working", in_turn=True, **({"working_on": latest} if latest else {}))
         fleet_log.note_pull_request_words(db, session, text)
@@ -281,10 +289,10 @@ def record_event(db, event):
         # The bridge's prompt to a session it starts again reads none of the ship's reports, as a waking message doesn't.
         prompt = event.get("prompt", "")
         ship, typed = fleet_log.read_ship(db, session), not transcript.check_bridge_prompt(prompt)
-        running = ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path"))
+        running = ship and fleet_log.check_in_turn(ship) and runtimes.RUNTIMES[runtime].check_turn_running(event.get("transcript_path"))
         # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
         if typed and running:
-            if ship["queue_offset"] is None:
+            if ship["queue_offset"] is None and runtime == "claude":
                 fleet_log.save_ship(db, session, cwd, queue_offset=os.path.getsize(event["transcript_path"]))
         else:
             # A waking message comes here as Claude Code takes it into a running turn, which still started where and when it did.
@@ -371,7 +379,7 @@ def record_event(db, event):
             reasons.append(STEP_REASON)
         report_options = fleet_log.describe_turn(db, session)
         # Going back makes another call the turn's last, and the bridge then no longer sees the refused one.
-        if name == "Stop" and reasons and not refusal and waiting.check_terminal_session() and sent_back is None:
+        if name == "Stop" and reasons and not refusal and runtime == "claude" and waiting.check_terminal_session() and sent_back is None:
             # Report a reply with a step now, so it stays whatever the ship does next; a question's reply gives way to its picker.
             if STEP_REASON in reasons:
                 fleet_log.add_report(db, session, message, report_options)
@@ -403,12 +411,54 @@ def record_event(db, event):
     return None
 
 
+def record_codex_event(event):
+    """Record a Codex session's event, and print only the answer to a step command: Codex adds what this prints to the session."""
+    requests, deadline = [], time.monotonic() + 8
+    os.environ["PATH"] = CODEX_HOOK_PATH
+    for name in [name for name in os.environ if name.startswith(("GIT_", "PYTHON"))]:
+        del os.environ[name]
+    # A repo's own settings can name programs for git to run: this one to fetch a missing commit, `log.showSignature` to check a signed one.
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
+    try:
+        event = codex.read_event(event)
+        if event:
+            db = fleet_log.open_log()
+            with db:
+                session = event["session_id"]
+                fleet_log.save_ship(db, session, runtime="codex", name=codex.name_session(session))
+                if event["hook_event_name"] == "SubagentStop":
+                    fleet_log.clear_agent_prompts(db, session, event["agent_id"])
+                else:
+                    record_event(db, event, "codex")
+            db.close()
+            requests = codex.read_step_requests(event)
+        if requests:
+            answers = [run_step_command(event["session_id"], event.get("cwd"), arguments, deadline) for arguments in requests]
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(answers)}}))
+    except Exception:
+        fleet_log.log_error()
+
+
+def run_step_command(session_id, cwd, arguments, deadline):
+    command = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "agentfleet")
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-I", command, *arguments], env={**os.environ, "AGENTFLEET_CODEX_SESSION": session_id}, cwd=cwd,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=max(0.1, deadline - time.monotonic()),
+        )
+    except subprocess.TimeoutExpired:
+        return f"Ran out of time, so check with `agentfleet steps` whether this one was done: agentfleet {shlex.join(arguments)}"
+    return ran.stdout
+
+
 def main():
     try:
         event = json.load(sys.stdin)
         event["session_id"], event["hook_event_name"]
     except (ValueError, KeyError, TypeError):
         return
+    if sys.argv[1:] == ["codex"]:
+        return record_codex_event(event)
     # A subagent's tool call would hand what waits to the subagent, which the session never hears from.
     name, moved = event["hook_event_name"], None
     telling = name == "UserPromptSubmit" or name == "PostToolUse" and not event.get("agent_id")
