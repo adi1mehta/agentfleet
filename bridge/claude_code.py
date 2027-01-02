@@ -62,7 +62,7 @@ def stop_session(session_id):
             return True
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return any(session["session_id"] == session_id and session["finished"] for session in list_sessions() or [])
+    return next((session["finished"] for session in list_sessions() or [] if session["session_id"] == session_id), False)
 
 
 def resume_session(session_id, name, prompt):

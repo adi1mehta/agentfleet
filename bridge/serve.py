@@ -155,9 +155,10 @@ def refresh_ships(db, runtime):
         return
     # What a hook wrote since is newer than this list, and the lock keeps another from writing meanwhile.
     db.execute("BEGIN IMMEDIATE")
-    seen = fleet_log.list_updated_ships(db, since=asked_at)
+    # One that is starting again still shows as stopped in it.
+    seen = fleet_log.list_updated_ships(db, since=asked_at) | STARTING
     for session in sessions:
-        if session["session_id"] in seen | STARTING or briefings.check_own_session(session["cwd"]):
+        if session["session_id"] in seen or briefings.check_own_session(session["cwd"]):
             continue
         if session.pop("finished"):
             # Most are long done: only one on an open mission that the bridge didn't stop is still a ship.
@@ -335,10 +336,7 @@ def refresh_fleet(orders, new_pull_requests_only):
     refresh_pull_requests(db, new_pull_requests_only)
     decide_workers(db)
     stop_ending_sessions(db)
-    for order in orders.list_orders():
-        if fleet_log.check_order_starts_ship(db, order) and order["session_id"] not in STARTING:
-            threading.Thread(target=start_ship_for_order, args=(order, orders), daemon=True).start()
-    for session_id in fleet_log.list_ships_to_start(db) - STARTING:
+    for session_id in fleet_log.list_ships_to_start(db, orders.list_orders()) - STARTING:
         threading.Thread(target=start_parked_ship, args=(session_id, orders), daemon=True).start()
     orders.note_notices(fleet_log.list_notice_sessions(db))
     db.close()
@@ -497,15 +495,8 @@ def resume_session(session_id):
         return error
 
 
-def start_ship_for_order(order, desk):
-    """Start a ship whose process ended before it took your order."""
-    # Off the desk first, or the started ship's hook takes it a second time.
-    if desk.remove_order(order["session_id"], order["id"]) and not start_parked_ship(order["session_id"], desk, order)[0]:
-        desk.restore_order(order)
-
-
 def start_parked_ship(session_id, desk, order=None):
-    """Start a parked ship, with your order or else what waits for it as its prompt; return whether it started, and why it can't or None."""
+    """Start a parked ship, with your order, one it never took or else what waits for it as its prompt; return whether it started, and why it can't or None."""
     # One at a time, so a second order finds the ship the first one started and waits for it there.
     with RESUME_LOCK:
         db = fleet_log.open_log()
@@ -532,6 +523,12 @@ def start_parked_ship(session_id, desk, order=None):
                 db.execute("BEGIN IMMEDIATE")
                 if session_id in STOPPING:
                     return False, "The bridge is stopping it."
+                # It can have left since, which gave back what it never took.
+                ship = fleet_log.read_ship(db, session_id)
+                if not ship or not ship["parked"]:
+                    return False, None
+                queued = None if order else desk.take_order(session_id, since=ship["orders_returned_at"] or 0)
+                order = order or queued
                 message = {"order": write_order(order)} if order else take_waiting_message(db, session_id, starting=True)
                 if not message:
                     return False, None
@@ -541,6 +538,8 @@ def start_parked_ship(session_id, desk, order=None):
             error = runtime.start_parked_session(session_id, folder, prompt)
             with db:
                 if error:
+                    if queued:
+                        desk.restore_order(queued)
                     fleet_log.save_ship(db, session_id, start_error=error, in_turn=False)
                     fleet_log.restore_untold_messages(db, session_id, taken_at, f"Claude Code couldn't start it again: {error.rstrip('.')}")
                 else:

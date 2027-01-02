@@ -1014,12 +1014,12 @@ def check_ship_kept(db, session_id):
     has yet to end the ship with it, and the bridge didn't stop the ship."""
     return db.execute(
         "SELECT 1 FROM ships JOIN mission_members USING (session_id) JOIN missions ON missions.id = mission_id"
-        " WHERE session_id = ? AND session_kind = 'background' AND expected_stop_at IS NULL AND (ended_at IS NULL OR ending_at IS NOT NULL AND status != 'left')", (session_id,),
+        " WHERE session_id = ? AND COALESCE(session_kind, 'background') = 'background' AND expected_stop_at IS NULL AND (ended_at IS NULL OR ending_at IS NOT NULL AND status != 'left')", (session_id,),
     ).fetchone() is not None
 
 
 def park_ship(db, session_id):
-    save_ship(db, session_id, status="idle", parked=True, in_turn=False, background=None)
+    save_ship(db, session_id, status="idle", parked=True, in_turn=False, background=None, session_kind="background")
     # Its messages wait for it like any ship's, though a session that exits clears its hook: the next start sets its own.
     db.execute("UPDATE ships SET orders_hook = 'parked' WHERE session_id = ? AND orders_hook IS NULL", (session_id,))
     # Nothing is left to take the answer to an open picker or permission prompt.
@@ -1439,17 +1439,12 @@ def list_untold_steps(db, session_id=None):
     ).fetchall()
 
 
-def check_order_starts_ship(db, order):
-    """Whether an order waits for a ship whose process is gone, rather than one that will take it or never got it before it stopped."""
-    ship = read_ship(db, order["session_id"])
-    return bool(ship and ship["parked"] and ship["start_error"] is None and order["sent_at"] >= (ship["orders_returned_at"] or 0))
-
-
-def list_ships_to_start(db):
-    """The ships whose process Claude Code stopped that start again for what waits: a merged or closed pull request, a step to check or that changed, a worker's news, a lead's message or a merge step to file."""
-    parked = {row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE parked AND start_error IS NULL AND status != 'left'")}
+def list_ships_to_start(db, orders):
+    """The ships whose process Claude Code stopped that start again for what waits: an order they never took, a merged or closed pull request, a step to check or that changed, a worker's news, a lead's message or a merge step to file."""
+    parked = {row["session_id"]: row["orders_returned_at"] or 0 for row in db.execute("SELECT session_id, orders_returned_at FROM ships WHERE parked AND start_error IS NULL AND status != 'left'")}
+    ordered = {order["session_id"] for order in orders if order["sent_at"] >= parked.get(order["session_id"], float("inf"))}
     waiting = [*list_untold_pull_requests(db), *list_untold_steps(db)]
-    return parked & ({row["session_id"] for row in waiting if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]} | set(list_merge_step_notices(db)))
+    return ordered | parked.keys() & ({row["session_id"] for row in waiting if not row["returned"]} | {row["session_id"] for row in [*list_worker_news(db), *list_untold_tells(db)]} | set(list_merge_step_notices(db)))
 
 
 def restore_untold_messages(db, session_id, taken_at, reason):
