@@ -1,4 +1,4 @@
-"""What the real `claude` (2.1.358), `gh` and `gstack-post` accept, copied from their `--help`, so the tests' stand-ins refuse the rest.
+"""What the real `claude` (2.1.358), `codex` (0.154.0), `gh` and `gstack-post` accept, copied from their `--help`, so the tests' stand-ins refuse the rest.
 
 An option's value is required in <>, optional in [], and repeats when it ends in "...".
 """
@@ -181,10 +181,25 @@ def check_claude_arguments(args):
     elif args[:1] == ["stop"]:
         if not args[1:] or args[1].startswith("-"):
             sys.exit((f"unknown option '{args[1]}'\n" if args[1:] else "") + "Usage: claude stop <id>")
+    elif args[:1] == ["auth"]:
+        if args[1:] != ["status", "--json"]:
+            sys.exit("The stand-in for claude auth only does status --json.")
     else:
         parse_claude_options(args, CLAUDE)
+        if {"-p", "--print"} & set(args) and "stream-json" in args and "--verbose" not in args:
+            sys.exit("Error: When using --print, --output-format=stream-json requires --verbose")
         if not {"-p", "--print", "--bg", "--background"} & set(args):
             sys.exit("The stand-in for claude only stands in for agents, stop, --bg and -p.")
+
+
+def refuse_codex_request(message, initialized):
+    """Why `codex app-server` refuses a request, or None."""
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "initialize":
+        return None if {"name", "version"} <= set(params.get("clientInfo", {})) else "Invalid request: missing field `clientInfo`"
+    if not initialized:
+        return "Not initialized"
+    return None if method == "account/rateLimits/read" else f"Invalid request: unknown variant `{method}`"
 
 
 def read_looked_up_ids(args):

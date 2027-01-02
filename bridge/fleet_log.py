@@ -219,6 +219,17 @@ CREATE TABLE IF NOT EXISTS start_clones (
     folder TEXT NOT NULL,
     PRIMARY KEY (kind, start_id, repo)
 );
+CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_usage (
+    agent TEXT PRIMARY KEY,
+    windows TEXT,
+    problem TEXT,
+    read_at REAL,
+    tried_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS pages (
     session_id TEXT NOT NULL,
     url TEXT NOT NULL,
@@ -1957,12 +1968,62 @@ def save_clones(db, found, gone=()):
     db.executemany("DELETE FROM clones WHERE folder = ?", [(folder,) for folder in gone])
 
 
-def choose_clone_parent(clones, owner):
-    """Where most clones of the owner are, or of anyone; `clones` holds each one's repo and folder, the last used first."""
+def count_clone_parents(db):
+    """Each folder that holds clones of GitHub repos, with how many, the most first."""
+    clones = sorted(folder for folder, row in list_clones(db).items() if row["repo"] and check_repo_folder(folder))
     # A clone named main sits in a folder named for its repo, so its neighbors are one level up.
-    places = [(repo.split("/")[0].lower(), os.path.dirname(folder.removesuffix("/main"))) for repo, folder in clones]
-    counts = Counter([place for other, place in places if other == owner.lower()] or [place for _, place in places])
-    return counts.most_common(1)[0][0] if counts else os.path.expanduser("~/projects")
+    return Counter(os.path.dirname(folder.removesuffix("/main")) for folder in clones).most_common()
+
+
+def read_saved_folder(db):
+    saved = db.execute("SELECT value FROM settings WHERE name = 'clone_folder'").fetchone()
+    return saved and saved["value"]
+
+
+def read_clone_folder(db):
+    """Where missing repos are cloned: the folder you set, else the one that holds most clones."""
+    return read_saved_folder(db) or next((parent for parent, _ in count_clone_parents(db)), os.path.expanduser("~/projects"))
+
+
+def save_clone_folder(db, typed):
+    """Save the folder you typed, or return why not; it can be one the first clone makes."""
+    if not (typed == "~" or typed.startswith(("/", "~/"))) or not typed.isprintable():
+        return "Start the folder with / or ~/, such as ~/code."
+    folder = nearest = os.path.normpath(os.path.expanduser(typed))
+    while not os.path.lexists(nearest):
+        nearest = os.path.dirname(nearest)
+    if not os.path.isdir(nearest) or not os.access(nearest, os.W_OK | os.X_OK):
+        return f"The bridge can't make clones there: {shorten_path(nearest)} isn't a folder it can write to."
+    # A link, or another case on a Mac's disk, would list each clone there twice.
+    folder = next((parent for parent, _ in count_clone_parents(db) if os.path.isdir(folder) and os.path.isdir(parent) and os.path.samefile(parent, folder)), folder)
+    db.execute("INSERT OR REPLACE INTO settings (name, value) VALUES ('clone_folder', ?)", (folder,))
+    return None
+
+
+def shorten_path(path):
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if (path + "/").startswith(home + "/") else path
+
+
+def describe_clone_folder(db):
+    folder = read_clone_folder(db)
+    parents = [{"folder": shorten_path(parent), "clones": count} for parent, count in count_clone_parents(db)]
+    return {"folder": shorten_path(folder), "exists": os.path.isdir(folder), "parents": parents}
+
+
+def save_agent_usage(db, agent, windows, problem):
+    """Keep what the agent's program said, and when it last said how much is used, which shows you were signed in."""
+    now = time.time()
+    db.execute(
+        "INSERT INTO agent_usage (agent, windows, problem, read_at, tried_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (agent) DO UPDATE SET"
+        " windows = excluded.windows, problem = excluded.problem, read_at = COALESCE(excluded.read_at, read_at), tried_at = excluded.tried_at",
+        (agent, windows and json.dumps(windows), problem, now if windows else None, now),
+    )
+
+
+def list_agent_usage(db):
+    rows = db.execute("SELECT * FROM agent_usage")
+    return {row["agent"]: {"windows": json.loads(row["windows"] or "null"), **{key: row[key] for key in ("problem", "read_at", "tried_at")}} for row in rows}
 
 
 def list_repos(db):
@@ -1971,7 +2032,7 @@ def list_repos(db):
     clones = [(row["repo"], folder) for folder, row in list_clones(db).items() if row["repo"] and check_repo_folder(folder)]
     # Of several clones, a worktree made beside one comes last, then the last used wins.
     clones.sort(key=lambda clone: (os.path.isdir(os.path.join(clone[1], ".git")), used.get(clone[1], 0)), reverse=True)
-    folders, used_at, names = {}, {}, Counter(row["repo"].split("/")[1].lower() for row in listed)
+    parent, folders, used_at, names = read_clone_folder(db), {}, {}, Counter(row["repo"].split("/")[1].lower() for row in listed)
     for repo, folder in clones:
         folders.setdefault(repo.lower(), folder)
         used_at[repo.lower()] = max(used_at.get(repo.lower(), 0), used.get(folder, 0))
@@ -1981,7 +2042,6 @@ def list_repos(db):
         folder = folders.get(row["repo"].lower())
         cloned = folder is not None
         if not cloned:
-            parent = choose_clone_parent(clones, owner)
             folder = os.path.join(parent, name)
             if names[name.lower()] > 1 or os.path.lexists(folder):
                 folder = os.path.join(parent, f"{owner}-{name}")
