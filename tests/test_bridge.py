@@ -10746,6 +10746,29 @@ def test_usage_the_bridge_cannot_read_says_so(fleet, open_page, name, usage):
         assert "%" not in agent.inner_text() and "igned" not in agent.inner_text() and not page.locator("#agent-mentions").is_visible()
 
 
+def test_a_later_read_that_fails_drops_the_old_numbers(fleet, open_page):
+    fleet.set_usage(claude=build_claude_usage(100, 49))
+    with fleet.start_bridge() as bridge:
+        bridge.read_agents()
+    fleet.set_usage(claude="no usage in the answer")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        claude = find_agent(open_settings(page), "Claude")
+        expect_text(claude, "Its usage hasn't been read since")
+        assert "%" not in claude.inner_text() and not page.locator("#agent-mentions").is_visible()
+
+
+def test_a_limit_past_its_reset_is_not_shown_as_used(fleet, open_page):
+    fleet.set_usage(claude=build_claude_usage(100, 49, resets_at="2026-01-05T21:00:00+00:00"))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        claude = find_agent(open_settings(page), "Claude")
+        expect_text(claude, "Reading its usage")
+        assert "%" not in claude.inner_text() and not page.locator("#agent-mentions").is_visible()
+
+
 def test_an_agent_that_is_not_on_this_mac_says_so(fleet, open_page):
     (fleet.bin_dir / "codex").unlink()
     fleet.env["PATH"] = f"{fleet.bin_dir}:/usr/bin:/bin"

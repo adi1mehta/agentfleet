@@ -1960,14 +1960,14 @@ def count_clone_parents(db):
     return Counter(os.path.dirname(folder.removesuffix("/main")) for folder in clones).most_common()
 
 
-def read_set_folder(db):
+def read_saved_folder(db):
     saved = db.execute("SELECT value FROM settings WHERE name = 'clone_folder'").fetchone()
     return saved and saved["value"]
 
 
 def read_clone_folder(db):
     """Where missing repos are cloned: the folder you set, else the one that holds most clones."""
-    return read_set_folder(db) or next((parent for parent, _ in count_clone_parents(db)), os.path.expanduser("~/projects"))
+    return read_saved_folder(db) or next((parent for parent, _ in count_clone_parents(db)), os.path.expanduser("~/projects"))
 
 
 def save_clone_folder(db, typed):

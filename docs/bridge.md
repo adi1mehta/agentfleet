@@ -142,7 +142,7 @@ New mission at the top opens a form: what the mission is for, its repos, its nam
 |---|---|---|
 | You type what it's for | The form | The name fills in from its first sentence, until you type a name yourself |
 | You press Add a repo | The form | A search opens over every repo your GitHub account reaches, yours, those you collaborate on and your organizations', without archived ones: the last used first, then the last pushed to. Type part of the owner or name, and click one or use the arrow keys and Enter; Escape closes the search. Each pick is a chip with × to remove it. The lead starts in the first one, and its first prompt names every repo's folder |
-| You pick a repo that isn't on this Mac | The form | The search marks it "Not on this Mac", and the form says which folder Start clones it to: beside your other clones of the same owner's repos, else where most of your clones are. It is named after the repo, with the owner in front when that folder exists or two of your repos share the name |
+| You pick a repo that isn't on this Mac | The form | The search marks it "Not on this Mac", and the form says which folder Start clones it to, inside the clone folder in settings. It is named after the repo, with the owner in front when that folder exists or two of your repos share the name |
 | GitHub doesn't answer, or `gh` is missing or signed out | The form | It says so, with the command that fixes it, and offers the last list it read with its date |
 | You paste or drop screenshots | The form | Each is saved in `agentfleet-attachments` in the system's temp folder (`$TMPDIR` on macOS), readable only by you, until the computer restarts, and shows as a thumbnail with × to remove it. Start mission waits while one is saving. When the bridge refuses one, such as a picture over 11 MB, the form says so and leaves it out |
 | You press Start mission | The bridge | The mission shows as "Starting" in the strip, and opens. The bridge runs `claude --bg` in the first repo with what you typed, the repos and the screenshots' paths as its first prompt, and the lead joins the mission as its lead within seconds. Repos that aren't on this Mac are cloned first with `gh repo clone`, and the strip says "Cloning" and the mission names each repo and its folder. Ending the mission meanwhile starts no lead; a clone under way still finishes |
@@ -176,6 +176,21 @@ A session you add stays on the mission when it exits and resumes, as every ship 
 ## Today writes the day's summary
 
 The Today button next to the summary at the top shows, across ships, what merged or closed today, the steps done and still open with their numbers, and what waits on you, all from the fleet log, under a few sentences the model writes from each ship's or mission's briefing and the reports newer than it, or its reports when it has none. A ship's reports from after it joined an open mission go in with the mission's. Pressing Today again while it's being written does nothing. A day with no report, merge, close or done step says so without a model call. The summary is written only when you press the button.
+
+## Settings show each agent's usage and hold the clone folder
+
+The gear to the right of New mission opens settings in place of the mission. Close, Escape, the gear again, Today or a mission in the strip leaves them. A report that comes in meanwhile stays unread.
+
+| You see or do | Where | What it means |
+|---|---|---|
+| "Signed in", with a bar for 5 hours and one for the week | Agents | How much of the plan's limits is used and when each resets, as the agent's own program says. An agent shows only the limits its plan has |
+| "Out until 12:20 PM" | Agents | A limit is used up; the time is the latest reset among those that are |
+| "Fable's own weekly limit is used up" | Agents | A limit that covers one model. It shows only once it is used up, and the agent doesn't count as out |
+| "Signed out", with the command to sign in | Agents | The agent answered before and now says nobody is signed in. One that never answered says "Not signed in yet" |
+| "Usage not read" or "Not found" | Agents | The program answered without usage, such as for an API key, or isn't on the bridge's `PATH` |
+| You type a folder and press Save, or click one that holds clones now | Clone folder | Every repo a mission needs that isn't on this Mac is cloned there from then on. Clones you have stay where they are. It starts with `/` or `~/`, and a folder that doesn't exist yet is made at the first clone. Until you save one, it is the folder that holds most of your clones, else `~/projects` |
+
+Under the title, the main page names an agent only when a limit is at least 75% used ("Claude 88% used"), when it is out, or when you signed out of it. Clicking that opens settings. The bridge reads usage when it starts and every 5 minutes, which uses none of the plan.
 
 ## A ship's pull requests and pages show above its messages
 
@@ -369,7 +384,8 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **A session started from the bridge needs its repo opened in Claude Code once,** in a terminal, since `claude --bg` won't start in a folder you never trusted. A new clone is always one, also inside a folder you trusted, and the bridge never marks it trusted for you.
 - **The forms offer only repos your GitHub account reaches.** A clone with no GitHub remote, or of a repo the account lost, isn't in the search; `agentfleet worker` still takes it when a session ran there.
 - **A clone cut off when the bridge stops can leave a hidden `.agentfleet-clone-` folder** beside your clones. Nothing uses it, and you can delete it.
-- **The bridge finds a clone only where sessions ran or beside one.** One elsewhere shows as not on this Mac.
+- **The bridge finds a clone only where sessions ran, beside one, or in the clone folder you saved.** One elsewhere shows as not on this Mac.
+- **Usage can be up to 5 minutes old,** and the page can't show what an agent used when its program changes how it answers; it then says the usage couldn't be read.
 - **The pairing link doesn't stop everything:** see `docs/architecture.md` for what it leaves open.
 
 ## Checking a change

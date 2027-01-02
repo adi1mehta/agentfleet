@@ -34,7 +34,7 @@ function describeAgentStatus(agent) {
   const usedUp = listUsedUp(listPlanWindows(agent));
   if (agent.problem === "signed out") return agent.read_at ? ["wait", "Signed out"] : ["hint", "Not signed in yet"];
   if (agent.problem) return ["hint", agent.problem === "missing" ? "Not found" : "Usage not read"];
-  if (!agent.windows) return ["hint", "Reading its usage"];
+  if (!listPlanWindows(agent).length) return ["hint", "Reading its usage"];
   return usedUp.length ? ["bad", `Out${describeReset(usedUp)}`] : ["good", "Signed in"];
 }
 
@@ -57,8 +57,9 @@ function drawAgentUsage(agent, parent) {
     makeElement("code", { text: command }, line);
     const copy = makeButton("Copy", async () => { await navigator.clipboard.writeText(command); copy.textContent = "Copied"; }, { "aria-label": `Copy ${command}` }, line);
   } else if (agent.problem) {
-    const since = agent.read_at ? ` since ${formatMoment(agent.read_at)}` : "", reason = agent.problem === "missing" ? `: ${program} isn't on the bridge's PATH` : "";
-    makeElement("p", { class: "hint", text: `Its usage couldn't be read${since}${reason}. The bridge tries again every 5 minutes.` }, parent);
+    const problem = agent.problem === "missing" ? `Its usage couldn't be read: ${program} isn't on the bridge's PATH.`
+      : agent.read_at ? `Its usage hasn't been read since ${formatMoment(agent.read_at)}.` : "Its usage couldn't be read.";
+    makeElement("p", { class: "hint", text: `${problem} The bridge tries again every 5 minutes.` }, parent);
   }
   const windows = makeElement("div", { class: "windows" }, parent);
   for (const each of listPlanWindows(agent)) drawWindow(each, windows);
