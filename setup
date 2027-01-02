@@ -144,12 +144,60 @@ write_codex_agents() {
   echo "  wrote AGENTS.md from the prime directives and your captain's log"
 }
 
+write_codex_rule_skills() {
+  python3 - "$REPO/prime-directives" "$CODEX_DIR/skills" "$BACKUPS/codex/skills" <<'EOF'
+import json, re, shutil, sys
+from pathlib import Path
+directives, skills, backups = map(Path, sys.argv[1:])
+MARKER = "<!-- written by agentfleet setup; edit the rule in the repo, then rerun it -->"
+wanted = {"agentfleet-linear": (
+    "Read before filing, updating or closing a Linear issue, or starting work from one.",
+    (directives / "linear.md").read_text(),
+)}
+for rule in sorted((directives / "rules").glob("*.md")):
+    parts = re.fullmatch(r"---\npaths:\n(.*?)---\n(.*)", rule.read_text(), re.S)
+    paths = re.findall(r'^ *- "(.+)"$', parts[1], re.M) if parts else []
+    if not paths:
+        sys.exit(f"{rule} needs a paths: list with each path in double quotes")
+    title = re.search(r"^# (.+)$", parts[2], re.M)[1]
+    wanted[f"agentfleet-rules-{rule.stem}"] = (
+        f"{title}: read before creating or editing a file matching {', '.join(paths)}.", parts[2],
+    )
+
+def is_written_by_setup(folder):
+    skill = folder / "SKILL.md"
+    return not folder.is_symlink() and skill.is_file() and MARKER in skill.read_text(errors="replace")
+
+for name, (description, rules) in wanted.items():
+    folder = skills / name
+    text = f"---\nname: {name}\ndescription: {json.dumps(description, ensure_ascii=False)}\n---\n{MARKER}\n\n{rules}"
+    if is_written_by_setup(folder):
+        if (folder / "SKILL.md").read_text() == text:
+            continue
+    elif folder.exists() or folder.is_symlink():
+        backups.mkdir(parents=True, exist_ok=True)
+        shutil.move(folder, backups / name)
+        print(f"  backed up your codex/skills/{name} to {backups / name}")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(text)
+    print(f"  wrote skills/{name}")
+
+for folder in skills.glob("agentfleet-*"):
+    if folder.name not in wanted and is_written_by_setup(folder):
+        (folder / "SKILL.md").unlink()
+        if not any(folder.iterdir()):
+            folder.rmdir()
+        print(f"  removed skills/{folder.name}, whose rule is gone")
+EOF
+}
+
 install_codex() {
   echo "Codex ($CODEX_DIR):"
   write_codex_agents
   for skill in "${SKILLS[@]}"; do
     link_path "$REPO/skills/$skill" "$CODEX_DIR/skills/$skill" "codex/skills/$skill"
   done
+  write_codex_rule_skills
 }
 
 case "${1:-} ${2:-}" in

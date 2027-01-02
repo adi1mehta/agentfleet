@@ -7,7 +7,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | Term | Means |
 |---|---|
 | Prime directives | `prime-directives/AGENTS.md`, the instructions every session reads from its start |
-| Rules | `prime-directives/rules/*.md`, read when a session touches a file matching the rule's `paths:` list |
+| Rules | `prime-directives/rules/*.md`, read when a session touches a file matching the rule's `paths:` list; in Codex each is a skill whose description names those paths |
 | Captain's log | `~/.agentfleet/captains-log.md`: the user's own repos, people and real examples, kept off the repo |
 | Ship | A running session, at the repo it works in, with the worktrees in `.claude/worktrees/` |
 | Hail | Something that stops a ship until the user answers: a question its turn ended on, a call auto mode refused as its turn ended, an open picker or a permission prompt |
@@ -25,12 +25,12 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 
 ## Setup links every session to the clone, so the main checkout is live
 
-`./setup` makes the home directory point at files in the clone, so a change reaches every session as soon as the clone's `main` is pulled. Running it again adds only what is missing, and `agentfleet bridge start` and `restart` do that for you; each file it replaces moves to `~/.agentfleet/backups/<time>/`.
+`./setup` makes the home directory point at files in the clone, so a change reaches every session as soon as the clone's `main` is pulled; Codex's `AGENTS.md` and rule skills are copies, so a change reaches them when `setup` runs again. Running it again adds only what is missing and refreshes those copies, and `agentfleet bridge start` and `restart` do that for you; each file it replaces moves to `~/.agentfleet/backups/<time>/`.
 
 | `setup` | Writes |
 |---|---|
 | `--host claude` | Links `~/.claude/CLAUDE.md` to `prime-directives/AGENTS.md`, and links `linear.md`, `rules/`, `hooks/` and the skills; registers the hooks in `~/.claude/settings.json`; links the `agentfleet` command into `~/.local/bin` and adds the permission rules that let sessions run it without asking, and read the screenshots you send from the bridge (`Read(//<temp folder>/agentfleet-attachments/**)`, once as the temp folder's path and once with its links followed, such as `/var` to `/private/var` on macOS) |
-| `--host codex` | Writes `~/.codex/AGENTS.md` as a copy of the prime directives plus the captain's log, and links the skills; Codex gets no rules, `linear.md` or hooks |
+| `--host codex` | Writes `~/.codex/AGENTS.md` as a copy of the prime directives plus the captain's log, and links the skills; writes each rule as the skill `agentfleet-rules-<rule>` and `linear.md` as `agentfleet-linear`, and removes the skill of a rule that is gone; Codex gets no hooks |
 
 Each hook is registered as `python3 <hook> || true`. A missing script makes Python exit 2, and exit 2 tells Claude Code to block the prompt, tool call or turn end, so the `|| true` keeps a broken link from stopping every session. `wait-for-bridge-orders.py` wakes its session by exiting 2, so it is registered as `if [ -e <hook> ]; then python3 <hook>; fi`.
 
