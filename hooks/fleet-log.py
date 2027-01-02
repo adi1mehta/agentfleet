@@ -35,6 +35,8 @@ CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
 GIT_PUSH = re.compile(r"(?:^|[;&|(])[ \t]*git(?:[ \t]+-C[ \t]+(?P<folder>[^\s;&|()<>]+)|[ \t]+-c[ \t]+\S+)*[ \t]+push\b", re.M)
 GITHUB_REPO = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 PUSH_REFLOG = re.compile(r"@\{(\d+)\}\|update by push\s*$")
+# Folders a session in Codex's sandbox can't write to, for the programs this starts outside it.
+CODEX_HOOK_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 COMMAND_ENDS = "();<>|&\n"
 RECENT_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
@@ -408,6 +410,9 @@ def record_event(db, event, runtime="claude"):
 def record_codex_event(event):
     """Record a Codex session's event, and print only the answer to a step command: Codex adds what this prints to the session."""
     requests = []
+    os.environ["PATH"] = CODEX_HOOK_PATH
+    for name in [name for name in os.environ if name.startswith(("GIT_", "PYTHON"))]:
+        del os.environ[name]
     try:
         event = codex.read_event(event)
         if event:
@@ -431,7 +436,7 @@ def record_codex_event(event):
 def run_step_command(session_id, cwd, arguments):
     command = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "agentfleet")
     ran = subprocess.run(
-        [sys.executable, command, *arguments], env={**os.environ, "AGENTFLEET_CODEX_SESSION": session_id}, cwd=cwd,
+        [sys.executable, "-I", command, *arguments], env={**os.environ, "AGENTFLEET_CODEX_SESSION": session_id}, cwd=cwd,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=7,
     )
     return ran.stdout

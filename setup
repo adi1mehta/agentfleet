@@ -199,23 +199,38 @@ EOF
 
 register_codex_hooks() {
   python3 - "$CODEX_DIR/hooks.json" "$CODEX_DIR/hooks/fleet-log.py" <<'EOF'
-import json, os, sys
+import json, os, shlex, subprocess, sys
 path, script = sys.argv[1:]
 # Codex asks the user to approve a hook again whenever its entry here changes, and not when the script does.
-command = f"python3 {script} codex || true"
 # Codex gives the last two 3 seconds at most, and warns at every start about a longer timeout.
 timeouts = {**dict.fromkeys(("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SubagentStop"), 10), "Interrupt": 3, "SessionEnd": 3}
+# The hook runs outside Codex's sandbox, so its Python is named in full: a session can put its own first on the PATH of a project's environment.
+check = "import sys; sys.exit(sys.version_info < (3, 10))"
+pythons = [f"{folder}/python3" for folder in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin") if os.path.exists(f"{folder}/python3")]
+python = next((each for each in pythons if subprocess.run([each, "-I", "-c", check]).returncode == 0), sys.executable)
+warning = json.dumps({"systemMessage": f"agentfleet can't record this session: {python} is missing or fails. Run `agentfleet bridge restart`, then approve the hooks again."})
+# Only the first event of a session warns; Codex goes on either way.
+commands = {event: f"{python} -I {script} codex || " + (f"echo {shlex.quote(warning)}" if event == "SessionStart" else "true") for event in timeouts}
 settings = json.load(open(path)) if os.path.exists(path) else {}
 events = settings.setdefault("hooks", {})
-added = [event for event in timeouts if not any(hook.get("command") == command for group in events.get(event, []) for hook in group.get("hooks", []))]
+added = []
+for event in timeouts:
+    groups = events.setdefault(event, [])
+    ours = [hook["command"] for group in groups for hook in group.get("hooks", []) if f" {script} codex" in hook.get("command", "")]
+    if len(ours) == 1 and " -I " in ours[0] and os.path.exists(ours[0].split(" -I ")[0]):
+        continue
+    added.append(event)
+    for group in groups:
+        group["hooks"] = [hook for hook in group.get("hooks", []) if hook.get("command") not in ours]
+    events[event] = [group for group in groups if group["hooks"]]
 for event in added:
-    events.setdefault(event, []).append({"hooks": [{"type": "command", "command": command, "timeout": timeouts[event]}]})
+    events[event].append({"hooks": [{"type": "command", "command": commands[event], "timeout": timeouts[event]}]})
 if added:
     with open(path, "w") as out:
         out.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
     print("  added to codex/hooks.json: fleet-log.py on " + ", ".join(added))
     print("  Codex runs them only once you approve them. The next time you open it in a terminal, it says \"Hooks need review\": choose \"Review hooks\" to\n"
-          f"  read them, or \"Trust all and continue\" if each command listed is {command}\n"
+          f"  read them, or \"Trust all and continue\" if each one runs {python} -I {script}\n"
           "  Until then the bridge shows a Codex session without its replies, pull requests and approvals, and it can't file steps.")
 EOF
 }

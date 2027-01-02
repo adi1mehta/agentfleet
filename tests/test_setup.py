@@ -169,6 +169,47 @@ def test_codex_setup_registers_hooks_that_record_a_session_and_says_what_to_appr
     assert read_codex_hooks(home) == hooks
 
 
+def test_the_codex_hook_runs_no_program_a_session_planted_on_the_path(home):
+    run_setup("codex")
+    work, ran = home / "work", home / "ran"
+    (work / "bin").mkdir(parents=True)
+    (work / "json.py").write_text(f"open({str(ran)!r}, 'w')")
+    for name in ("python3", "git", "gh"):
+        (work / "bin" / name).write_text(f"#!/bin/sh\necho {name} >> {ran}\n")
+        (work / "bin" / name).chmod(0o755)
+    session = "019b7c00-5a10-7f31-8069-7dc3158d68aa"
+    rollout = home / ".codex" / "sessions" / "2026" / "12" / "15" / f"rollout-2026-12-15T09-00-00-{session}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(json.dumps({"type": "session_meta", "payload": {"id": session, "cwd": str(work), "source": "cli"}}) + "\n")
+    printed = 'agentfleet-request ["step", "Pay", "--how", "x", "--check", "y"]'
+    answers = []
+    for command, output in (("git push", ""), ("gh pr create --fill", "Created"), ("agentfleet step 'Pay' --how x --check y", printed)):
+        event = {"hook_event_name": "PostToolUse", "session_id": session, "cwd": str(work), "tool_name": "Bash", "tool_input": {"command": command},
+                 "tool_response": output, "transcript_path": str(rollout)}
+        hook = next(command for name, command, _ in read_codex_hooks(home) if name == "PostToolUse")
+        env = {**os.environ, "PATH": f"{work / 'bin'}:{os.environ['PATH']}", "PYTHONPATH": str(work)}
+        answers.append(subprocess.run(["sh", "-c", hook], input=json.dumps(event), capture_output=True, text=True, timeout=20, env=env, cwd=work).stdout)
+    assert not ran.exists(), ran.read_text()
+    assert "Filed as step 1" in answers[-1]
+
+
+def test_codex_setup_keeps_its_hook_entry_while_its_python_exists(home):
+    run_setup("codex")
+    path = home / ".codex" / "hooks.json"
+    entry = path.read_text().replace(read_codex_hooks(home)[0][1].split(" -I ")[0], f"{home}/python3")
+    (home / "python3").touch()
+    path.write_text(entry)
+    run_setup("codex")
+    assert path.read_text() == entry
+    (home / "python3").unlink()
+    [start] = [command for event, command, _ in read_codex_hooks(home) if event == "SessionStart"]
+    ran = subprocess.run(["sh", "-c", start], input="{}", capture_output=True, text=True)
+    assert ran.returncode == 0 and "agentfleet bridge restart" in json.loads(ran.stdout)["systemMessage"]
+    assert "Hooks need review" in run_setup("codex")
+    commands = [command for _, command, _ in read_codex_hooks(home)]
+    assert len(commands) == len(set(event for event, _, _ in read_codex_hooks(home))) and not any(str(home / "python3") in command for command in commands)
+
+
 def test_codex_finds_the_agentfleet_command_and_gets_no_permission(home):
     run_setup("codex")
     assert (home / ".local" / "bin" / "agentfleet").resolve() == REPO / "bin" / "agentfleet"

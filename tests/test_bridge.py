@@ -219,7 +219,7 @@ def fleet(tmp_path):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     env = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items() if key not in ("CODEX_SESSION_ID", "AGENTFLEET_CODEX_SESSION")},
         "AGENTFLEET_HOME": str(tmp_path / "home"),
         "CLAUDE_HOME": str(tmp_path / "claude"),
         "CODEX_HOME": str(tmp_path / "codex"),
