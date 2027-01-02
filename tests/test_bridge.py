@@ -1308,6 +1308,22 @@ def test_a_pull_request_opened_with_gstack_post_asks_to_dock(fleet):
     assert read_docking_links(fleet) == [f"https://github.com/acme/web/pull/{number}" for number in (66, 67, 68, 69)]
 
 
+def test_a_pull_request_opened_through_a_shell_variable_asks_to_dock(fleet):
+    fleet.set_running_sessions(("s1", "checkout", str(fleet.tmp_path), "idle"))
+    save_recent_pull_request(fleet, "search", 4)
+    options = "--base develop --draft --title-file title.txt --body-file body.md"
+    printed = run_gstack_post(
+        fleet, f"P=~/gstack/bin/gstack-post; $P pr-create {options} 2>&1 | tail -5\ngh pr view feat/search --json url,state", "posted https://github.com/acme/web/pull/66",
+    )
+    assert "pull/66\nPOSTED: pr-create\n" in printed and "pull/4" in printed
+    several = f'P="$HOME/gstack/bin/gstack-post"\n"$P" pr-create {options} && ${{P}} pr-create {options}'
+    run_gstack_post(fleet, several, *(f"posted https://github.com/acme/web/pull/{number}" for number in (67, 68)))
+    save_recent_pull_request(fleet, "refunds", 69)
+    printed = run_gstack_post(fleet, f"P=~/gstack/bin/gstack-post; $P pr-create {options} --head feat/refunds | tail -1", "posted https://github.com/acme/web/pull/69")
+    assert printed == "POSTED: pr-create\n"
+    assert read_docking_links(fleet) == [f"https://github.com/acme/web/pull/{number}" for number in (66, 67, 68, 69)]
+
+
 def test_a_gstack_post_whose_link_was_cut_asks_github_from_its_folder(fleet):
     fleet.set_running_sessions(("s1", "checkout", str(fleet.tmp_path), "idle"))
     for name, number, repo in (("refunds", 9, "web"), ("search", 3, "search")):
@@ -1335,6 +1351,8 @@ def test_only_a_gstack_post_command_that_creates_asks_to_dock(fleet):
     for command, printed in (
         ("~/gstack/bin/gstack-post pr-body 8 --body-file body.md; gh pr view 8 --json url", "POSTED: pr-body 8\n{\"url\": \"https://github.com/acme/web/pull/8\"}\n"),
         ("cat > find.py <<'EOF'\nfor command in ('gstack-post pr-create', 'gh pr create'):\nEOF\ngrep -h 'x' logs/*.txt", "gstack-post pr-create\nhttps://github.com/acme/web/pull/8\nPOSTED: pr-create\n"),
+        ("grep -h -A1 pull/8 logs/*.txt", "https://github.com/acme/web/pull/8\nPOSTED: pr-create\n"),
+        ("LOG=logs/run.txt; grep pr-create $LOG; cat $LOG", "https://github.com/acme/web/pull/8\nPOSTED: pr-create\n"),
     ):
         fleet.send_hook(build_event("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response={"stdout": printed, "stderr": ""}))
     assert read_docking_links(fleet) == []
