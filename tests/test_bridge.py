@@ -45,11 +45,30 @@ if sys.argv[1:2] == ["agents"]:
     if "--all" in sys.argv:
         running = json.loads(listed)
         listed = json.dumps(running + [job for id, job in json.load(open(os.environ["FAKE_AGENTS_FILE"] + ".jobs")).items() if id not in {{agent["sessionId"] for agent in running}}])
+    elif os.path.exists(os.environ["FAKE_USAGE"] + ".session"):
+        listed = json.dumps(json.loads(listed) + [json.load(open(os.environ["FAKE_USAGE"] + ".session"))])
     sys.stdout.write(listed)
     sys.stdout.flush()
     time.sleep(float(os.environ["FAKE_CLAUDE_SECONDS"]))
     sys.exit()
 args = sys.argv[1:]
+usage = json.load(open(os.environ["FAKE_USAGE"]))["claude"]
+if args[:1] == ["auth"]:
+    print(json.dumps({{"loggedIn": usage != "signed out", "authMethod": "none" if usage == "signed out" else "claude.ai", "email": "person@example.com"}}))
+    sys.exit(usage == "signed out")
+if "/usage" in args:
+    # Claude Code lists this run among its sessions until it ends.
+    session = os.environ["FAKE_USAGE"] + ".session"
+    with open(session + ".new", "w") as listed:
+        json.dump({{"id": "usage-1", "sessionId": "usage-read", "name": "briefings-36", "cwd": os.getcwd(), "status": "busy", "kind": "interactive", "pid": os.getpid(), "startedAt": 0}}, listed)
+    os.rename(session + ".new", session)
+    while os.path.exists(os.environ["FAKE_USAGE"] + ".slow"):
+        time.sleep(0.05)
+    os.unlink(session)
+    print(json.dumps({{"type": "system", "subtype": "init", "cwd": os.getcwd()}}))
+    print(json.dumps({{"type": "assistant", "message": {{"model": "<synthetic>"}}, **({{"usage_report": usage}} if isinstance(usage, dict) else {{}})}}))
+    print(json.dumps({{"type": "result", "is_error": False, "num_turns": 0, "total_cost_usd": 0}}))
+    sys.exit()
 if args[:1] == ["stop"]:
     with open(os.environ["FAKE_STOP_CALLS"], "a") as calls:
         calls.write(args[1] + "\\n")
@@ -115,6 +134,30 @@ if "--json-schema" in args and not reply["is_error"]:
     reply["structured_output"] = {{**briefing, "order": answer.get("order", [])}}
     reply["result"] = json.dumps(reply["structured_output"])
 print(json.dumps(reply))
+"""
+FAKE_CODEX = f"""#!{sys.executable}
+import json, os, select, sys
+sys.path.insert(0, {str(REPO / "tests")!r})
+import stand_in_options
+if sys.argv[1:] != ["app-server"]:
+    sys.exit("The stand-in for codex only does app-server.")
+usage, initialized, requests = json.load(open(os.environ["FAKE_USAGE"]))["codex"], False, open(0, "rb", buffering=0)
+while line := requests.readline():
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    error = stand_in_options.refuse_codex_request(message, initialized)
+    if message["method"] == "initialize":
+        initialized = error is None
+        answer = {{"userAgent": "codex"}}
+    else:
+        # The real one asks its server first, and ends without answering once its input closes.
+        if select.select([requests], [], [], 0.2)[0]:
+            sys.exit()
+        error = error or ("codex account authentication required to read rate limits" if usage == "signed out" else None)
+        answer = {{"rateLimits": usage}}
+    print(json.dumps({{"id": message["id"], **({{"error": {{"code": -32600, "message": error}}}} if error else {{"result": answer}})}}), flush=True)
+    print(json.dumps({{"method": "remoteControl/status/changed", "params": {{}}}}), flush=True)
 """
 FAKE_GH = f"""#!{sys.executable}
 import glob, json, os, subprocess, sys, time
@@ -201,7 +244,7 @@ echo "$1" >> "$FAKE_OPENED_PAGES"
 def fleet(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, body in (("claude", FAKE_CLAUDE), ("gh", FAKE_GH), ("open-page", FAKE_BROWSER)):
+    for name, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX), ("gh", FAKE_GH), ("open-page", FAKE_BROWSER)):
         path = bin_dir / name
         path.write_text(body)
         path.chmod(0o755)
@@ -230,6 +273,7 @@ def fleet(tmp_path):
         "FAKE_PR_STATE_FILE": str(pr_file),
         "FAKE_MODEL_CALLS": str(tmp_path / "model-calls.jsonl"),
         "FAKE_MODEL_ANSWER": str(tmp_path / "model-answer.json"),
+        "FAKE_USAGE": str(tmp_path / "usage.json"),
         "FAKE_OPENED_PAGES": str(tmp_path / "opened-pages.txt"),
         "FAKE_BACKGROUND_CALLS": str(tmp_path / "background-calls.jsonl"),
         "FAKE_BACKGROUND_ERROR": str(tmp_path / "background-error.txt"),
@@ -239,10 +283,24 @@ def fleet(tmp_path):
         "CLAUDE_CODE_ENTRYPOINT": "cli",
     }
     fleet = Fleet(env, agents_file, pr_file, bin_dir, tmp_path)
+    fleet.set_usage(claude=build_claude_usage(12, 49), codex=build_codex_usage(18, 7))
     yield fleet
     for process in fleet.waiting_hooks:
         if process.poll() is None:
             process.kill()
+
+
+def build_claude_usage(session, week, model_week=0, resets_at="2099-01-05T21:00:00+00:00"):
+    """What `claude -p /usage` reports: the percent used of the 5-hour and weekly limits, and of the weekly limit one model has."""
+    limits = [("session", session, None), ("weekly_all", week, None), ("weekly_scoped", model_week, {"model": {"display_name": "Fable"}, "surface": None})]
+    return {"session": {}, "rate_limits": {"limits": [
+        {"kind": kind, "group": kind.split("_")[0], "percent": percent, "resets_at": resets_at, "severity": "normal", "is_active": False, "scope": scope}
+        for kind, percent, scope in limits
+    ], "extra_usage": {"is_enabled": False}}}
+
+
+def build_codex_usage(five_hours, week):
+    return {"limitId": "codex", "primary": {"usedPercent": five_hours, "windowDurationMins": 300, "resetsAt": 4070908800}, "secondary": {"usedPercent": week, "windowDurationMins": 10080, "resetsAt": 4071340800}}
 
 
 class Fleet:
@@ -296,6 +354,11 @@ class Fleet:
     def answer_model(self, result=None, error=None, seconds=0, is_error=False, order=()):
         answer = {"result": result, "error": error, "seconds": seconds, "is_error": is_error, "order": list(order)}
         Path(self.env["FAKE_MODEL_ANSWER"]).write_text(json.dumps(answer))
+
+    def set_usage(self, **agents):
+        """What each agent's program reports when the bridge next starts: its usage, "signed out", or anything else for an answer without usage."""
+        path = Path(self.env["FAKE_USAGE"])
+        path.write_text(json.dumps({**(json.loads(path.read_text()) if path.exists() else {}), **agents}))
 
     def list_on_github(self, *repos, archived=False, pushed_at="2026-12-01T09:00:00Z"):
         """Repos, as owner/name, that the signed-in gh account can reach from now on."""
@@ -486,7 +549,7 @@ class Fleet:
 
     @contextmanager
     def start_bridge(self, paired=True):
-        port = self.env["AGENTFLEET_BRIDGE_PORT"]
+        port, started_at = self.env["AGENTFLEET_BRIDGE_PORT"], time.time()
         process = subprocess.Popen(
             [sys.executable, str(SERVER), "--port", port, "--check-seconds", "0.5"], env=self.env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -498,6 +561,7 @@ class Fleet:
             while "#pair=" not in printed:
                 printed += lines.get(timeout=30)
             bridge = Bridge(f"http://127.0.0.1:{port}", printed.split("#pair=")[1].split()[0])
+            bridge.started_at = started_at
             bridge.stop = lambda: (process.terminate(), process.wait(timeout=5))
             if paired:
                 assert bridge.pair(bridge.pairing_code) == 200
@@ -618,6 +682,18 @@ class Bridge:
                 return found
             time.sleep(0.05)
         raise AssertionError("the bridge never finished reading the repos")
+
+    def read_agents(self):
+        """Each agent as the page gets it, once the bridge has read both since it started."""
+        for _ in range(100):
+            agents = {agent["name"]: agent for agent in self.read_fleet()["agents"]}
+            if all((agent["tried_at"] or 0) > self.started_at for agent in agents.values()):
+                return agents
+            time.sleep(0.05)
+        raise AssertionError(f"the bridge never read what the agents used: {agents}")
+
+    def save_clone_folder(self, folder):
+        return self.send_request("/api/settings/clone-folder", "POST", body={"folder": folder})
 
     def start_mission(self, name, what, repos, attachments=()):
         if self.key:
@@ -9772,7 +9848,7 @@ def test_the_repos_are_what_github_lists_each_with_its_own_clone(fleet):
         assert repos[-1] == ("acme/empty", str(projects / "empty"), False)
         assert sorted(repos[4:-1]) == [
             ("acme/docs", str(beside), True), ("acme/mirror", str(projects / "acme-mirror"), False), ("acme/notes", str(projects / "acme-notes"), False),
-            ("acme/shop", str(projects / "acme-shop"), False), ("zed/shop", str(team / "zed-shop"), False),
+            ("acme/shop", str(projects / "acme-shop"), False), ("zed/shop", str(projects / "zed-shop"), False),
         ]
         stranger = Bridge(bridge.base, None)
         assert stranger.send_request("/api/repos") == 403
@@ -10576,3 +10652,190 @@ def test_an_order_that_started_a_ship_shows_as_yours_in_its_conversation(fleet):
         bridge.wait_for_ship()
         [message] = bridge.read_channel()["messages"]
     assert (message["kind"], message["text"], message["bridge"]) == ("prompt", "Yes, under the logo.", True)
+
+
+# Settings
+
+def open_settings(page):
+    page.get_by_role("button", name="Settings").click()
+    settings = page.get_by_role("region", name="Settings")
+    settings.get_by_role("heading", name="Agents").wait_for()
+    return settings
+
+
+def find_agent(settings, name):
+    return settings.get_by_role("listitem").filter(has=settings.page.get_by_text(name, exact=True))
+
+
+def test_settings_show_how_much_of_each_agents_plan_is_used(fleet, open_page):
+    fleet.set_usage(codex={**build_codex_usage(18, 7), "secondary": None})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        settings = open_settings(page)
+        claude, codex = find_agent(settings, "Claude"), find_agent(settings, "Codex")
+        expect_text(claude, "12% used")
+        for text in ("Signed in", "5 hours", "Week", "49% used", "Resets"):
+            expect_text(claude, text)
+        expect_text(codex, "18% used")
+        assert "Week" not in codex.inner_text() and "Fable" not in claude.inner_text()
+        assert not page.locator("#agent-mentions").is_visible()
+        assert not page.locator("main").is_visible()
+        settings.get_by_role("button", name="Close").click()
+        page.locator("main").wait_for()
+
+
+@pytest.mark.parametrize("usage, mention, shown", [
+    (dict(claude=build_claude_usage(20, 75)), "Claude 75% used", "75% used"),
+    (dict(claude=build_claude_usage(100, 75)), "Claude out until", "Out until"),
+    (dict(codex=build_codex_usage(18, 100)), "Codex out until", "Out until"),
+])
+def test_the_main_page_mentions_an_agent_nearly_out_or_out(fleet, open_page, usage, mention, shown):
+    fleet.set_usage(**usage)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        button = page.locator("#agent-mentions")
+        expect_text(button, mention)
+        assert button.locator("b").count() == 1
+        button.click()
+        expect_text(find_agent(page.get_by_role("region", name="Settings"), mention.split()[0]), shown)
+
+
+def test_a_models_own_weekly_limit_shows_only_once_it_is_used_up(fleet, open_page):
+    fleet.set_usage(claude=build_claude_usage(20, 30, model_week=100))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        claude = find_agent(open_settings(page), "Claude")
+        expect_text(claude, "Fable's own weekly limit is used up until")
+        expect_text(claude, "Signed in")
+        assert not page.locator("#agent-mentions").is_visible()
+
+
+@pytest.mark.parametrize("name, command", [("Claude", "claude auth login"), ("Codex", "codex login")])
+def test_an_agent_you_signed_out_of_says_so_and_never_shows_as_unused(fleet, open_page, name, command):
+    fleet.set_usage(**{name.lower(): "signed out"})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        agent = find_agent(open_settings(page), name)
+        expect_text(agent, "Not signed in yet")
+        expect_text(agent, command)
+        assert "%" not in agent.inner_text() and not page.locator("#agent-mentions").is_visible()
+    fleet.set_usage(claude=build_claude_usage(12, 49), codex=build_codex_usage(18, 7))
+    with fleet.start_bridge() as bridge:
+        assert bridge.read_agents()[name]["windows"]
+    fleet.set_usage(**{name.lower(): "signed out"})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        expect_text(page.locator("#agent-mentions"), f"{name} signed out")
+        agent = find_agent(open_settings(page), name)
+        expect_text(agent, "Signed out")
+        assert "%" not in agent.inner_text()
+
+
+@pytest.mark.parametrize("name, usage", [
+    ("Claude", "no usage in the answer"), ("Claude", {"rate_limits": None}), ("Claude", {"rate_limits": {"limits": [{"kind": "monthly", "percent": 3}]}}),
+    ("Claude", {"rate_limits": {"limits": [{"kind": "session", "percent": "a lot"}]}}), ("Codex", {"primary": None, "secondary": None}), ("Codex", "renamed"),
+])
+def test_usage_the_bridge_cannot_read_says_so(fleet, open_page, name, usage):
+    fleet.set_usage(**{name.lower(): usage})
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        agent = find_agent(open_settings(page), name)
+        expect_text(agent, "Its usage couldn't be read")
+        assert "%" not in agent.inner_text() and "igned" not in agent.inner_text() and not page.locator("#agent-mentions").is_visible()
+
+
+def test_an_agent_that_is_not_on_this_mac_says_so(fleet, open_page):
+    (fleet.bin_dir / "codex").unlink()
+    fleet.env["PATH"] = f"{fleet.bin_dir}:/usr/bin:/bin"
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        expect_text(find_agent(open_settings(page), "Codex"), "codex isn't on the bridge's PATH")
+
+
+def test_reading_usage_adds_no_ship(fleet):
+    Path(fleet.env["FAKE_USAGE"] + ".slow").touch()
+    with fleet.start_bridge() as bridge:
+        session = Path(fleet.env["FAKE_USAGE"] + ".session")
+        deadline = time.time() + 8
+        while not session.exists():
+            assert time.time() < deadline, "the bridge never read Claude's usage"
+            time.sleep(0.05)
+        fleet.wait_for_check()
+        assert session.exists() and bridge.read_fleet()["ships"] == []
+        Path(fleet.env["FAKE_USAGE"] + ".slow").unlink()
+        bridge.read_agents()
+        fleet.wait_for_check()
+        state = bridge.read_fleet()
+        assert state["ships"] == [] and state["ended_missions"] == [] and fleet.read_model_calls() == []
+
+
+def test_an_unpaired_browser_sees_no_settings(fleet, open_page):
+    fleet.set_usage(claude=build_claude_usage(100, 75))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge, paired=False) as page:
+        assert not page.get_by_role("button", name="Settings").is_visible() and not page.locator("#agent-mentions").is_visible()
+        assert not {"agents", "clone_folder"} & bridge.read_fleet().keys()
+        assert bridge.save_clone_folder("/tmp") == 403
+
+
+def test_every_missing_repo_is_cloned_into_the_folder_you_set(fleet, open_page):
+    fleet.env["HOME"] = str(fleet.tmp_path)
+    fleet.open_repo("web", "old1")
+    fleet.list_on_github("acme/mobile", "zed/shop")
+    code = fleet.tmp_path / "code"
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        settings = open_settings(page)
+        field, save = settings.get_by_role("textbox", name="Clone folder"), settings.get_by_role("button", name="Save")
+        assert field.input_value() == "~/projects" and save.is_disabled()
+        field.fill("code")
+        # A refresh while you type keeps what you typed.
+        page.wait_for_timeout(2500)
+        assert field.input_value() == "code"
+        save.click()
+        expect_text(settings, "Start the folder with / or ~/")
+        assert bridge.read_fleet()["clone_folder"]["folder"] == "~/projects"
+        field.fill("~/code/")
+        field.press("Enter")
+        expect_text(settings, "~/code doesn't exist yet")
+        assert field.input_value() == "~/code" and not code.exists()
+        assert sorted(list_known_repos(bridge)) == [
+            ("acme/mobile", str(code / "mobile"), False), ("acme/web", str(fleet.tmp_path / "projects" / "web"), True), ("zed/shop", str(code / "shop"), False),
+        ]
+        assert bridge.start_mission("Mobile", "Build the sign-in screen.", ["acme/mobile"]) == 200
+        bridge.wait_for_mission("Mobile")
+        assert (code / "mobile" / ".git").exists()
+    fleet.clone_repo("shop", "https://github.com/zed/shop.git", code / "shop")
+    with fleet.start_bridge() as bridge:
+        assert ("zed/shop", str(code / "shop"), True) in list_known_repos(bridge)
+        assert bridge.read_fleet()["clone_folder"] == {"folder": "~/code", "exists": True, "parents": [{"folder": "~/code", "clones": 2}, {"folder": "~/projects", "clones": 1}]}
+        (fleet.tmp_path / "notes.txt").touch()
+        assert bridge.save_clone_folder("~/notes.txt") == 409 and bridge.save_clone_folder(7) == 400
+
+
+def test_you_leave_settings_by_going_to_a_mission_or_today(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.send_hook(build_event("Stop", last_assistant_message="Split payments work."))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        for leave in (lambda: open_mission(page), lambda: page.get_by_role("button", name="Today").click(), lambda: page.keyboard.press("Escape")):
+            settings = open_settings(page)
+            leave()
+            page.locator("main").wait_for()
+            assert not settings.is_visible()
+
+
+def test_a_report_that_arrives_while_settings_are_open_stays_unread(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"), ("s2", "search", "/work/projects/web", "idle"))
+    fleet.send_hook(build_event("Stop", session="s2", cwd="/work/projects/web", last_assistant_message="Search is fixed."))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        open_mission(page)
+        open_settings(page)
+        fleet.send_hook(build_event("Stop", last_assistant_message="Split payments work."))
+        expect_text(page.locator("#summary"), "2 reports")
+        page.wait_for_timeout(2500)
+        open_mission(page, "search")
+        fleet.wait_for_check()
+        assert "Split payments work." in [message["text"] for message in bridge.read_fleet()["messages"]]

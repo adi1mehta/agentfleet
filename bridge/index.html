@@ -9,7 +9,10 @@
 </head>
 <body>
 <header>
-  <h1>Bridge</h1>
+  <div id="brand">
+    <h1>Bridge</h1>
+    <button id="agent-mentions" type="button" hidden></button>
+  </div>
   <nav id="strip" aria-label="Missions"></nav>
   <div id="tools">
     <p id="summary"></p>
@@ -17,6 +20,7 @@
       <input id="search" type="search" autocomplete="off" placeholder="Search missions" aria-label="Search missions">
       <button id="today" type="button" data-field="today" hidden>Today</button>
       <button id="new-mission" type="button" data-field="new-mission" hidden>New mission</button>
+      <button id="open-settings" type="button" aria-label="Settings" title="Settings" hidden><svg viewBox="0 0 16 16" width="24" height="24" shape-rendering="crispEdges" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M6 0h4v2h2V1h3v3h-1v2h2v4h-2v2h1v3h-3v-1h-2v2H6v-2H4v1H1v-3h1v-2H0V6h2V4H1V1h3v1h2zM6 5v1H5v4h1v1h4v-1h1V6h-1V5z"/></svg></button>
     </div>
   </div>
   <p id="trouble" role="status"></p>
@@ -42,6 +46,7 @@
     </div>
   </section>
 </main>
+<section id="settings" aria-label="Settings" hidden></section>
 <dialog id="mission-form" aria-labelledby="mission-form-title"></dialog>
 <dialog id="ship-form" aria-labelledby="ship-form-title"></dialog>
 <script src="/vendor/marked.umd.js"></script>
@@ -55,6 +60,7 @@
 <script src="/repo-picker.js"></script>
 <script src="/new-mission.js"></script>
 <script src="/add-ship.js"></script>
+<script src="/settings.js"></script>
 <script src="/bridge.js"></script>
 </body>
 </html>

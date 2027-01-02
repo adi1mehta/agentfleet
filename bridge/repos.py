@@ -49,9 +49,10 @@ def read_clone_repo(folder):
 
 
 def find_clone_folders(db):
-    """The repo folders sessions ran in and the clones beside them, each with when its git settings last changed."""
+    """The repo folders sessions ran in, the clones beside them and those in the clone folder you set, each with when its git settings last changed."""
     folders = set(fleet_log.list_used_folders(db))
-    for parent in {os.path.dirname(folder) for folder in folders | fleet_log.list_clones(db).keys()}:
+    parents = {os.path.dirname(folder) for folder in folders | fleet_log.list_clones(db).keys()}
+    for parent in parents | set(filter(None, [fleet_log.read_set_folder(db)])):
         try:
             folders |= {entry.path for entry in os.scandir(parent) if os.path.isdir(os.path.join(entry.path, ".git"))}
         except OSError:
