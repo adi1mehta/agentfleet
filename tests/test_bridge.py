@@ -1346,6 +1346,15 @@ def test_a_gstack_post_that_opens_nothing_docks_no_older_pull_request(fleet, opt
     assert read_docking_links(fleet) == []
 
 
+@pytest.mark.parametrize("program", ["$P", '"$P"'])
+def test_a_shell_variable_that_runs_nothing_docks_no_older_pull_request(fleet, program):
+    fleet.set_running_sessions(("s1", "checkout", str(fleet.tmp_path), "idle"))
+    save_recent_pull_request(fleet, "refunds", 7)
+    printed = run_gstack_post(fleet, f"{program} pr-create --base develop --head feat/refunds --title-file a --body-file b 2>&1 | tail -5")
+    assert "command not found" in printed
+    assert read_docking_links(fleet) == []
+
+
 def test_only_a_gstack_post_command_that_creates_asks_to_dock(fleet):
     fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
     for command, printed in (

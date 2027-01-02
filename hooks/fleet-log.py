@@ -24,7 +24,7 @@ import waiting  # noqa: E402
 PR_URL = re.compile(r"https://github\.com/[^/\s\"]+/[^/\s\"]+/pull/\d+")
 PR_CREATE = re.compile(
     r"(?:^|[;&|(])[ \t]*(?:gh[ \t]+pr[ \t]+create"
-    r"|(?P<gstack>(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>\"'])+(?:(?<=gstack-post)|(?<=gstack-post[\"']))|\"?\$\{?\w+\}?\"?)[ \t]+pr-create)\b", re.M,
+    r"|(?P<gstack>(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()<>\"'])+(?:(?<=gstack-post)|(?<=gstack-post[\"']))|(?P<variable>\"?\$\{?\w+\}?\"?))[ \t]+pr-create)\b", re.M,
 )
 # In the output as JSON, where a line break is \n.
 GSTACK_POSTED = re.compile(r"(https://[^\s\"\\]+)\\nPOSTED: pr-create\b")
@@ -150,12 +150,15 @@ def find_command_folder(command, start, cwd):
 
 def record_pull_request(db, session, event):
     command = str(event.get("tool_input", {}).get("command", ""))
+    output = json.dumps(event.get("tool_response", ""))
     creates, posts = [], []
     for match in PR_CREATE.finditer(command):
+        # The variable may be empty or hold another program, and only gstack-post says it posted.
+        if match["variable"] and "POSTED: pr-create" not in output:
+            continue
         (posts if match["gstack"] else creates).append(match.start())
     if not (creates or posts):
         return
-    output = json.dumps(event.get("tool_response", ""))
     # After a refusal, the only link gstack-post or a later command prints is an older pull request's.
     posted = GSTACK_POSTED.findall(output) if posts else []
     urls = list(dict.fromkeys(PR_URL.findall(GSTACK_POSTED.sub("", output) if posts else output)))[:len(creates)]
