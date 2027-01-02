@@ -1,5 +1,7 @@
 import json
 import os
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -21,8 +23,8 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def run_setup(host):
-    return subprocess.run([str(REPO / "setup"), "--host", host], check=True, capture_output=True, text=True, timeout=60).stdout
+def run_setup(host, repo=REPO):
+    return subprocess.run([str(repo / "setup"), "--host", host], check=True, capture_output=True, text=True, timeout=60).stdout
 
 
 def test_compaction_brings_back_the_writing_and_code_rules(home):
@@ -47,7 +49,7 @@ def test_setup_installs_the_directives_and_skills_for_codex(home):
     run_setup("codex")
     [backup] = (home / ".agentfleet" / "backups").glob("*/codex/AGENTS.md")
     assert backup.read_text() == "Always answer in French.\n"
-    skills = {path.name: os.path.realpath(path) for path in (home / ".codex" / "skills").iterdir()}
+    skills = {path.name: os.path.realpath(path) for path in (home / ".codex" / "skills").iterdir() if path.is_symlink()}
     assert skills == {path.parent.name: str(path.parent) for path in (REPO / "skills").glob("*/SKILL.md")}
 
     # Codex reads a copy, so running setup again is how a new line of your log reaches it.
@@ -56,10 +58,81 @@ def test_setup_installs_the_directives_and_skills_for_codex(home):
     run_setup("codex")
     [marker, *written] = agents.read_text().splitlines()
     assert marker.startswith("<!-- written by agentfleet setup")
-    directives = [line for line in DIRECTIVES.splitlines() if line != CAPTAINS_LOG_LINE]
-    assert written == [*directives, "", *captains_log.read_text().splitlines()]
+    directives = DIRECTIVES.replace("`~/.claude/linear.md`", "the `agentfleet-linear` skill").replace("`rules/code.md`", "the `agentfleet-rules-code` skill")
+    assert written == [*(line for line in directives.splitlines() if line != CAPTAINS_LOG_LINE), "", *captains_log.read_text().splitlines()]
+    assert all((home / ".codex" / "skills" / name / "SKILL.md").exists() for name in re.findall("the `(agentfleet-[a-z-]+)` skill", "\n".join(written)))
     assert len(list((home / ".agentfleet" / "backups").iterdir())) == 1
     assert not (home / ".claude").exists()
+
+
+def read_codex_skills(home):
+    """The name, description and text of each skill written for Codex, by folder."""
+    skills = {}
+    for path in (home / ".codex" / "skills").glob("agentfleet-*/SKILL.md"):
+        _, head, body = path.read_text().split("---\n", 2)
+        name, description = head.splitlines()
+        skills[path.parent.name] = (name, json.loads(description.removeprefix("description: ")), body)
+    return skills
+
+
+def copy_clone(folder):
+    for name in ("prime-directives", "skills"):
+        shutil.copytree(REPO / name, folder / "clone" / name)
+    shutil.copy(REPO / "setup", folder / "clone" / "setup")
+    return folder / "clone"
+
+
+def test_codex_gets_each_path_rule_and_the_linear_rules_as_a_skill(home, tmp_path):
+    clone = copy_clone(tmp_path)
+    directives, folder = clone / "prime-directives", home / ".codex" / "skills"
+    own = {"agentfleet-notes": "---\nname: agentfleet-notes\ndescription: \"Mine\"\n---\nMine.\n", "agentfleet-rules-python": "My own Python rules.\n"}
+    for name, text in own.items():
+        (folder / name).mkdir(parents=True)
+        (folder / name / "SKILL.md").write_text(text)
+
+    assert "wrote skills/agentfleet-rules-python" in run_setup("codex", clone)
+    skills = read_codex_skills(home)
+    assert set(skills) == {"agentfleet-notes", "agentfleet-linear", *(f"agentfleet-rules-{path.stem}" for path in (directives / "rules").glob("*.md"))}
+    for path in (directives / "rules").glob("*.md"):
+        name, description, body = skills[f"agentfleet-rules-{path.stem}"]
+        _, paths, rules = path.read_text().split("---\n", 2)
+        assert name == f"name: agentfleet-rules-{path.stem}"
+        assert description.endswith(" matching " + ", ".join(line.split('"')[1] for line in paths.splitlines()[1:]) + ".")
+        assert body.endswith(rules)
+    assert "Linear issue" in skills["agentfleet-linear"][1]
+    assert skills["agentfleet-linear"][2].endswith((directives / "linear.md").read_text())
+    [backup] = (home / ".agentfleet" / "backups").glob("*/codex/skills/*/SKILL.md")
+    assert backup.read_text() == own["agentfleet-rules-python"]
+    assert "\n  " not in run_setup("codex", clone)
+
+    # A pull changes one rule, adds one and deletes two. One skill is your edited copy of a rule's.
+    (directives / "rules" / "python.md").write_text('---\npaths:\n  - "**/*.pyi"\n---\n# Stubs\n')
+    (directives / "rules" / "go.md").write_text('---\npaths:\n  - "**/*.go"\n---\n\n# Go')
+    (directives / "rules" / "docs.md").unlink()
+    (directives / "rules" / "tests.md").unlink()
+    shutil.copytree(folder / "agentfleet-rules-python", folder / "agentfleet-rules-mine")
+    with open(folder / "agentfleet-rules-mine" / "SKILL.md", "a") as copied:
+        copied.write("- My own rule.\n")
+    run_setup("codex", clone)
+    after = read_codex_skills(home)
+    assert set(after) == set(skills) - {"agentfleet-rules-docs", "agentfleet-rules-tests"} | {"agentfleet-rules-go"}
+    assert "**/*.pyi" in after["agentfleet-rules-python"][1] and after["agentfleet-rules-python"][2].endswith("# Stubs\n")
+    [backup] = (home / ".agentfleet" / "backups").glob("*/codex/skills/agentfleet-rules-mine/SKILL.md")
+    assert backup.read_text().endswith("- My own rule.\n")
+    assert (folder / "agentfleet-notes" / "SKILL.md").read_text() == own["agentfleet-notes"]
+
+
+@pytest.mark.parametrize("text", [
+    "# Go\n",
+    '---\npaths:\n  - "**/*.go"\n  - src/**\n---\n# Go\n',
+    '---\npaths:\n  - "**/*.go"\n---\nNo heading.\n',
+], ids=["no paths", "a path without quotes", "no heading"])
+def test_codex_setup_names_a_rule_it_cannot_read(home, tmp_path, text):
+    clone = copy_clone(tmp_path)
+    (clone / "prime-directives" / "rules" / "go.md").write_text(text)
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        run_setup("codex", clone)
+    assert "rules/go.md needs" in failure.value.stderr.splitlines()[-1]
 
 
 @pytest.fixture
