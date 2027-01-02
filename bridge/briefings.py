@@ -95,7 +95,7 @@ def find_mission_id(subject):
 
 
 def list_subjects(db):
-    """What gets a briefing: each running ship on no mission, and each mission with a lead and a running ship."""
+    """What gets a briefing: each running ship on no mission, and each open mission."""
     missions = fleet_log.list_shown_missions(db)
     on_missions = {session_id for mission in missions + fleet_log.list_starting_missions(db) for session_id in mission["ships"]}
     ships = [row["session_id"] for row in db.execute("SELECT session_id FROM ships WHERE status != 'left' ORDER BY rowid") if row["session_id"] not in on_missions]

@@ -19,18 +19,21 @@ def read_session_list(*flags):
 
 
 def list_sessions():
-    """The sessions that run or are parked, each with the fields of its `ships` row, or None when the list can't be read."""
-    sessions = read_session_list()
-    return None if sessions is None else [
+    """Every session Claude Code still knows, each with the fields of its `ships` row and whether it `finished`, or None when the list can't be read."""
+    sessions = read_session_list("--all")
+    # A running session comes before a finished one with its id: you can resume a background session in a terminal.
+    return None if sessions is None else sorted((
         {
             "session_id": session["sessionId"], "cwd": session.get("cwd"), "name": session.get("name"), "session_kind": session.get("kind"),
             # A session waiting on a prompt is still in its turn.
             "status": "working" if session.get("status") in ("busy", "waiting") else "idle",
-            # Claude Code stops the process of a background session that sits idle, and lists it while it waits for you.
+            # Claude Code stops the process of a background session that sits idle for an hour.
             "parked": session.get("kind") == "background" and not session.get("pid"),
+            # One that wasn't waiting for an answer counts as done from then on, as one you or the bridge stopped does.
+            "finished": session.get("kind") == "background" and not session.get("pid") and session.get("state") != "blocked",
         }
         for session in sessions
-    ]
+    ), key=lambda session: session["finished"])
 
 
 def launch_session(command, folder):
@@ -55,9 +58,11 @@ def start_session(name, folder, prompt):
 
 def stop_session(session_id):
     try:
-        return subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+        if subprocess.run(["claude", "stop", session_id], stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0:
+            return True
     except (OSError, subprocess.TimeoutExpired):
         return False
+    return next((session["finished"] for session in list_sessions() or [] if session["session_id"] == session_id), False)
 
 
 def resume_session(session_id, name, prompt):
