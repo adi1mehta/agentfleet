@@ -4707,7 +4707,8 @@ def test_a_restart_pairs_your_open_tab_through_the_tab_it_opens(fleet, open_page
             link = fleet.wait_for_opened_pages(2)[-1]
             with page.context.expect_page() as opened:
                 page.evaluate("link => window.open(link)", link)
-            opened.value.wait_for_event("close")
+            if not opened.value.is_closed():  # It can close before this line runs.
+                opened.value.wait_for_event("close")
             page.get_by_role("searchbox").wait_for()
             pair_api(restarted, page)
             assert restarted.read_fleet()["paired"] is True

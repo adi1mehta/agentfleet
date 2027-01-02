@@ -5,6 +5,7 @@ import subprocess
 import time
 
 import fleet_log
+import runtimes
 import transcript
 
 UPDATE_SECONDS = 5 * 60
@@ -184,7 +185,7 @@ def list_directions(db, subject):
     ).fetchall()
     directions = []
     for ship in ships:
-        path = transcript.find_transcript(ship["session_id"])
+        path = runtimes.find_runtime(db, ship["session_id"]).find_transcript(ship["session_id"])
         try:
             found = transcript.list_directions(path, ship["since"] or 0, DIRECTION_LIMIT) if path else []
         except OSError:

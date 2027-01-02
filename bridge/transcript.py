@@ -1,5 +1,4 @@
 """Read what was said in a Claude Code session from its transcript, a JSONL file the session appends to."""
-import glob
 import json
 import os
 import re
@@ -98,25 +97,6 @@ BETWEEN_TOOLS_INTRODUCTIONS = "|".join([
 # One hook can add an order and a notice after the same tool call; the order comes first and reads as yours.
 ORDER_BETWEEN_TOOLS = re.compile(rf"({BETWEEN_TOOLS_INTRODUCTIONS})\s*(.*?)\s*(?=(?:{BETWEEN_TOOLS_INTRODUCTIONS})|\Z)", re.S)
 EVENT_LABELS = {"task-notification": "A background task finished", "peer": "Another session sent a message"}
-
-
-def find_transcript(session_id):
-    if not re.fullmatch(r"[\w-]+", session_id):
-        return None
-    home = os.environ.get("CLAUDE_HOME") or os.path.expanduser("~/.claude")
-    found = glob.glob(os.path.join(glob.escape(home), "projects", "*", f"{session_id}.jsonl"))
-    return max(found, key=os.path.getmtime, default=None)
-
-
-def read_project_folder(path):
-    # Claude Code files a conversation under its folder's path with every character but letters and digits as a dash, and can move it when the session enters a worktree.
-    project = os.path.basename(os.path.dirname(path))
-    try:
-        size = os.path.getsize(path)
-        records = [*read_records(path, 0, min(size, TAIL_BYTES)), *read_records(path, max(0, size - TAIL_BYTES), size)]
-    except OSError:
-        return None
-    return next((record["cwd"] for _, record in records if isinstance(record.get("cwd"), str) and re.sub(r"[^A-Za-z0-9]", "-", record["cwd"]) == project), None)
 
 
 def read_given_name(path):
