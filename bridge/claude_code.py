@@ -62,6 +62,7 @@ def stop_session(session_id):
 
 def resume_session(session_id, name, prompt):
     """Start a session that ended again in the background, under `name` if Claude Code has none for it; return why it can't, or None."""
+    path = find_transcript(session_id)
     folder, error = find_session_folder(session_id)
     if error:
         return error
@@ -70,7 +71,7 @@ def resume_session(session_id, name, prompt):
         return "The bridge can't read Claude Code's list of sessions. Try again."
     # Claude Code keeps the name of a session that ran in the background, and any flag would start a copy of it; one from a terminal gets a new name unless it's passed its own.
     kept = any(session.get("sessionId") == session_id for session in background)
-    name = None if kept else transcript.read_given_name(find_transcript(session_id)) or name
+    name = None if kept else transcript.read_given_name(path) or name
     return launch_session(["claude", "--bg", *(["--name", name] if name else []), "--resume", session_id, "--", prompt], folder)[1]
 
 
