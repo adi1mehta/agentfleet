@@ -35,8 +35,12 @@ CD = re.compile(r"(?:^|[;&|(])[ \t]*cd[ \t]+([^\s;&|()<>]+)", re.M)
 GIT_PUSH = re.compile(r"(?:^|[;&|(])[ \t]*git(?:[ \t]+-C[ \t]+(?P<folder>[^\s;&|()<>]+)|[ \t]+-c[ \t]+\S+)*[ \t]+push\b", re.M)
 GITHUB_REPO = re.compile(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 PUSH_REFLOG = re.compile(r"@\{(\d+)\}\|update by push\s*$")
-# Folders a session in Codex's sandbox can't write to, for the programs this starts outside it.
-CODEX_HOOK_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# Folders a session in Codex's sandbox can't write to, for the programs this starts outside it. Apple's own tools come before /usr/bin,
+# whose git is a launcher that looks up the real one in a cache file in the temp folder, which a session can write to.
+CODEX_HOOK_PATH = ":".join((
+    "/opt/homebrew/bin", "/usr/local/bin", "/Library/Developer/CommandLineTools/usr/bin", "/Applications/Xcode.app/Contents/Developer/usr/bin",
+    "/usr/bin", "/bin", "/usr/sbin", "/sbin",
+))
 COMMAND_ENDS = "();<>|&\n"
 RECENT_SECONDS = 600
 PAGE_TOOL = re.compile(r"Artifact|mcp__.+__(?:publish_files|publish_version|edit_version|create_from_type)")
@@ -409,7 +413,7 @@ def record_event(db, event, runtime="claude"):
 
 def record_codex_event(event):
     """Record a Codex session's event, and print only the answer to a step command: Codex adds what this prints to the session."""
-    requests = []
+    requests, deadline = [], time.monotonic() + 8
     os.environ["PATH"] = CODEX_HOOK_PATH
     for name in [name for name in os.environ if name.startswith(("GIT_", "PYTHON"))]:
         del os.environ[name]
@@ -429,7 +433,6 @@ def record_codex_event(event):
             db.close()
             requests = codex.read_step_requests(event)
         if requests:
-            deadline = time.monotonic() + 8
             answers = [run_step_command(event["session_id"], event.get("cwd"), arguments, deadline) for arguments in requests]
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(answers)}}))
     except Exception:

@@ -206,9 +206,9 @@ path, script = sys.argv[1:]
 timeouts = {**dict.fromkeys(("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SubagentStop"), 10), "Interrupt": 3, "SessionEnd": 3}
 # The hook runs outside Codex's sandbox, so its Python is named in full: a session can put its own first on the PATH of a project's environment.
 check = "import sys; sys.exit(sys.version_info < (3, 10))"
-pythons = [f"{folder}/python3" for folder in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")]
+pythons = [f"{folder}/python3" for folder in ("/opt/homebrew/bin", "/usr/local/bin", "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin")]
 def check_python(python):
-    return os.path.exists(python) and subprocess.run([python, "-I", "-c", check]).returncode == 0
+    return os.access(python, os.X_OK) and subprocess.run([python, "-I", "-c", check]).returncode == 0
 python = next(filter(check_python, pythons), sys.executable)
 warning = json.dumps({"systemMessage": f"agentfleet can't record this session: {python} is missing or fails. Run `agentfleet bridge restart`, then approve the hooks again."})
 # Only the first event of a session warns, and none once the script is removed. Codex goes on either way.
