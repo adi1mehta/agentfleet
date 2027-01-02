@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -57,8 +58,9 @@ def test_setup_installs_the_directives_and_skills_for_codex(home):
     run_setup("codex")
     [marker, *written] = agents.read_text().splitlines()
     assert marker.startswith("<!-- written by agentfleet setup")
-    directives = [line for line in DIRECTIVES.splitlines() if line != CAPTAINS_LOG_LINE]
-    assert written == [*directives, "", *captains_log.read_text().splitlines()]
+    directives = DIRECTIVES.replace("`~/.claude/linear.md`", "the `agentfleet-linear` skill").replace("`rules/code.md`", "the `agentfleet-rules-code` skill")
+    assert written == [*(line for line in directives.splitlines() if line != CAPTAINS_LOG_LINE), "", *captains_log.read_text().splitlines()]
+    assert all((home / ".codex" / "skills" / name / "SKILL.md").exists() for name in re.findall("the `(agentfleet-[a-z-]+)` skill", "\n".join(written)))
     assert len(list((home / ".agentfleet" / "backups").iterdir())) == 1
     assert not (home / ".claude").exists()
 
@@ -73,11 +75,15 @@ def read_codex_skills(home):
     return skills
 
 
-def test_codex_gets_each_path_rule_and_the_linear_rules_as_a_skill(home, tmp_path):
-    clone = tmp_path / "clone"
+def copy_clone(folder):
     for name in ("prime-directives", "skills"):
-        shutil.copytree(REPO / name, clone / name)
-    shutil.copy(REPO / "setup", clone / "setup")
+        shutil.copytree(REPO / name, folder / "clone" / name)
+    shutil.copy(REPO / "setup", folder / "clone" / "setup")
+    return folder / "clone"
+
+
+def test_codex_gets_each_path_rule_and_the_linear_rules_as_a_skill(home, tmp_path):
+    clone = copy_clone(tmp_path)
     directives, folder = clone / "prime-directives", home / ".codex" / "skills"
     own = {"agentfleet-notes": "---\nname: agentfleet-notes\ndescription: \"Mine\"\n---\nMine.\n", "agentfleet-rules-python": "My own Python rules.\n"}
     for name, text in own.items():
@@ -99,19 +105,34 @@ def test_codex_gets_each_path_rule_and_the_linear_rules_as_a_skill(home, tmp_pat
     assert backup.read_text() == own["agentfleet-rules-python"]
     assert "\n  " not in run_setup("codex", clone)
 
-    # A pull changes one rule, adds one and deletes two; you keep a file of yours beside one of the deleted ones.
+    # A pull changes one rule, adds one and deletes two. One skill is your edited copy of a rule's.
     (directives / "rules" / "python.md").write_text('---\npaths:\n  - "**/*.pyi"\n---\n# Stubs\n')
-    (directives / "rules" / "go.md").write_text('---\npaths:\n  - "**/*.go"\n---\n# Go\n')
+    (directives / "rules" / "go.md").write_text('---\npaths:\n  - "**/*.go"\n---\n\n# Go')
     (directives / "rules" / "docs.md").unlink()
     (directives / "rules" / "tests.md").unlink()
-    (folder / "agentfleet-rules-tests" / "notes.md").write_text("Mine.\n")
+    shutil.copytree(folder / "agentfleet-rules-python", folder / "agentfleet-rules-mine")
+    with open(folder / "agentfleet-rules-mine" / "SKILL.md", "a") as copied:
+        copied.write("- My own rule.\n")
     run_setup("codex", clone)
     after = read_codex_skills(home)
     assert set(after) == set(skills) - {"agentfleet-rules-docs", "agentfleet-rules-tests"} | {"agentfleet-rules-go"}
     assert "**/*.pyi" in after["agentfleet-rules-python"][1] and after["agentfleet-rules-python"][2].endswith("# Stubs\n")
-    assert not (folder / "agentfleet-rules-docs").exists()
-    assert (folder / "agentfleet-rules-tests" / "notes.md").read_text() == "Mine.\n"
+    [backup] = (home / ".agentfleet" / "backups").glob("*/codex/skills/agentfleet-rules-mine/SKILL.md")
+    assert backup.read_text().endswith("- My own rule.\n")
     assert (folder / "agentfleet-notes" / "SKILL.md").read_text() == own["agentfleet-notes"]
+
+
+@pytest.mark.parametrize("text", [
+    "# Go\n",
+    '---\npaths:\n  - "**/*.go"\n  - src/**\n---\n# Go\n',
+    '---\npaths:\n  - "**/*.go"\n---\nNo heading.\n',
+], ids=["no paths", "a path without quotes", "no heading"])
+def test_codex_setup_names_a_rule_it_cannot_read(home, tmp_path, text):
+    clone = copy_clone(tmp_path)
+    (clone / "prime-directives" / "rules" / "go.md").write_text(text)
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        run_setup("codex", clone)
+    assert "rules/go.md needs" in failure.value.stderr.splitlines()[-1]
 
 
 @pytest.fixture

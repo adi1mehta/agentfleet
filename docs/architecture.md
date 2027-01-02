@@ -30,7 +30,7 @@ agentfleet is one set of instructions, skills and hooks that every Claude Code a
 | `setup` | Writes |
 |---|---|
 | `--host claude` | Links `~/.claude/CLAUDE.md` to `prime-directives/AGENTS.md`, and links `linear.md`, `rules/`, `hooks/` and the skills; registers the hooks in `~/.claude/settings.json`; links the `agentfleet` command into `~/.local/bin` and adds the permission rules that let sessions run it without asking, and read the screenshots you send from the bridge (`Read(//<temp folder>/agentfleet-attachments/**)`, once as the temp folder's path and once with its links followed, such as `/var` to `/private/var` on macOS) |
-| `--host codex` | Writes `~/.codex/AGENTS.md` as a copy of the prime directives plus the captain's log, and links the skills; writes each rule as the skill `agentfleet-rules-<rule>` and `linear.md` as `agentfleet-linear`, and removes the skill of a rule that is gone; Codex gets no hooks |
+| `--host codex` | Writes `~/.codex/AGENTS.md` as a copy of the prime directives, naming the skills below where they name a rule file, plus the captain's log; links the skills; writes each rule as the skill `agentfleet-rules-<rule>` and `linear.md` as `agentfleet-linear`, and moves the skill of a rule that is gone to the backups; Codex gets no hooks |
 
 Each hook is registered as `python3 <hook> || true`. A missing script makes Python exit 2, and exit 2 tells Claude Code to block the prompt, tool call or turn end, so the `|| true` keeps a broken link from stopping every session. `wait-for-bridge-orders.py` wakes its session by exiting 2, so it is registered as `if [ -e <hook> ]; then python3 <hook>; fi`.
 

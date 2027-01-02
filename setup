@@ -130,7 +130,9 @@ write_codex_agents() {
   written="$(mktemp)"
   {
     echo "$CODEX_MARKER"
-    grep -v '^@~/.agentfleet/captains-log.md$' "$REPO/prime-directives/AGENTS.md"
+    sed -e '/^@~\/.agentfleet\/captains-log.md$/d' \
+      -e 's|`~/.claude/linear.md`|the `agentfleet-linear` skill|' \
+      -e 's|`rules/code.md`|the `agentfleet-rules-code` skill|' "$REPO/prime-directives/AGENTS.md"
     echo
     cat "$FLEET_HOME/captains-log.md"
   } > "$written"
@@ -155,18 +157,21 @@ wanted = {"agentfleet-linear": (
     (directives / "linear.md").read_text(),
 )}
 for rule in sorted((directives / "rules").glob("*.md")):
-    parts = re.fullmatch(r"---\npaths:\n(.*?)---\n(.*)", rule.read_text(), re.S)
-    paths = re.findall(r'^ *- "(.+)"$', parts[1], re.M) if parts else []
-    if not paths:
-        sys.exit(f"{rule} needs a paths: list with each path in double quotes")
-    title = re.search(r"^# (.+)$", parts[2], re.M)[1]
+    parts = re.fullmatch(r'---\npaths:\n((?: *- "[^"\n]+"\n)+)---\n\s*(# (.+)(?s:.*))', rule.read_text())
+    if not parts:
+        sys.exit(f"{rule} needs a paths: list with each path in double quotes, then a # heading")
+    paths = ", ".join(re.findall('"(.+)"', parts[1]))
     wanted[f"agentfleet-rules-{rule.stem}"] = (
-        f"{title}: read before creating or editing a file matching {', '.join(paths)}.", parts[2],
+        f"{parts[3]}: read before creating, editing or reviewing a file matching {paths}.", parts[2],
     )
 
 def is_written_by_setup(folder):
     skill = folder / "SKILL.md"
     return not folder.is_symlink() and skill.is_file() and MARKER in skill.read_text(errors="replace")
+
+def back_up_skill(folder):
+    backups.mkdir(parents=True, exist_ok=True)
+    shutil.move(folder, backups / folder.name)
 
 for name, (description, rules) in wanted.items():
     folder = skills / name
@@ -175,8 +180,7 @@ for name, (description, rules) in wanted.items():
         if (folder / "SKILL.md").read_text() == text:
             continue
     elif folder.exists() or folder.is_symlink():
-        backups.mkdir(parents=True, exist_ok=True)
-        shutil.move(folder, backups / name)
+        back_up_skill(folder)
         print(f"  backed up your codex/skills/{name} to {backups / name}")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "SKILL.md").write_text(text)
@@ -184,10 +188,8 @@ for name, (description, rules) in wanted.items():
 
 for folder in skills.glob("agentfleet-*"):
     if folder.name not in wanted and is_written_by_setup(folder):
-        (folder / "SKILL.md").unlink()
-        if not any(folder.iterdir()):
-            folder.rmdir()
-        print(f"  removed skills/{folder.name}, whose rule is gone")
+        back_up_skill(folder)
+        print(f"  moved skills/{folder.name}, which matches no rule, to {backups / folder.name}")
 EOF
 }
 
