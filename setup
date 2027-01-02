@@ -206,18 +206,20 @@ path, script = sys.argv[1:]
 timeouts = {**dict.fromkeys(("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SubagentStop"), 10), "Interrupt": 3, "SessionEnd": 3}
 # The hook runs outside Codex's sandbox, so its Python is named in full: a session can put its own first on the PATH of a project's environment.
 check = "import sys; sys.exit(sys.version_info < (3, 10))"
-pythons = [f"{folder}/python3" for folder in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin") if os.path.exists(f"{folder}/python3")]
-python = next((each for each in pythons if subprocess.run([each, "-I", "-c", check]).returncode == 0), sys.executable)
+pythons = [f"{folder}/python3" for folder in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")]
+def check_python(python):
+    return os.path.exists(python) and subprocess.run([python, "-I", "-c", check]).returncode == 0
+python = next(filter(check_python, pythons), sys.executable)
 warning = json.dumps({"systemMessage": f"agentfleet can't record this session: {python} is missing or fails. Run `agentfleet bridge restart`, then approve the hooks again."})
-# Only the first event of a session warns; Codex goes on either way.
-commands = {event: f"{python} -I {script} codex || " + (f"echo {shlex.quote(warning)}" if event == "SessionStart" else "true") for event in timeouts}
+# Only the first event of a session warns, and none once the script is removed. Codex goes on either way.
+commands = {event: f"{python} -I {script} codex || " + (f"[ ! -e {script} ] || echo {shlex.quote(warning)}" if event == "SessionStart" else "true") for event in timeouts}
 settings = json.load(open(path)) if os.path.exists(path) else {}
 events = settings.setdefault("hooks", {})
 added = []
 for event in timeouts:
     groups = events.setdefault(event, [])
     ours = [hook["command"] for group in groups for hook in group.get("hooks", []) if f" {script} codex" in hook.get("command", "")]
-    if len(ours) == 1 and " -I " in ours[0] and os.path.exists(ours[0].split(" -I ")[0]):
+    if len(ours) == 1 and " -I " in ours[0] and check_python(ours[0].split(" -I ")[0]):
         continue
     added.append(event)
     for group in groups:

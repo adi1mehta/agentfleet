@@ -469,13 +469,13 @@ def test_each_step_of_a_joined_codex_command_is_filed(fleet, codex):
     assert "Filed as step 1" in answer and "Filed as step 2" in answer
 
 
-def test_a_filtered_codex_command_still_gets_its_answer(fleet, codex):
+@pytest.mark.parametrize("command", ["agentfleet steps | grep key", "agentfleet steps 2>/dev/null"])
+def test_a_filtered_codex_command_still_gets_its_answer(fleet, codex, command):
     codex.open_session().type_prompt("Rotate the key")
     call_command(codex, *STEP)
-    command = "agentfleet steps | grep key"
     printed = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=make_sandbox(codex), timeout=10)
     answer = codex.run_hook("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response=printed.stdout + printed.stderr)
-    assert "Revoke the test API key" in answer
+    assert answer.count("Revoke the test API key") == 1
 
 
 def test_a_step_a_codex_subagent_files_is_its_ships(fleet, codex):

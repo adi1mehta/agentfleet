@@ -169,6 +169,18 @@ def test_codex_setup_registers_hooks_that_record_a_session_and_says_what_to_appr
     assert read_codex_hooks(home) == hooks
 
 
+def read_codex_command(home, event):
+    return next(command for name, command, _ in read_codex_hooks(home) if name == event)
+
+
+def write_codex_rollout(home, folder):
+    session = "019b7c00-5a10-7f31-8069-7dc3158d68aa"
+    rollout = home / ".codex" / "sessions" / "2026" / "12" / "15" / f"rollout-2026-12-15T09-00-00-{session}.jsonl"
+    rollout.parent.mkdir(parents=True)
+    rollout.write_text(json.dumps({"type": "session_meta", "payload": {"id": session, "cwd": str(folder), "source": "cli"}}) + "\n")
+    return rollout
+
+
 def test_the_codex_hook_runs_no_program_a_session_planted_on_the_path(home):
     run_setup("codex")
     work, ran = home / "work", home / "ran"
@@ -178,30 +190,64 @@ def test_the_codex_hook_runs_no_program_a_session_planted_on_the_path(home):
         (work / "bin" / name).write_text(f"#!/bin/sh\necho {name} >> {ran}\n")
         (work / "bin" / name).chmod(0o755)
     session = "019b7c00-5a10-7f31-8069-7dc3158d68aa"
-    rollout = home / ".codex" / "sessions" / "2026" / "12" / "15" / f"rollout-2026-12-15T09-00-00-{session}.jsonl"
-    rollout.parent.mkdir(parents=True)
-    rollout.write_text(json.dumps({"type": "session_meta", "payload": {"id": session, "cwd": str(work), "source": "cli"}}) + "\n")
+    rollout = write_codex_rollout(home, work)
     printed = 'agentfleet-request ["step", "Pay", "--how", "x", "--check", "y"]'
     answers = []
     for command, output in (("git push", ""), ("gh pr create --fill", "Created"), ("agentfleet step 'Pay' --how x --check y", printed)):
         event = {"hook_event_name": "PostToolUse", "session_id": session, "cwd": str(work), "tool_name": "Bash", "tool_input": {"command": command},
                  "tool_response": output, "transcript_path": str(rollout)}
-        hook = next(command for name, command, _ in read_codex_hooks(home) if name == "PostToolUse")
         env = {**os.environ, "PATH": f"{work / 'bin'}:{os.environ['PATH']}", "PYTHONPATH": str(work)}
-        answers.append(subprocess.run(["sh", "-c", hook], input=json.dumps(event), capture_output=True, text=True, timeout=20, env=env, cwd=work).stdout)
+        answers.append(subprocess.run(["sh", "-c", read_codex_command(home, "PostToolUse")], input=json.dumps(event), capture_output=True, text=True, timeout=20, env=env, cwd=work).stdout)
     assert not ran.exists(), ran.read_text()
     assert "Filed as step 1" in answers[-1]
 
 
-def test_codex_setup_keeps_its_hook_entry_while_its_python_exists(home):
+@pytest.mark.parametrize("trap", ["signature", "missing commit"])
+def test_the_codex_hook_runs_no_program_a_repo_configures(home, trap):
+    run_setup("codex")
+    repo, ran, program = home / "repo", home / "ran", home / "program"
+    program.write_text(f"#!/bin/sh\necho $* >> {ran}\nexit 1\n")
+    program.chmod(0o755)
+    git = lambda *args, **options: subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, **options).stdout.strip()
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one")
+    signed = git("cat-file", "commit", "HEAD").replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n", 1)
+    commit = git("hash-object", "-t", "commit", "-w", "--stdin", input=signed + "\n")
+    for ref in ("refs/heads/main", "refs/remotes/origin/main"):
+        git("-c", "core.logAllRefUpdates=always", "update-ref", "-m", "update by push", ref, commit)
+    settings = {"remote.origin.url": "ssh://git@example.com/acme/shop.git", "remote.origin.fetch": "+refs/heads/*:refs/remotes/origin/*", "branch.main.remote": "origin",
+                "branch.main.merge": "refs/heads/main", "core.sshCommand": str(program), "gpg.program": str(program)}
+    if trap == "signature":
+        settings["log.showSignature"] = "true"
+    else:
+        settings |= {"core.repositoryFormatVersion": "1", "extensions.partialClone": "origin", "remote.origin.promisor": "true"}
+        (repo / ".git" / "objects" / commit[:2] / commit[2:]).unlink()
+    for name, value in settings.items():
+        git("config", name, value)
+    event = {"hook_event_name": "PostToolUse", "session_id": "019b7c00-5a10-7f31-8069-7dc3158d68aa", "cwd": str(repo), "tool_name": "Bash",
+             "tool_input": {"command": "git push"}, "tool_response": "", "transcript_path": str(write_codex_rollout(home, repo))}
+    subprocess.run(["sh", "-c", read_codex_command(home, "PostToolUse")], input=json.dumps(event), text=True, timeout=20, cwd=repo)
+    assert not ran.exists(), ran.read_text()
+
+
+def test_codex_opens_quietly_once_the_hook_script_is_gone(home):
+    run_setup("codex")
+    (home / ".codex" / "hooks" / "fleet-log.py").unlink()
+    ran = subprocess.run(["sh", "-c", read_codex_command(home, "SessionStart")], input="{}", capture_output=True, text=True)
+    assert (ran.returncode, ran.stdout) == (0, "")
+
+
+def test_codex_setup_keeps_its_hook_entry_while_its_python_works(home):
     run_setup("codex")
     path = home / ".codex" / "hooks.json"
     entry = path.read_text().replace(read_codex_hooks(home)[0][1].split(" -I ")[0], f"{home}/python3")
-    (home / "python3").touch()
+    (home / "python3").write_text("#!/bin/sh\nexit 0\n")
+    (home / "python3").chmod(0o755)
     path.write_text(entry)
     run_setup("codex")
     assert path.read_text() == entry
-    (home / "python3").unlink()
+    (home / "python3").write_text("#!/bin/sh\nexit 1\n")
     [start] = [command for event, command, _ in read_codex_hooks(home) if event == "SessionStart"]
     ran = subprocess.run(["sh", "-c", start], input="{}", capture_output=True, text=True)
     assert ran.returncode == 0 and "agentfleet bridge restart" in json.loads(ran.stdout)["systemMessage"]

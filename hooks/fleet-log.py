@@ -201,7 +201,7 @@ def read_pushed_branch(folder):
     """The GitHub repo and branch HEAD just went to. A refused push leaves HEAD ahead of its upstream, and one that sent
     nothing, like a `git push` line in a heredoc, leaves the upstream's newest reflog entry an older push."""
     try:
-        run = lambda *args: subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=5, check=True).stdout
+        run = lambda *args: subprocess.run(["git", "-c", "log.showSignature=false", "-C", folder, *args], capture_output=True, text=True, timeout=5, check=True).stdout
         head, upstream, name = run("rev-parse", "HEAD", "@{upstream}", "--abbrev-ref", "@{upstream}").split()
         pushed = PUSH_REFLOG.search(run("reflog", "show", "-1", "--date=unix", "--format=%gd|%gs", "@{upstream}"))
         remote, _, branch = name.partition("/")
@@ -413,6 +413,8 @@ def record_codex_event(event):
     os.environ["PATH"] = CODEX_HOOK_PATH
     for name in [name for name in os.environ if name.startswith(("GIT_", "PYTHON"))]:
         del os.environ[name]
+    # A repo's own settings can name programs for git to run: this one to fetch a missing commit, `log.showSignature` to check a signed one.
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
     try:
         event = codex.read_event(event)
         if event:
@@ -427,18 +429,22 @@ def record_codex_event(event):
             db.close()
             requests = codex.read_step_requests(event)
         if requests:
-            answers = [run_step_command(event["session_id"], event.get("cwd"), arguments) for arguments in requests]
+            deadline = time.monotonic() + 8
+            answers = [run_step_command(event["session_id"], event.get("cwd"), arguments, deadline) for arguments in requests]
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(answers)}}))
     except Exception:
         fleet_log.log_error()
 
 
-def run_step_command(session_id, cwd, arguments):
+def run_step_command(session_id, cwd, arguments, deadline):
     command = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "agentfleet")
-    ran = subprocess.run(
-        [sys.executable, "-I", command, *arguments], env={**os.environ, "AGENTFLEET_CODEX_SESSION": session_id}, cwd=cwd,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=7,
-    )
+    try:
+        ran = subprocess.run(
+            [sys.executable, "-I", command, *arguments], env={**os.environ, "AGENTFLEET_CODEX_SESSION": session_id}, cwd=cwd,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=max(0.1, deadline - time.monotonic()),
+        )
+    except subprocess.TimeoutExpired:
+        return f"Ran out of time, so check with `agentfleet steps` whether this one was done: agentfleet {shlex.join(arguments)}"
     return ran.stdout
 
 

@@ -496,8 +496,9 @@ def main():
     codex_session = os.environ.get("AGENTFLEET_CODEX_SESSION")
     session_id, runtime = codex_session or os.environ.get("CLAUDE_CODE_SESSION_ID"), "codex" if codex_session else "claude"
     if not session_id and os.environ.get("CODEX_SESSION_ID") and arguments.command in ("step", "steps"):
-        # A pipe such as `| grep` would keep the request from the hook.
-        print(codex.write_step_request(sys.argv[1:]), file=sys.stderr)
+        # On both, since a filter such as `| grep` or `2>/dev/null` would keep one of them from the hook.
+        for stream in (sys.stdout, sys.stderr):
+            print(codex.write_step_request(sys.argv[1:]), file=stream)
         return 0
     db = fleet_log.open_log()
     with db:

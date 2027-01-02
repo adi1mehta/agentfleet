@@ -154,7 +154,7 @@ def read_step_requests(event):
             arguments = json.loads(line.removeprefix(REQUEST_MARK)) if line.startswith(REQUEST_MARK) else None
         except ValueError:
             continue
-        if isinstance(arguments, list) and all(isinstance(word, str) for word in arguments) and arguments[:1] in (["step"], ["steps"]):
+        if isinstance(arguments, list) and all(isinstance(word, str) for word in arguments) and arguments[:1] in (["step"], ["steps"]) and arguments not in requests:
             requests.append(arguments)
     return requests
 
