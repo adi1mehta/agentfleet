@@ -21,7 +21,8 @@ def read_session_list(*flags):
 def list_sessions():
     """Every session Claude Code still knows, each with the fields of its `ships` row and whether it `finished`, or None when the list can't be read."""
     sessions = read_session_list("--all")
-    return None if sessions is None else [
+    # A running session comes before a finished one with its id: you can resume a background session in a terminal.
+    return None if sessions is None else sorted((
         {
             "session_id": session["sessionId"], "cwd": session.get("cwd"), "name": session.get("name"), "session_kind": session.get("kind"),
             # A session waiting on a prompt is still in its turn.
@@ -32,7 +33,7 @@ def list_sessions():
             "finished": session.get("kind") == "background" and not session.get("pid") and session.get("state") != "blocked",
         }
         for session in sessions
-    ]
+    ), key=lambda session: session["finished"])
 
 
 def launch_session(command, folder):

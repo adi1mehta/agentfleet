@@ -83,8 +83,8 @@ function listMissions() {
   }).filter(entry => entry.mission || !underEnded.has(entry.lead) || listWaits(entry).length);
   // The page's messages come hails first, then steps, pull requests and reports, so a mission's first one places it.
   const place = entry => entry.mission?.starting ? -1 : entry.messages.length ? fleet.messages.indexOf(entry.messages[0]) : fleet.messages.length;
-  missions.sort((a, b) => place(a) - place(b));
-  const steps = fleet.messages.filter(message => message.kind === "step" && !message.waiters.some(waiter => findShip(waiter.session_id)));
+  missions.sort((a, b) => place(a) - place(b) || !a.ships.length - !b.ships.length);
+  const steps = fleet.messages.filter(message => message.kind === "step" && !missions.some(entry => entry.messages.includes(message)));
   const listed = steps.length ? [{ key: STEPS_KEY, name: "Your steps", lead: null, ships: [], messages: steps }, ...missions] : missions;
   return fleet.ended_missions.length ? [...listed, listEndedToday()] : listed;
 }
@@ -558,7 +558,7 @@ function drawMissionPage(card, entry) {
   else if (entry.mission?.starting) makeElement("p", { class: "hint", text: "The bridge is starting its lead in the background. It joins the strip within seconds." }, page);
   const counts = describeCounts(countKinds(listWaits(entry)));
   makeElement("h3", { text: counts ? `Waits on you: ${counts}, listed on the left` : "Nothing waits on you" }, page);
-  const chips = entry.ships.length && drawMissionChips(entry, page);
+  const chips = (entry.ships.length || entry.mission?.starting_ships) && drawMissionChips(entry, page);
   // Only an open mission with its lead lists ships you started. A session on none starts its own with its first ship, unless it is a lead's worker.
   if (chips && entry.mission?.starting_ships) drawShipStarts(entry.mission, chips);
   else if (chips && !entry.mission && !findShip(entry.lead).worker && findShip(entry.lead).runtime === "claude") drawShipStarts({ ...entry, starting_ships: [] }, chips);

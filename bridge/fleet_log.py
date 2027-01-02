@@ -1010,18 +1010,18 @@ def mark_ship_left(db, session_id):
 
 
 def check_ship_kept(db, session_id):
-    """Whether a ship whose process is gone stays on its mission, where an order starts it again: the mission is open, and the bridge didn't stop the ship."""
+    """Whether a background ship whose process is gone stays on its mission, where an order starts it again: the mission is open, or the bridge
+    has yet to end the ship with it, and the bridge didn't stop the ship."""
     return db.execute(
         "SELECT 1 FROM ships JOIN mission_members USING (session_id) JOIN missions ON missions.id = mission_id"
-        " WHERE session_id = ? AND ended_at IS NULL AND expected_stop_at IS NULL", (session_id,),
+        " WHERE session_id = ? AND session_kind = 'background' AND expected_stop_at IS NULL AND (ended_at IS NULL OR ending_at IS NOT NULL AND status != 'left')", (session_id,),
     ).fetchone() is not None
 
 
 def park_ship(db, session_id):
-    ship = db.execute("SELECT parked, status FROM ships WHERE session_id = ?", (session_id,)).fetchone()
-    if ship["parked"] and ship["status"] != "left":
-        return
-    save_ship(db, session_id, status="idle", parked=True, in_turn=False, background=None, session_kind="background")
+    save_ship(db, session_id, status="idle", parked=True, in_turn=False, background=None)
+    # Its messages wait for it like any ship's, though a session that exits clears its hook: the next start sets its own.
+    db.execute("UPDATE ships SET orders_hook = 'parked' WHERE session_id = ? AND orders_hook IS NULL", (session_id,))
     # Nothing is left to take the answer to an open picker or permission prompt.
     resolve_entries(db, session_id, ("picker", "permission"))
 
@@ -1437,6 +1437,12 @@ def list_untold_steps(db, session_id=None):
         " WHERE step_waiters.told_at IS NULL AND entries.resolved_at IS NOT NULL AND entries.outcome != 'dismissed'"
         " AND (? IS NULL OR step_waiters.session_id = ?) ORDER BY entries.resolved_at, step_id", (session_id, session_id),
     ).fetchall()
+
+
+def check_order_starts_ship(db, order):
+    """Whether an order waits for a ship whose process is gone, rather than one that will take it or never got it before it stopped."""
+    ship = read_ship(db, order["session_id"])
+    return bool(ship and ship["parked"] and ship["start_error"] is None and order["sent_at"] >= (ship["orders_returned_at"] or 0))
 
 
 def list_ships_to_start(db):
@@ -1866,11 +1872,14 @@ def list_missions(db, ended_since=None):
         " COALESCE(ships.name, substr(members.session_id, 1, 8)) AS ship, COALESCE(ships.status, 'left') != 'left' AS running, ships.repo,"
         " ships.changes_left, ships.session_kind, members.ending_at, members.told_at,"
         " members.session_id IN (SELECT session_id FROM workers) AS worker"
-        " FROM missions JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
+        " FROM missions LEFT JOIN mission_members AS members ON members.mission_id = missions.id LEFT JOIN ships ON ships.session_id = members.session_id"
         " LEFT JOIN ships AS leads ON leads.session_id = lead WHERE ended_at IS NULL OR ended_at >= ? ORDER BY missions.id, joined_at",
         (float("inf") if ended_since is None else ended_since,),
     ):
         mission = missions.setdefault(row["id"], {key: row[key] for key in ("id", "name", "lead", "lead_name", "ended_at")} | {"members": []})
+        # Its only session can have moved to another mission.
+        if not row["session_id"]:
+            continue
         mission["members"].append({
             "session_id": row["session_id"], "ship": row["ship"], "running": bool(row["running"]),
             "repo": row["repo"] or "unknown", "changes_left": row["changes_left"], "kind": row["session_kind"],

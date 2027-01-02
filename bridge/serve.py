@@ -157,7 +157,7 @@ def refresh_ships(db, runtime):
     db.execute("BEGIN IMMEDIATE")
     seen = fleet_log.list_updated_ships(db, since=asked_at)
     for session in sessions:
-        if session["session_id"] in seen or briefings.check_own_session(session["cwd"]):
+        if session["session_id"] in seen | STARTING or briefings.check_own_session(session["cwd"]):
             continue
         if session.pop("finished"):
             # Most are long done: only one on an open mission that the bridge didn't stop is still a ship.
@@ -335,6 +335,9 @@ def refresh_fleet(orders, new_pull_requests_only):
     refresh_pull_requests(db, new_pull_requests_only)
     decide_workers(db)
     stop_ending_sessions(db)
+    for order in orders.list_orders():
+        if fleet_log.check_order_starts_ship(db, order) and order["session_id"] not in STARTING:
+            threading.Thread(target=start_ship_for_order, args=(order, orders), daemon=True).start()
     for session_id in fleet_log.list_ships_to_start(db) - STARTING:
         threading.Thread(target=start_parked_ship, args=(session_id, orders), daemon=True).start()
     orders.note_notices(fleet_log.list_notice_sessions(db))
@@ -494,6 +497,13 @@ def resume_session(session_id):
         return error
 
 
+def start_ship_for_order(order, desk):
+    """Start a ship whose process ended before it took your order."""
+    # Off the desk first, or the started ship's hook takes it a second time.
+    if desk.remove_order(order["session_id"], order["id"]) and not start_parked_ship(order["session_id"], desk, order)[0]:
+        desk.restore_order(order)
+
+
 def start_parked_ship(session_id, desk, order=None):
     """Start a parked ship, with your order or else what waits for it as its prompt; return whether it started, and why it can't or None."""
     # One at a time, so a second order finds the ship the first one started and waits for it there.
@@ -512,6 +522,9 @@ def start_parked_ship(session_id, desk, order=None):
                 return False, None
             folder, error = runtime.find_session_folder(session_id)
             if error:
+                with db:
+                    fleet_log.save_ship(db, session_id, start_error=error)
+                    fleet_log.return_tells(db, session_id, f"Claude Code couldn't start it again: {error.rstrip('.')}")
                 return False, error
             STARTING.add(session_id)
             taken_at = time.time()
@@ -790,6 +803,10 @@ class OrderDesk:
     def add_order(self, session_id, text, about=None):
         with self.lock:
             self.orders.append(make_order(session_id, text, about))
+
+    def restore_order(self, order):
+        with self.lock:
+            self.orders.insert(0, order)
 
     def list_orders(self):
         with self.lock:

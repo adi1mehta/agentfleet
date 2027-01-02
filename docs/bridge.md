@@ -14,7 +14,7 @@ A session on no mission is a mission of one, named after its ship. The strip acr
 
 | Place | Missions | Order among them |
 |---|---|---|
-| Your steps | The steps no running session waits on, such as one whose ship left; steps about this machine go here too | First, while there is one |
+| Your steps | The steps no running session and no open mission's ship waits on, such as one whose ship was on no mission and left; steps about this machine go here too | First, while there is one |
 | Starting | A mission you started whose lead hasn't joined yet, or whose lead couldn't start | As you started them |
 | Waiting on you | A mission with a hail, then a step, then a docking request | Longest wait first |
 | Reports in | A mission with reports you haven't read | Newest report first |
@@ -272,7 +272,7 @@ agentfleet step edit 16 'The email gave the wrong renewal date' --how 'Send: "We
 | You or a session | What you see after |
 |---|---|
 | A session files a step whose title waits for a release, like 'After the release: delete the old secret' | `agentfleet step` refuses it: a step that waits for a release goes on that release's checklist, since you can't do it before the release ships |
-| A session files a step | It waits on its ship's mission, at its repo, or "on this machine" with `--machine`. Once no running ship waits on it, it moves to "Your steps", first in the strip. The session gets its number, every other open step on this machine, and how to join one and leave its own as the same |
+| A session files a step | It waits on its ship's mission, at its repo, or "on this machine" with `--machine`. Once its ship left, it stays on the ship's open mission, and one of a ship on no open mission moves to "Your steps", first in the strip. The session gets its number, every other open step on this machine, and how to join one and leave its own as the same |
 | A session runs `agentfleet steps` | Every open step on this machine, by repo and then "This machine", with how to do it, what to see after and the ships waiting on it; a ship that left shows "(left)" |
 | A session joins a step, with `agentfleet step join 12` or by filing a title already open at the same place | Its ship joins the step's waiting ships, and filing also gives the step its text, which its card marks as changed when it differs; no ship is told. The step keeps its place and age |
 | A session leaves a step with `agentfleet step leave 12 'why'` | Its ship is off the step. When it was the last one, the step closes with that reason |
