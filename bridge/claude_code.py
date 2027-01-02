@@ -101,6 +101,10 @@ def read_latest_text(path):
     return transcript.read_latest_text(path)
 
 
+def check_turn_running(path):
+    return transcript.check_turn_running(path)
+
+
 def find_session_folder(session_id):
     """The folder Claude Code keeps the session's conversation under, and why the session can't start there or None."""
     path = find_transcript(session_id)

@@ -164,7 +164,9 @@ def refresh_ships(db, runtime):
         if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
     fleet_log.claim_started_sessions(db)
-    fleet_log.fail_lost_starts(db)
+    # The bridge starts Claude Code sessions only, and another agent's list says nothing about them.
+    if runtime == "claude":
+        fleet_log.fail_lost_starts(db)
 
 
 class BriefingDesk:
@@ -465,9 +467,11 @@ def resume_session(session_id):
     # One at a time, so a second press finds the session the first one started.
     with RESUME_LOCK:
         db = fleet_log.open_log()
-        ship = db.execute("SELECT status, name FROM ships WHERE session_id = ?", (session_id,)).fetchone()
+        ship = db.execute("SELECT status, name, runtime FROM ships WHERE session_id = ?", (session_id,)).fetchone()
         runtime = runtimes.find_runtime(db, session_id)
         db.close()
+        if ship and ship["runtime"] != "claude":
+            return "The bridge can't start a Codex session. Resume it in a terminal."
         sessions = runtime.list_sessions()
         # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
         if not ship or ship["status"] != "left" or sessions is None or any(session["session_id"] == session_id for session in sessions):

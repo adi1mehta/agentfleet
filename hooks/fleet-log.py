@@ -283,10 +283,10 @@ def record_event(db, event, runtime="claude"):
         # The bridge's prompt to a session it starts again reads none of the ship's reports, as a waking message doesn't.
         prompt = event.get("prompt", "")
         ship, typed = fleet_log.read_ship(db, session), not transcript.check_bridge_prompt(prompt)
-        running = ship and fleet_log.check_in_turn(ship) and transcript.check_turn_running(event.get("transcript_path"))
+        running = ship and fleet_log.check_in_turn(ship) and runtimes.RUNTIMES[runtime].check_turn_running(event.get("transcript_path"))
         # A message typed while the turn runs comes here when sent; the turn goes on, with its picker open, until Claude Code takes it in.
         if typed and running:
-            if ship["queue_offset"] is None:
+            if ship["queue_offset"] is None and runtime == "claude":
                 fleet_log.save_ship(db, session, cwd, queue_offset=os.path.getsize(event["transcript_path"]))
         else:
             # A waking message comes here as Claude Code takes it into a running turn, which still started where and when it did.
@@ -406,7 +406,8 @@ def record_event(db, event, runtime="claude"):
 
 
 def record_codex_event(event):
-    """Record a Codex session's event, and print nothing: Codex would add that to the session."""
+    """Record a Codex session's event, and print only the answer to a step command: Codex adds what this prints to the session."""
+    requests = []
     try:
         event = codex.read_event(event)
         if event:
@@ -414,10 +415,26 @@ def record_codex_event(event):
             with db:
                 session = event["session_id"]
                 fleet_log.save_ship(db, session, runtime="codex", name=codex.name_session(session))
-                record_event(db, event, "codex")
+                if event["hook_event_name"] == "SubagentStop":
+                    fleet_log.clear_agent_prompts(db, session, event["agent_id"])
+                else:
+                    record_event(db, event, "codex")
             db.close()
+            requests = codex.read_step_requests(event)
+        if requests:
+            answers = [run_step_command(event["session_id"], event.get("cwd"), arguments) for arguments in requests]
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(answers)}}))
     except Exception:
         fleet_log.log_error()
+
+
+def run_step_command(session_id, cwd, arguments):
+    command = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "agentfleet")
+    ran = subprocess.run(
+        [sys.executable, command, *arguments], env={**os.environ, "AGENTFLEET_CODEX_SESSION": session_id}, cwd=cwd,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=7,
+    )
+    return ran.stdout
 
 
 def main():

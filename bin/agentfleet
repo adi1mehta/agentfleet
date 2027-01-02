@@ -15,6 +15,7 @@ import time
 # setup links this file into ~/.local/bin, so find the repo from the link's target.
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "bridge"))
+import codex  # noqa: E402
 import fleet_log  # noqa: E402
 import waiting  # noqa: E402
 
@@ -111,13 +112,13 @@ def print_dismissed(step):
           "If your work can't go on without it, say so in your reply.")
 
 
-def describe_step_word(db, session_id):
-    if fleet_log.read_ship(db, session_id)["runtime"] == "claude":
+def describe_step_word(runtime):
+    if runtime == "claude":
         return "When the user does it, you get an order to check it."
     return "The bridge can't tell you when that is, so run `agentfleet steps` to see whether it is still open."
 
 
-def file_step(db, session_id, place, title, options):
+def file_step(db, session_id, runtime, place, title, options):
     if not session_id:
         print("Only a Claude Code or Codex session can file a step. List it in your reply instead.")
         return 1
@@ -127,7 +128,7 @@ def file_step(db, session_id, place, title, options):
         return 0
     print(f"Filed as step {step['id']} at {name_place(place)}." if result == "filed"
           else f"This was already open, so you joined step {step['id']}, which now has your text.")
-    print(f"It stays on the bridge until the user does it. {describe_step_word(db, session_id)} Your reply can name it without the details.")
+    print(f"It stays on the bridge until the user does it. {describe_step_word(runtime)} Your reply can name it without the details.")
     others = [other for other in fleet_log.list_open_steps(db) if other["id"] != step["id"]]
     if others:
         print("\nAlso open on this machine:", *(f"{other['id']}. {other['title']} ({name_place(other['repo'])})" for other in others), sep="\n")
@@ -136,7 +137,7 @@ def file_step(db, session_id, place, title, options):
     return 0
 
 
-def join_step(db, session_id, step_id):
+def join_step(db, session_id, runtime, step_id):
     result, step = fleet_log.join_step(db, session_id, step_id)
     if result == "dismissed":
         print_dismissed(step)
@@ -144,7 +145,7 @@ def join_step(db, session_id, step_id):
     if result == "missing":
         print(f"Step {step_id} isn't open. `agentfleet steps` lists the open ones.")
         return 1
-    print(f"You're waiting on step {step_id}, \"{step['text']}\". {describe_step_word(db, session_id)}")
+    print(f"You're waiting on step {step_id}, \"{step['text']}\". {describe_step_word(runtime)}")
     return 0
 
 
@@ -491,14 +492,18 @@ def main():
     if arguments.command == "bridge":
         return run_bridge_command(words[0])
 
-    session_id, runtime = os.environ.get("CLAUDE_CODE_SESSION_ID"), {}
-    if not session_id and arguments.command in ("step", "steps"):
-        session_id, runtime = os.environ.get("CODEX_SESSION_ID"), {"runtime": "codex"}
+    # Only the hook sets this one, for a step command that ran in a Codex session.
+    codex_session = os.environ.get("AGENTFLEET_CODEX_SESSION")
+    session_id, runtime = codex_session or os.environ.get("CLAUDE_CODE_SESSION_ID"), "codex" if codex_session else "claude"
+    if not session_id and os.environ.get("CODEX_SESSION_ID") and arguments.command in ("step", "steps"):
+        # A pipe such as `| grep` would keep the request from the hook.
+        print(codex.write_step_request(sys.argv[1:]), file=sys.stderr)
+        return 0
     db = fleet_log.open_log()
     with db:
         db.execute("BEGIN IMMEDIATE")
         if session_id:
-            fleet_log.save_ship(db, session_id, **runtime, **({"used_steps": True} if arguments.command in ("step", "steps") else {}))
+            fleet_log.save_ship(db, session_id, runtime=runtime, **({"used_steps": True} if arguments.command in ("step", "steps") else {}))
         if arguments.command == "missions":
             print_missions(fleet_log.list_missions(db))
             return 0
@@ -532,14 +537,14 @@ def main():
             print("Only a Claude Code or Codex session can join, leave or edit a step.")
             return 1
         if action == "join":
-            return join_step(db, session_id, int(words[1]))
+            return join_step(db, session_id, runtime, int(words[1]))
         if action == "edit":
             changes = {part: text for part, text in (("title", title), ("how", how), ("check", check)) if text}
             return edit_step(db, session_id, int(words[1]), changes, words[2])
         if action == "leave":
             return leave_step(db, session_id, int(words[1]), words[2])
         place = fleet_log.MACHINE_PLACE if arguments.machine else fleet_log.find_session_repo(db, session_id, os.getcwd())
-        return file_step(db, session_id, place, words[0], {"how": how, "check": check})
+        return file_step(db, session_id, runtime, place, words[0], {"how": how, "check": check})
 
 
 if __name__ == "__main__":

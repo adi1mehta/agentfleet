@@ -204,7 +204,7 @@ path, script = sys.argv[1:]
 # Codex asks the user to approve a hook again whenever its entry here changes, and not when the script does.
 command = f"python3 {script} codex || true"
 # Codex gives the last two 3 seconds at most, and warns at every start about a longer timeout.
-timeouts = {**dict.fromkeys(("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop"), 10), "Interrupt": 3, "SessionEnd": 3}
+timeouts = {**dict.fromkeys(("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SubagentStop"), 10), "Interrupt": 3, "SessionEnd": 3}
 settings = json.load(open(path)) if os.path.exists(path) else {}
 events = settings.setdefault("hooks", {})
 added = [event for event in timeouts if not any(hook.get("command") == command for group in events.get(event, []) for hook in group.get("hooks", []))]
@@ -216,21 +216,8 @@ if added:
     print("  added to codex/hooks.json: fleet-log.py on " + ", ".join(added))
     print("  Codex runs them only once you approve them. The next time you open it in a terminal, it says \"Hooks need review\": choose \"Review hooks\" to\n"
           f"  read them, or \"Trust all and continue\" if each command listed is {command}\n"
-          "  Until then the bridge shows a Codex session without its replies, pull requests and approvals.")
+          "  Until then the bridge shows a Codex session without its replies, pull requests and approvals, and it can't file steps.")
 EOF
-}
-
-allow_codex_steps() {
-  local target="$CODEX_DIR/rules/agentfleet.rules" marker="# written by agentfleet setup"
-  local rule='prefix_rule(pattern=["agentfleet", ["step", "steps"]], decision="allow")'
-  if [ "$(cat "$target" 2>/dev/null)" = "$marker"$'\n'"$rule" ]; then return; fi
-  if [ -s "$target" ] && [ "$(head -1 "$target")" != "$marker" ]; then
-    echo "  left your rules/agentfleet.rules as it is, so a Codex session may have to ask you before it files a step"
-    return
-  fi
-  mkdir -p "$CODEX_DIR/rules"
-  printf '%s\n' "$marker" "$rule" > "$target"
-  echo "  wrote codex/rules/agentfleet.rules: agentfleet step and agentfleet steps run outside Codex's sandbox without asking, to reach the fleet log"
 }
 
 install_codex() {
@@ -242,7 +229,6 @@ install_codex() {
   write_codex_rule_skills
   link_path "$REPO/hooks/fleet-log.py" "$CODEX_DIR/hooks/fleet-log.py" "codex/hooks/fleet-log.py"
   register_codex_hooks
-  allow_codex_steps
   link_command
 }
 

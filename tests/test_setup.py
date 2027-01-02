@@ -169,19 +169,10 @@ def test_codex_setup_registers_hooks_that_record_a_session_and_says_what_to_appr
     assert read_codex_hooks(home) == hooks
 
 
-def test_codex_sessions_can_run_the_step_command_outside_their_sandbox(home):
-    assert "agentfleet step" in run_setup("codex")
-    [rule] = [line for line in (home / ".codex" / "rules" / "agentfleet.rules").read_text().splitlines() if not line.startswith("#")]
-    assert rule == 'prefix_rule(pattern=["agentfleet", ["step", "steps"]], decision="allow")'
+def test_codex_finds_the_agentfleet_command_and_gets_no_permission(home):
+    run_setup("codex")
     assert (home / ".local" / "bin" / "agentfleet").resolve() == REPO / "bin" / "agentfleet"
-
-
-def test_codex_setup_leaves_a_rules_file_you_wrote_alone(home):
-    rules = home / ".codex" / "rules" / "agentfleet.rules"
-    rules.parent.mkdir(parents=True)
-    rules.write_text('prefix_rule(pattern=["agentfleet"], decision="prompt")\n')
-    assert "left your rules/agentfleet.rules as it is" in run_setup("codex")
-    assert rules.read_text() == 'prefix_rule(pattern=["agentfleet"], decision="prompt")\n'
+    assert not (home / ".codex" / "rules").exists()
 
 
 @pytest.fixture

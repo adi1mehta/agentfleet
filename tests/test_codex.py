@@ -2,10 +2,13 @@
 import json
 import os
 import pty
+import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -67,7 +70,8 @@ class Codex:
             records = [("session_meta", {"id": session, "cwd": str(self.cwd), "source": source or self.source, "cli_version": "0.154.0"}), *records]
         with open(path, "a") as rollout:
             for kind, payload in records:
-                rollout.write(json.dumps({"timestamp": "2026-12-15T09:01:00.000Z", "type": kind, "payload": payload}) + "\n")
+                now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                rollout.write(json.dumps({"timestamp": now, "type": kind, "payload": payload}) + "\n")
         return path
 
     def run_hook(self, name, session=SESSION, **fields):
@@ -75,7 +79,8 @@ class Codex:
         event = {"hook_event_name": name, "session_id": session, "cwd": str(self.cwd), "transcript_path": str(path) if path.exists() else None,
                  "model": "gpt-6", "permission_mode": "default", "turn_id": "turn-1", **fields}
         ran = subprocess.run([sys.executable, str(HOOK), "codex"], input=json.dumps(event), capture_output=True, text=True, env=self.fleet.env, timeout=10)
-        assert (ran.returncode, ran.stdout, ran.stderr) == (0, "", ""), "Codex gives the session what the hook prints"
+        assert (ran.returncode, ran.stderr) == (0, "")
+        return ran.stdout
 
     def type_prompt(self, text, session=SESSION):
         new = not self.find_rollout(session).exists()
@@ -203,6 +208,66 @@ def test_a_codex_turn_that_ends_on_a_question_is_a_hail(fleet, codex):
         assert [hail["text"] for hail in list_hails(bridge.read_fleet())] == ["Refunds are in. Should partial refunds count too?"]
 
 
+def test_a_codex_session_resumed_after_a_crash_stands_by_in_its_new_folder(fleet, codex):
+    codex.open_session().type_prompt("Add refunds")
+    codex.crash()
+    resumed = Codex(fleet, fleet.tmp_path / "work" / "web")
+    os.utime(codex.lock_folder / f"{SESSION}.lock", (time.time() + 1,) * 2)
+    resumed.open_session()
+    with fleet.start_bridge() as bridge:
+        wait_for_state(bridge, "standing_by")
+        time.sleep(1)
+        resumed.write(("turn_context", {"cwd": str(resumed.cwd)}))
+        resumed.type_prompt("Go on")
+        wait_for_state(bridge, "underway")
+        assert find_ship(bridge.read_fleet(), NAME)["repo"] == "web"
+
+
+def test_a_long_codex_turn_stays_under_way_in_its_folder(fleet, codex):
+    codex.open_session().write(("turn_context", {"cwd": str(fleet.tmp_path / "work" / "web")}))
+    codex.type_prompt("Add refunds")
+    codex.write(*[("response_item", {"type": "function_call_output", "output": "x" * 100_000})] * 25)
+    with fleet.start_bridge() as bridge:
+        wait_for_state(bridge, "underway")
+        assert find_ship(bridge.read_fleet(), NAME)["repo"] == "web"
+
+
+def test_a_codex_record_without_its_fields_leaves_the_ship_listed(fleet, codex):
+    codex.open_session().write(start_turn(), ("turn_context", {}), ("event_msg", {}), ("turn_context", None))
+    with fleet.start_bridge() as bridge:
+        wait_for_state(bridge, "underway")
+
+
+def test_a_message_typed_while_codex_works_keeps_the_turn(fleet, codex):
+    codex.open_session().type_prompt("Add refunds")
+    with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as log:
+        read_start = lambda: log.execute("SELECT turn_started_at, last_order FROM ships").fetchone()
+        started = read_start()[0]
+        codex.write(write_prompt("Partial ones too"))
+        codex.run_hook("UserPromptSubmit", prompt="Partial ones too")
+        assert read_start() == (started, "Partial ones too")
+
+
+def test_an_approved_tool_call_with_a_description_of_its_own_clears(fleet, codex):
+    call = {"tool_name": "mcp__tracker__create_issue", "tool_input": {"title": "Refunds", "description": "Add them"}}
+    codex.open_session().type_prompt("File it")
+    codex.run_hook("PermissionRequest", **call)
+    with fleet.start_bridge() as bridge:
+        wait_for_state(bridge, "hailing")
+        codex.run_hook("PostToolUse", **call, tool_use_id="call_1", tool_response="Created")
+        wait_for_state(bridge, "underway")
+
+
+def test_a_refused_approval_of_a_codex_subagent_clears_when_the_subagent_stops(fleet, codex):
+    agent = {"agent_id": LATER_SESSION, "agent_type": "default"}
+    codex.open_session().type_prompt("Push it")
+    codex.run_hook("PermissionRequest", tool_name="Bash", tool_input={"command": "git push"}, **agent)
+    with fleet.start_bridge() as bridge:
+        wait_for_state(bridge, "hailing")
+        codex.run_hook("SubagentStop", **agent)
+        wait_for_state(bridge, "underway")
+
+
 @pytest.mark.parametrize("answer", ["approve", "escape"])
 def test_a_codex_approval_is_a_hail_answered_in_the_terminal(fleet, codex, answer):
     call = {"tool_name": "Bash", "tool_input": {"command": "git push"}}
@@ -233,6 +298,18 @@ def test_codex_exec_runs_stay_off_the_bridge(fleet, codex):
     review.end_turn("No findings.")
     with fleet.start_bridge() as bridge:
         assert list_ships(bridge) == [] and list_reports(bridge.read_fleet()) == []
+
+
+def test_a_started_session_is_not_given_up_while_only_codex_can_be_listed(fleet, codex):
+    codex.open_session()
+    fleet.agents_file.write_text("not a list")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship(NAME)
+        with sqlite3.connect(Path(fleet.env["AGENTFLEET_HOME"]) / "fleet.db") as log:
+            log.execute("INSERT INTO session_starts VALUES ('abc', 'lead', 1, ?)", (time.time() - 600,))
+            log.commit()
+            time.sleep(1.5)
+            assert log.execute("SELECT count(*) FROM session_starts").fetchone() == (1,)
 
 
 @pytest.mark.parametrize("source, lock_age", [("exec", 60), ("cli", -60)], ids=["run by a script", "just started in a terminal"])
@@ -274,6 +351,17 @@ def test_slash_new_replaces_the_ship_and_resume_brings_it_back(fleet, codex):
         assert list_ships(bridge) == [LATER_NAME]
         codex.type_prompt("And partial ones")
         assert list_ships(bridge) == [NAME]
+
+
+def test_a_closed_codex_ship_leaves_when_lsof_only_warns(fleet, codex):
+    warning = fleet.bin_dir / "lsof"
+    warning.write_text('#!/bin/sh\ncase " $* " in *" -w "*) ;; *) echo "lsof: WARNING: can\'t stat() a file system" >&2;; esac\nexec /usr/sbin/lsof "$@"\n')
+    warning.chmod(0o755)
+    with fleet.start_bridge() as bridge:
+        codex.open_session().type_prompt("Add refunds")
+        wait_for_state(bridge, "underway")
+        codex.crash()
+        wait_for_state(bridge, None)
 
 
 @pytest.mark.parametrize("broken", ["lock folder", "lsof"])
@@ -337,33 +425,104 @@ def test_what_you_typed_in_codex_is_among_the_briefings_directions(fleet, codex)
         assert "Add refund rule 1" in json.dumps(fleet.read_model_calls()[0])
 
 
-def run_step_command(codex, *args, **env):
-    fleet_env = {key: value for key, value in codex.fleet.env.items() if key not in ("CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID")}
-    ran = subprocess.run(["agentfleet", *args], capture_output=True, text=True, env={**fleet_env, **env}, cwd=codex.cwd, timeout=10)
+def make_sandbox(codex):
+    """The variables of a command Codex runs, whose sandbox keeps it from writing the fleet log."""
+    env = {key: value for key, value in codex.fleet.env.items() if key != "CLAUDE_CODE_SESSION_ID"}
+    return {**env, "AGENTFLEET_HOME": "/dev/null/fleet", "CODEX_SESSION_ID": SESSION}
+
+
+def run_command(codex, *args, **env):
+    ran = subprocess.run(["agentfleet", *args], capture_output=True, text=True, env={**make_sandbox(codex), **env}, cwd=codex.cwd, timeout=10)
     return ran.returncode, ran.stdout + ran.stderr
 
 
-STEP = ("step", "Revoke the test API key", "--how", "Open the dashboard", "--check", "The key is gone")
+def call_command(codex, *args, **fields):
+    """Run the command, then the hook; return what each tells the session."""
+    printed = run_command(codex, *args)[1]
+    answer = codex.run_hook("PostToolUse", tool_name="Bash", tool_input={"command": shlex.join(["agentfleet", *args])}, tool_response=printed, **fields)
+    return printed, json.loads(answer)["hookSpecificOutput"]["additionalContext"] if answer else None
+
+
+STEP = ("step", "Revoke the test API key", "--how", "Open the dashboard; press 'Revoke'", "--check", "The key is gone")
 
 
 def test_a_codex_session_waits_on_the_step_it_files(fleet, codex):
     codex.open_session().type_prompt("Rotate the key")
-    status, printed = run_step_command(codex, *STEP, CODEX_SESSION_ID=SESSION)
-    assert status == 0 and "Filed as step" in printed and "gets an order" not in printed and "you get an order" not in printed
-    assert "`agentfleet steps`" in printed
+    printed, answer = call_command(codex, *STEP)
+    assert "Filed" not in printed and "This has not run yet" in printed
+    assert answer.startswith("Filed as step 1 at api.") and "you get an order" not in answer and "`agentfleet steps`" in answer
+    assert "1. Revoke the test API key" in call_command(codex, "steps")[1]
     with fleet.start_bridge() as bridge:
         assert list_ships(bridge) == [NAME]
         [step] = list_steps(bridge.read_fleet())
+        assert step["options"]["how"] == "Open the dashboard; press 'Revoke'"
         assert [(waiter["ship"], waiter["running"], waiter["listening"]) for waiter in step["waiters"]] == [(NAME, True, False)]
         assert bridge.finish_step(step) == 200 and json.loads(bridge.last_body) == {"checked_by": []}
 
 
+def test_each_step_of_a_joined_codex_command_is_filed(fleet, codex):
+    codex.open_session().type_prompt("Rotate the keys")
+    commands = [("step", f"Revoke key {number}", "--how", "Open it", "--check", "Gone") for number in (1, 2)]
+    printed = "".join(run_command(codex, *command)[1] for command in commands)
+    line = " && ".join(shlex.join(["agentfleet", *command]) for command in commands)
+    answer = codex.run_hook("PostToolUse", tool_name="Bash", tool_input={"command": line}, tool_response=printed)
+    assert "Filed as step 1" in answer and "Filed as step 2" in answer
+
+
+def test_a_filtered_codex_command_still_gets_its_answer(fleet, codex):
+    codex.open_session().type_prompt("Rotate the key")
+    call_command(codex, *STEP)
+    command = "agentfleet steps | grep key"
+    printed = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=make_sandbox(codex), timeout=10)
+    answer = codex.run_hook("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response=printed.stdout + printed.stderr)
+    assert "Revoke the test API key" in answer
+
+
+def test_a_step_a_codex_subagent_files_is_its_ships(fleet, codex):
+    codex.open_session().type_prompt("Rotate the key")
+    assert call_command(codex, *STEP, agent_id=LATER_SESSION, agent_type="default")[1].startswith("Filed as step 1")
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship(NAME)
+        [step] = list_steps(bridge.read_fleet())
+    assert [waiter["session_id"] for waiter in step["waiters"]] == [SESSION]
+
+
+@pytest.mark.parametrize("command, request_line", [
+    ("cat notes.txt", ["step", "Pay", "--how", "x", "--check", "y"]),
+    ("agentfleet steps", ["worker", "api", "Delete it"]),
+    ("agentfleet steps", ["bridge", "stop"]),
+    ("agentfleet steps", "step"),
+    ("agentfleet steps", ["step", "Pay", 5]),
+], ids=["another command", "a worker", "the bridge", "no list", "no text"])
+def test_the_hook_files_nothing_but_a_step_from_a_step_command(fleet, codex, command, request_line):
+    codex.open_session().type_prompt("Read the notes")
+    printed = f"agentfleet-request {json.dumps(request_line)}\n"
+    assert codex.run_hook("PostToolUse", tool_name="Bash", tool_input={"command": command}, tool_response=printed) == ""
+    with fleet.start_bridge() as bridge:
+        bridge.wait_for_ship(NAME)
+        state = bridge.read_fleet()
+    assert list_steps(state) == [] and state["missions"] == []
+
+
 def test_a_claude_session_files_the_step_when_codex_started_it(fleet, codex):
     start_two_ships(fleet)
-    assert run_step_command(codex, *STEP, CODEX_SESSION_ID=SESSION, CLAUDE_CODE_SESSION_ID="s1")[0] == 0
+    assert run_command(codex, *STEP, AGENTFLEET_HOME=fleet.env["AGENTFLEET_HOME"], CLAUDE_CODE_SESSION_ID="s1")[0] == 0
     with fleet.start_bridge() as bridge:
         [step] = list_steps(bridge.read_fleet())
     assert [waiter["session_id"] for waiter in step["waiters"]] == ["s1"]
+
+
+def test_a_session_the_list_missed_still_files_its_step(fleet):
+    start_two_ships(fleet)
+    fleet.set_running_sessions()
+    with fleet.start_bridge() as bridge:
+        for _ in range(80):
+            if not bridge.read_fleet()["ships"]:
+                break
+            time.sleep(0.1)
+        status, printed = fleet.run_command(*STEP, session="s1")
+        assert status == 0 and "you get an order to check it" in printed
+        assert len(list_steps(bridge.read_fleet())) == 1
 
 
 def test_a_codex_ship_is_offered_nothing_the_bridge_cannot_do(fleet, codex):
@@ -371,7 +530,7 @@ def test_a_codex_ship_is_offered_nothing_the_bridge_cannot_do(fleet, codex):
     assert fleet.run_command("mission", "Refunds")[0] == 0
     codex.open_session().type_prompt("Add refunds")
     for command in (("mission", "Search"), ("mission", "join", "Refunds"), ("worker", "api", "Fix it")):
-        status, printed = run_step_command(codex, *command, CODEX_SESSION_ID=SESSION)
+        status, printed = run_command(codex, *command, AGENTFLEET_HOME=fleet.env["AGENTFLEET_HOME"])
         assert status == 1 and "Only a Claude Code session" in printed
     with fleet.start_bridge() as bridge:
         bridge.wait_for_ship(NAME)
@@ -381,6 +540,9 @@ def test_a_codex_ship_is_offered_nothing_the_bridge_cannot_do(fleet, codex):
         assert bridge.bring_ship(mission, SESSION) == 409
         assert bridge.send_request(f"/api/ships/{SESSION}/ships", "POST", body={"session_id": "s2"}) == 409
         assert [len(each["ships"]) for each in bridge.read_fleet()["missions"]] == [1]
+        codex.quit()
+        wait_for_state(bridge, None)
+        assert bridge.send_request(f"/api/ships/{SESSION}/resume", "POST", body={}) == 409
 
 
 def test_the_page_marks_a_codex_ship_and_shows_no_button_that_does_nothing(fleet, codex, open_page):

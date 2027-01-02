@@ -305,8 +305,8 @@ A Codex session you open in a terminal is a ship marked "Codex" on the strip, it
 | The ship, from when Codex opens | The lock file Codex holds for each open session in `~/.codex/thread-writer-locks/`; `lsof` names the process that holds it | Codex closes or crashes, which frees the lock |
 | Under way or standing by | The last turn in the session's transcript under `~/.codex/sessions/`, and the hooks | The turn ends, also on Esc or an API error |
 | Its latest reply, as a report | The `Stop` hook | As any report |
-| A permission hail with "Answer it in the terminal" | The `PermissionRequest` hook | The command runs, you press Esc, or the turn ends |
-| The step it filed, with the ship as waiting | `agentfleet step` | As any step |
+| A permission hail with "Answer it in the terminal" | The `PermissionRequest` hook | The command runs, you press Esc, or the turn ends; a subagent's, when the subagent stops |
+| The step it filed, with the ship as waiting | `agentfleet step`, which Codex's sandbox keeps from the fleet log: it prints the request, and the `PostToolUse` hook files it and tells the session the step's number | As any step |
 
 - **The lock file is internal to Codex,** so a new version can change it. While the bridge can't read the lock files, ships stay as they are rather than vanish; if Codex stops writing them, its ships leave.
 - **Scripted `codex exec` runs stay off,** and so do subagents. The first line of a transcript says where a session came from (`source`): `exec` and a subagent's are left out, and every other source is a ship. A session has no transcript before its first prompt, so until then it counts as a terminal session when its process has a terminal and its lock is at least two seconds old.
@@ -363,8 +363,9 @@ The hooks keep asking while the bridge is down, so a picker, a permission prompt
 - **A text question in another form is a report,** for example one in the middle of the message or one whose last paragraph has no "?" at its end, and it isn't sent back.
 - **A repeated question gets past the check** when it is worded entirely differently from the open one, or when the earlier one is already answered. A background agent's question always goes through.
 - **A Codex session only shows and files steps.** It takes no orders, its approvals are answered in the terminal, it can't be on a mission, and nobody tells it when you did its step: it has to look with `agentfleet steps`.
-- **Until you trust the hooks in Codex,** its sessions show as working or standing by, with their conversation, but without reports, approvals or pull requests.
-- **A `codex exec` run that files a step** shows as a ship until the bridge's next check, a few seconds later.
+- **Until you trust the hooks in Codex,** its sessions show as working or standing by, with their conversation, but without reports, approvals or pull requests, and they can't file steps.
+- **A Codex session counts by how it was first started.** One that `codex exec` started stays off when you resume it in a terminal, and one you started in a terminal shows while `codex exec resume` runs it.
+- **A `codex exec` run can't file a step:** the command tells it to put the step in its reply.
 - **A session started before `setup` registered `fleet-log.py`** shows as a ship that is only under way or standing by; its conversation works.
 - **A prefixed command isn't recognized as creating a PR,** for example `timeout 30 gh pr create`.
 - **A bare `#N` in a report counts as the ship's pull request with that number,** whichever repo was meant, so the report is read when that one merges.

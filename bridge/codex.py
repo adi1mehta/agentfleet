@@ -10,6 +10,10 @@ import time
 import transcript
 
 NEW_LOCK_SECONDS = 2
+STEP_COMMAND = re.compile(r"\s*(?:\S*/)?agentfleet\s+steps?\b")
+REQUEST_MARK = "agentfleet-request "
+TURN_RECORDS = ("task_started", "task_complete", "turn_aborted")
+TURN_LINE = re.compile(rb'"type":\s*"(?:turn_context|task_started|task_complete|turn_aborted)"')
 
 
 def find_codex_home():
@@ -23,14 +27,20 @@ def list_sessions():
         return None
     sessions, used_at, terminals = [], {}, {}
     for session_id, (pid, locked_at) in holders.items():
-        path = find_transcript(session_id)
+        path, running, folder = find_transcript(session_id), False, None
         opened = read_origin(path) if path else read_terminal(pid, locked_at)
         if not opened or not check_ship_source(opened["source"]):
             continue
-        used_at[session_id] = max(locked_at, os.path.getmtime(path)) if path else locked_at
+        used_at[session_id] = locked_at
+        if path:
+            try:
+                used_at[session_id] = max(locked_at, os.path.getmtime(path))
+                running, folder = read_turn(path, since=locked_at)
+            except OSError:
+                return None
         session = {
-            "session_id": session_id, "cwd": opened["cwd"], "name": name_session(session_id), "session_kind": "interactive",
-            "status": "working" if path and check_turn_running(path) else "idle", "parked": False,
+            "session_id": session_id, "cwd": folder or opened["cwd"], "name": name_session(session_id), "session_kind": "interactive",
+            "status": "working" if running else "idle", "parked": False,
         }
         if opened["source"] == "cli":
             terminals.setdefault(pid, []).append(session)
@@ -47,7 +57,7 @@ def read_lock_holders():
         paths = [os.path.join(folder, name) for name in os.listdir(folder) if re.fullmatch(r"[\w-]+\.lock", name)]
         if not paths:  # Without a path, lsof lists every open file on the machine.
             return {}
-        listed = subprocess.run(["lsof", "-F", "pn", "--", *paths], capture_output=True, text=True, timeout=10)
+        listed = subprocess.run(["lsof", "-w", "-F", "pn", "--", *paths], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if listed.stderr and not listed.stdout:
@@ -107,7 +117,7 @@ def find_transcript(session_id):
     if not re.fullmatch(r"[\w-]+", session_id):
         return None
     found = glob.glob(os.path.join(glob.escape(find_codex_home()), "sessions", "*", "*", "*", f"rollout-*-{session_id}.jsonl"))
-    return max(found, key=os.path.getmtime, default=None)
+    return max(found, default=None)
 
 
 def read_event(event):
@@ -116,14 +126,37 @@ def read_event(event):
     origin = read_origin(find_transcript(event["session_id"]) or "")
     if not origin or not check_ship_source(origin["source"]):
         return None
+    if event.get("agent_id") and name in ("Interrupt", "SubagentStop"):
+        return {**event, "hook_event_name": "SubagentStop"}
     if event.get("agent_id") and name not in ("PreToolUse", "PermissionRequest", "PostToolUse"):
         return None
     if name == "Interrupt":
         return {**event, "hook_event_name": "Stop", "background_tasks": []}
-    if name == "PermissionRequest":
+    if name == "PermissionRequest" and event.get("tool_name") == "Bash":
         # Only this event has the reason Codex gives, and the call is matched to its `PostToolUse` by its input.
         return {**event, "tool_input": {key: value for key, value in (event.get("tool_input") or {}).items() if key != "description"}}
     return event
+
+
+def write_step_request(arguments):
+    """What a step command prints in Codex, whose sandbox keeps it from the fleet log; the hook files the step and answers."""
+    return (f"{REQUEST_MARK}{json.dumps(arguments)}\nThis has not run yet: agentfleet's hook runs it now, and its answer comes beside this output. "
+            "Without an answer, it did not run: give the step to the user in your reply.")
+
+
+def read_step_requests(event):
+    """The arguments of each step command a session ran. They are the session's words: nothing else in its output counts."""
+    command, requests = (event.get("tool_input") or {}).get("command"), []
+    if event["hook_event_name"] != "PostToolUse" or not isinstance(command, str) or not STEP_COMMAND.match(command):
+        return []
+    for line in str(event.get("tool_response")).splitlines():
+        try:
+            arguments = json.loads(line.removeprefix(REQUEST_MARK)) if line.startswith(REQUEST_MARK) else None
+        except ValueError:
+            continue
+        if isinstance(arguments, list) and all(isinstance(word, str) for word in arguments) and arguments[:1] in (["step"], ["steps"]):
+            requests.append(arguments)
+    return requests
 
 
 def read_tail(path):
@@ -131,13 +164,38 @@ def read_tail(path):
     return [record for _, record in transcript.read_records(path, max(0, end - transcript.TAIL_BYTES), end)]
 
 
+def read_turn(path, since=0):
+    """Whether the last turn goes on, and the folder it works in, from as far back as its start.
+
+    An API error ends a turn without a hook, and a crash leaves one open from before the lock was taken."""
+    size, span, turn, folder = os.path.getsize(path), transcript.TAIL_BYTES, None, None
+    while True:
+        start = max(0, size - span)
+        with open(path, "rb") as rollout:
+            rollout.seek(start)
+            lines = [line for line in rollout.read(size - start).split(b"\n") if TURN_LINE.search(line)]
+        for line in lines:
+            try:
+                record = json.loads(line)
+                payload = record["payload"]
+                if record["type"] == "turn_context":
+                    folder = payload.get("cwd") or folder
+                elif payload["type"] in TURN_RECORDS:
+                    turn = record
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if turn and folder or not start:
+            break
+        span *= 4
+    # Codex cuts the time to whole milliseconds, and the lock file has the full one.
+    running = turn and turn["payload"]["type"] == "task_started" and (transcript.read_moment(turn.get("timestamp")) or 0) + 0.001 > since
+    return bool(running), folder
+
+
 def check_turn_running(path):
-    """Whether the last turn goes on; an API error ends one without a hook."""
     try:
-        kinds = [record["payload"].get("type") for record in read_tail(path) if record.get("type") == "event_msg"]
-        return next((kind == "task_started" for kind in reversed(kinds) if kind in ("task_started", "task_complete", "turn_aborted")),
-                    os.path.getsize(path) > transcript.TAIL_BYTES)
-    except (OSError, KeyError, AttributeError):
+        return read_turn(path)[0]
+    except (OSError, TypeError):
         return False
 
 

@@ -508,6 +508,13 @@ def clear_prompts(db, session_id, running_agents=None):
     ])
 
 
+def clear_agent_prompts(db, session_id, agent_id):
+    rows = db.execute(
+        "SELECT id FROM entries WHERE session_id = ? AND agent_id = ? AND kind = 'permission' AND resolved_at IS NULL", (session_id, agent_id)
+    ).fetchall()
+    clear_messages(db, [row["id"] for row in rows])
+
+
 def start_ship_turn(db, session_id):
     reply = read_sent_back(db, session_id)
     if reply:
