@@ -7,8 +7,9 @@ const listPlanWindows = agent => listCurrentWindows(agent).filter(({ model }) =>
 const listUsedUp = windows => windows.filter(({ used_percent: used }) => used >= 100);
 
 function formatMoment(seconds) {
-  const time = new Date(seconds * 1000), today = time.toDateString() === new Date().toDateString();
-  return time.toLocaleString("en-US", { ...(today ? {} : { weekday: "short" }), hour: "numeric", minute: "2-digit" }).replace(",", "");
+  const time = new Date(seconds * 1000), today = time.toDateString() === new Date().toDateString(), near = Math.abs(time - Date.now()) < 6 * 86_400_000;
+  const day = today ? {} : near ? { weekday: "short" } : { month: "short", day: "numeric" };
+  return time.toLocaleString("en-US", { ...day, hour: "numeric", minute: "2-digit" }).replace(",", "");
 }
 
 function describeReset(windows) {
@@ -86,8 +87,11 @@ async function saveCloneFolder(typed) {
   Object.assign(settings, { typed, notice: "" });
   const response = await callBridge("/api/settings/clone-folder", { folder: typed }).catch(() => null);
   if (!response?.ok) settings.notice = response ? await response.text() : "The bridge didn't answer, so nothing was saved.";
-  Object.assign(settings, { saved: Boolean(response?.ok), ...(response?.ok && { typed: null }) });
-  await refreshBridge();
+  settings.saved = Boolean(response?.ok);
+  // What you typed since stays in the field.
+  if (settings.saved && settings.typed === typed) settings.typed = null;
+  drawBridge();
+  if (settings.saved) await refreshBridge();
 }
 
 function drawCloneFolder(parent) {
@@ -123,7 +127,7 @@ function drawSettings() {
   if (!shown) return;
   // What you type is left out, so a letter never draws the field again.
   const { notice, saved } = view.settings;
-  redrawElement("settings", [fleet.agents.map(agent => [agent.name, agent.problem, agent.read_at, agent.windows, describeAgentStatus(agent)]), fleet.clone_folder, notice, saved, view.settings.opened], container => {
+  redrawElement("settings", [fleet.agents.map(agent => [agent.name, agent.problem, agent.read_at, listCurrentWindows(agent), describeAgentStatus(agent)]), fleet.clone_folder, notice, saved, view.settings.opened], container => {
     const bar = makeElement("div", { class: "settings-bar" }, container);
     makeElement("h2", { text: "Settings" }, bar);
     makeButton("Close", () => showSettings(false), { "data-field": "close-settings" }, bar);
@@ -134,6 +138,8 @@ function drawSettings() {
 }
 
 function showSettings(shown) {
+  if (shown && view.settings) return;
   view.settings = shown ? { typed: null, notice: "", saved: false, opened: Date.now() } : null;
   drawBridge();
+  if (!shown) refreshConversation().then(loadEarlierLines);
 }

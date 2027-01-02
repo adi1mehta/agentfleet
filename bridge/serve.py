@@ -1283,6 +1283,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         db = fleet_log.open_log()
         with db:
             error = fleet_log.save_clone_folder(db, folder.strip())
+        if not error:
+            # Now rather than at the next check, or a start meanwhile would clone a repo the folder already holds.
+            repos.refresh_clones(db)
         db.close()
         self.send_body(409 if error else 200, "text/plain", (error or "saved").encode())
 

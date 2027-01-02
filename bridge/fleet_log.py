@@ -1971,12 +1971,16 @@ def read_clone_folder(db):
 
 
 def save_clone_folder(db, typed):
-    """Save the folder you typed, or return why not; it can be one that doesn't exist yet."""
-    if not typed.startswith(("/", "~/")):
+    """Save the folder you typed, or return why not; it can be one the first clone makes."""
+    if not (typed == "~" or typed.startswith(("/", "~/"))) or not typed.isprintable():
         return "Start the folder with / or ~/, such as ~/code."
-    folder = os.path.normpath(os.path.expanduser(typed))
-    if os.path.lexists(folder) and not os.path.isdir(folder):
-        return f"{typed} is a file, not a folder."
+    folder = nearest = os.path.normpath(os.path.expanduser(typed))
+    while not os.path.lexists(nearest):
+        nearest = os.path.dirname(nearest)
+    if not os.path.isdir(nearest) or not os.access(nearest, os.W_OK | os.X_OK):
+        return f"The bridge can't make clones there: {shorten_path(nearest)} isn't a folder it can write to."
+    # A link, or another case on a Mac's disk, would list each clone there twice.
+    folder = next((parent for parent, _ in count_clone_parents(db) if os.path.isdir(folder) and os.path.isdir(parent) and os.path.samefile(parent, folder)), folder)
     db.execute("INSERT OR REPLACE INTO settings (name, value) VALUES ('clone_folder', ?)", (folder,))
     return None
 

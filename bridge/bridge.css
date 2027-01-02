@@ -319,7 +319,8 @@ main[data-talking] #reader { overflow: hidden; }
 .sign-in code, .folder-example code { padding: 5px 8px; background: var(--bg); font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
 .folder-line { display: flex; gap: 8px; }
 .folder-line input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border: 3px solid var(--edge); border-radius: 0; background: var(--bg); }
-#settings .folder-line button { min-height: 44px; border-color: var(--text); background: var(--text); color: var(--bg); }
+#settings .folder-line button { min-height: 44px; border-color: var(--text); color: var(--bg); }
+#settings .folder-line button, #settings .folder-line button:hover:not(:disabled) { background: var(--text); }
 .folders { display: flex; flex-wrap: wrap; gap: 8px; }
 .folders button small { font-weight: 400; color: var(--muted); }
 

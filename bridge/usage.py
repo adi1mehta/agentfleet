@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 import traceback
+from contextlib import suppress
 from datetime import datetime
 
 import briefings
@@ -24,12 +25,14 @@ class UsageError(Exception):
 
 
 def build_window(minutes, used_percent, resets_at, model=None):
-    return {"minutes": int(minutes), "used_percent": round(used_percent), "resets_at": resets_at, "model": model}
+    return {"minutes": int(minutes), "used_percent": int(used_percent), "resets_at": resets_at, "model": model}
 
 
 def run_claude(*args):
     # In the briefings' folder, whose sessions the bridge never lists as ships.
-    return subprocess.run(["claude", *args], cwd=briefings.find_briefing_home(), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ANSWER_SECONDS)
+    home = briefings.find_briefing_home()
+    os.makedirs(home, exist_ok=True)
+    return subprocess.run(["claude", *args], cwd=home, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ANSWER_SECONDS)
 
 
 def read_claude_usage():
@@ -65,14 +68,19 @@ def read_codex_usage():
             ask_codex(server, 1, "initialize", {"clientInfo": {"name": "agentfleet", "version": "1"}})
             server.stdin.write('{"method": "initialized"}\n')
             answer = ask_codex(server, 2, "account/rateLimits/read")
-            server.stdin.close()
-            server.wait()
         finally:
+            with suppress(OSError):
+                server.stdin.close()
+            # Still under the timer, for a program that doesn't end.
+            server.wait()
             timer.cancel()
     if "error" in answer:
         raise UsageError(SIGNED_OUT if "codex account authentication required" in answer["error"]["message"] else NO_ANSWER)
     limits = answer["result"]["rateLimits"]
-    return [build_window(limit["windowDurationMins"], limit["usedPercent"], limit.get("resetsAt")) for limit in (limits["primary"], limits["secondary"]) if limit]
+    return [
+        build_window(limit["windowDurationMins"], limit["usedPercent"], limit.get("resetsAt"))
+        for limit in (limits["primary"], limits["secondary"]) if limit and limit.get("windowDurationMins")
+    ]
 
 
 READERS = {"Claude": read_claude_usage, "Codex": read_codex_usage}
@@ -92,7 +100,6 @@ def read_usage(agent):
 
 
 def read_usage_forever():
-    os.makedirs(briefings.find_briefing_home(), exist_ok=True)
     while True:
         for agent in READERS:
             try:

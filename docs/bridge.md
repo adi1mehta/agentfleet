@@ -188,7 +188,7 @@ The gear to the right of New mission opens settings in place of the mission. Clo
 | "Fable's own weekly limit is used up" | Agents | A limit that covers one model. It shows only once it is used up, and the agent doesn't count as out |
 | "Signed out", with the command to sign in | Agents | The agent answered before and now says nobody is signed in. One that never answered says "Not signed in yet" |
 | "Usage not read" or "Not found" | Agents | The program answered without usage, such as for an API key, or isn't on the bridge's `PATH` |
-| You type a folder and press Save, or click one that holds clones now | Clone folder | Every repo a mission needs that isn't on this Mac is cloned there from then on. Clones you have stay where they are. It starts with `/` or `~/`, and a folder that doesn't exist yet is made at the first clone. Until you save one, it is the folder that holds most of your clones, else `~/projects` |
+| You type a folder and press Save, or click one that holds clones now | Clone folder | Every repo a mission needs that isn't on this Mac is cloned there from then on. Clones you have stay where they are. It starts with `/` or `~/`, a folder that doesn't exist yet is made at the first clone, and one the bridge can't write to is refused. A start whose clone failed keeps the folder it had, also at Try again. Until you save one, it is the folder that holds most of your clones, else `~/projects` |
 
 Under the title, the main page names an agent only when a limit is at least 75% used ("Claude 88% used"), when it is out, or when you signed out of it. Clicking that opens settings. The bridge reads usage when it starts and every 5 minutes, which uses none of the plan.
 

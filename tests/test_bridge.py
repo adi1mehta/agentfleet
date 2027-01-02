@@ -25,6 +25,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "bridge"))
 import fleet_log  # noqa: E402
 import transcript  # noqa: E402
+import usage  # noqa: E402
 
 HOOK = REPO / "hooks" / "fleet-log.py"
 ANSWER_HOOK = REPO / "hooks" / "wait-for-bridge-answer.py"
@@ -10862,3 +10863,145 @@ def test_a_report_that_arrives_while_settings_are_open_stays_unread(fleet, open_
         open_mission(page, "search")
         fleet.wait_for_check()
         assert "Split payments work." in [message["text"] for message in bridge.read_fleet()["messages"]]
+
+
+def wait_until(check, message):
+    deadline = time.time() + 10
+    while not check():
+        assert time.time() < deadline, message
+        time.sleep(0.05)
+
+
+def test_settings_over_a_conversation_never_load_all_of_it(fleet, open_page):
+    fleet.set_running_sessions(("s1", "checkout", "/work/projects/api", "idle"))
+    fleet.write_transcript(*[write_prompt(f"Prompt {number}\n" + "More detail. " * 800) for number in range(400)])
+    held, earlier = [], []
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        page.on("request", lambda request: earlier.append(request.url) if "before=" in request.url else None)
+        page.route("**/api/ships/s1/messages*", held.append)
+        page.locator("#strip").get_by_role("button", name=re.compile("checkout.*", re.DOTALL)).last.click()
+        for _ in range(50):
+            page.wait_for_timeout(50)
+            if held:
+                break
+        settings = open_settings(page)
+        for route in held:
+            route.continue_()
+        page.unroute("**/api/ships/s1/messages*")
+        page.wait_for_timeout(2500)
+        assert earlier == []
+        settings.get_by_role("button", name="Close").click()
+        expect_text(page.locator("#conversation"), "Prompt 399")
+        assert page.locator("#scroll").evaluate("scroll => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 60")
+        fleet.write_transcript(*[write_prompt(f"Later {number}") for number in range(20)])
+        expect_text(page.locator("#conversation"), "Later 19")
+        open_settings(page)
+        fleet.write_transcript(*[write_prompt(f"Hidden {number}") for number in range(20)])
+        page.wait_for_timeout(2500)
+        settings.get_by_role("button", name="Close").click()
+        expect_text(page.locator("#conversation"), "Hidden 19")
+        assert page.locator("#scroll").evaluate("scroll => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 60")
+
+
+def test_your_home_folder_can_hold_the_clones(fleet, open_page):
+    fleet.env["HOME"] = str(fleet.tmp_path)
+    fleet.clone_repo("web", folder=fleet.tmp_path / "web")
+    fleet.send_hook(build_event("SessionStart", session="old1", cwd=str(fleet.tmp_path / "web")))
+    fleet.list_on_github("acme/mobile")
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        settings = open_settings(page)
+        settings.get_by_role("button", name="~ 1 repo").click()
+        expect_text(settings, "Saved.")
+        assert list_known_repos(bridge)[-1] == ("acme/mobile", str(fleet.tmp_path / "mobile"), False)
+        settings.get_by_role("textbox", name="Clone folder").fill("~/code")
+        save = settings.get_by_role("button", name="Save")
+        save.hover()
+        assert save.evaluate("button => getComputedStyle(button).backgroundColor") == "rgb(238, 243, 255)"
+
+
+def test_a_folder_the_bridge_could_never_make_is_refused(fleet):
+    fleet.env["HOME"] = str(fleet.tmp_path)
+    (fleet.tmp_path / "notes.txt").touch()
+    (fleet.tmp_path / "locked").mkdir(mode=0o500)
+    with fleet.start_bridge() as bridge:
+        for folder in ("~/notes.txt/code", "~/locked/code", "~/locked", "/tmp/a\0b", "", "~someone/code"):
+            assert bridge.save_clone_folder(folder) == 409, folder
+        assert bridge.read_fleet()["clone_folder"]["folder"] == "~/projects"
+        assert bridge.save_clone_folder("~/new/deep/code") == 200
+
+
+def test_another_spelling_of_a_folder_is_the_same_folder(fleet):
+    fleet.env["HOME"] = str(fleet.tmp_path)
+    fleet.open_repo("web", "old1")
+    (fleet.tmp_path / "link").symlink_to(fleet.tmp_path / "projects")
+    spellings = ["~/link"] + (["~/PROJECTS"] if (fleet.tmp_path / "PROJECTS").exists() else [])
+    with fleet.start_bridge() as bridge:
+        for spelling in spellings:
+            assert bridge.save_clone_folder(spelling) == 200
+            fleet.wait_for_check()
+            assert bridge.read_fleet()["clone_folder"] == {"folder": "~/projects", "exists": True, "parents": [{"folder": "~/projects", "clones": 1}]}
+
+
+def test_clones_in_a_folder_you_save_count_at_once(fleet):
+    fleet.env["FAKE_CLAUDE_SECONDS"] = "3"
+    shop = fleet.clone_repo("shop", "https://github.com/zed/shop.git", fleet.tmp_path / "code" / "shop")
+    fleet.list_on_github("zed/shop")
+    with fleet.start_bridge() as bridge:
+        assert list_known_repos(bridge)[0][2] is False
+        assert bridge.save_clone_folder(str(shop.parent)) == 200
+        assert list_known_repos(bridge) == [("zed/shop", str(shop), True)]
+
+
+def test_a_limit_that_resets_while_settings_are_open_leaves_the_page(fleet, open_page):
+    soon = datetime.fromtimestamp(time.time() + 7, timezone.utc).isoformat()
+    usage = build_claude_usage(91, 40)
+    usage["rate_limits"]["limits"][0]["resets_at"] = soon
+    fleet.set_usage(claude=usage)
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        bridge.read_agents()
+        claude = find_agent(open_settings(page), "Claude")
+        expect_text(claude, "91% used")
+        page.wait_for_timeout(max(0, (datetime.fromisoformat(soon).timestamp() - time.time()) * 1000) + 2500)
+        assert "91%" not in claude.inner_text() and "40% used" in claude.inner_text()
+
+
+def test_saving_the_folder_keeps_what_you_type_and_says_when_it_failed(fleet, open_page):
+    fleet.env["HOME"] = str(fleet.tmp_path)
+    fleet.set_usage(claude=build_claude_usage(80, 40))
+    with fleet.start_bridge(paired=False) as bridge, open_page(bridge) as page:
+        pair_api(bridge, page)
+        settings = open_settings(page)
+        field = settings.get_by_role("textbox", name="Clone folder")
+        field.fill("~/draft")
+        page.locator("#agent-mentions").click()
+        assert field.input_value() == "~/draft"
+        held = []
+        page.route("**/api/settings/clone-folder", held.append)
+        field.fill("~/code")
+        field.press("Enter")
+        field.press_sequentially("/mine")
+        held[0].continue_()
+        page.unroute("**/api/settings/clone-folder")
+        wait_until(lambda: bridge.read_fleet()["clone_folder"]["folder"] == "~/code", "the folder was never saved")
+        page.wait_for_timeout(500)
+        assert field.input_value() == "~/code/mine"
+        bridge.stop()
+        field.press("Enter")
+        expect_text(settings, "The bridge didn't answer, so nothing was saved.")
+
+
+def test_one_bad_answer_never_stops_the_usage_reads(fleet, monkeypatch):
+    for name, value in fleet.env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(usage, "ANSWER_SECONDS", 1)
+    # The folder the read runs in can be deleted while the bridge runs.
+    assert usage.read_usage("Claude")[0]
+    limits = build_codex_usage(99.6, 7)
+    fleet.set_usage(codex={**limits, "secondary": {**limits["secondary"], "windowDurationMins": None}})
+    [window] = usage.read_usage("Codex")[0]
+    assert window["used_percent"] == 99
+    (fleet.bin_dir / "codex").write_text(f"#!{sys.executable}\nimport time\nprint('warming up', flush=True)\ntime.sleep(60)\n")
+    with ThreadPoolExecutor() as pool:
+        assert pool.submit(usage.read_usage, "Codex").result(timeout=10) == (None, "no answer")
