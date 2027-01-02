@@ -18,10 +18,10 @@ cd agentfleet
 Run either `setup` line, or both. Your sessions load the files in this clone, so keep it where you cloned it.
 
 - **Claude Code:** `~/.claude/CLAUDE.md`, `linear.md`, `rules/`, the hooks and the skills become links into the clone, and the hooks are registered in `~/.claude/settings.json` if they aren't already. The `agentfleet` command is linked into `~/.local/bin`, with a permission rule so sessions run it without asking.
-- **Codex:** `~/.codex/AGENTS.md` is written from the prime directives plus your captain's log, and the skills are linked into `~/.codex/skills/`. The path rules, `linear.md` and the hooks are Claude Code only.
+- **Codex:** `~/.codex/AGENTS.md` is written from the prime directives plus your captain's log, and the skills are linked into `~/.codex/skills/`. Each path rule and `linear.md` is written there as a skill of its own, such as `agentfleet-rules-python`, because Codex can't load instructions by file path. The hooks are Claude Code only.
 - **What it replaces:** each file it swaps out is moved to `~/.agentfleet/backups/<time>/`. Running `setup` again changes nothing.
 
-To update, `git pull` in the clone, then run `agentfleet bridge restart`. It also runs `setup` for each host this clone is set up for, which installs new hooks, skills and permissions and refreshes Codex's `AGENTS.md`, a copy, and prints what changed. Without the bridge, run your `setup` lines again. To undo, delete the links and move the files back from `~/.agentfleet/backups/`; the hooks `setup` registered in `~/.claude/settings.json` then do nothing until you remove them.
+To update, `git pull` in the clone, then run `agentfleet bridge restart`. It also runs `setup` for each host this clone is set up for, which installs new hooks, skills and permissions and refreshes Codex's copies, `AGENTS.md` and the rule skills, and prints what changed. Without the bridge, run your `setup` lines again. To undo, delete the links and Codex's `agentfleet-linear` and `agentfleet-rules-*` skills, and move the files back from `~/.agentfleet/backups/`; the hooks `setup` registered in `~/.claude/settings.json` then do nothing until you remove them.
 
 ## Bridge
 
@@ -38,7 +38,7 @@ It runs on its own, so closing the terminal or ending the session that started i
 | File | When a session reads it |
 |---|---|
 | `prime-directives/AGENTS.md` | Every session, from the start |
-| `prime-directives/rules/*.md` | When the session touches a file matching the rule's `paths:` list |
+| `prime-directives/rules/*.md` | When the session touches a file matching the rule's `paths:` list; Codex picks the rule's skill by its description, which names those paths |
 | `prime-directives/linear.md` | Before filing, updating or closing a Linear issue, or starting work from one |
 
 Examples in them are neutral. Your own repo names, teammates and real examples go in your captain's log, `~/.agentfleet/captains-log.md`. It stays on your machine with its own git history: Claude Code loads it through the last line of `AGENTS.md`, and `setup --host codex` appends it to Codex's `AGENTS.md`.
