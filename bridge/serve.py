@@ -159,8 +159,14 @@ def refresh_ships(db, runtime):
     for session in sessions:
         if session["session_id"] in seen or briefings.check_own_session(session["cwd"]):
             continue
+        if session.pop("finished"):
+            # Most are long done: only one on an open mission that the bridge didn't stop is still a ship.
+            if not fleet_log.check_ship_kept(db, session["session_id"]):
+                continue
+            fleet_log.park_ship(db, session["session_id"])
+        else:
+            fleet_log.save_ship(db, runtime=runtime, **session)
         seen.add(session["session_id"])
-        fleet_log.save_ship(db, runtime=runtime, **session)
     for row in db.execute("SELECT session_id FROM ships WHERE runtime = ? AND status != 'left'", (runtime,)).fetchall():
         if row["session_id"] not in seen:
             fleet_log.mark_ship_left(db, row["session_id"])
@@ -475,7 +481,7 @@ def resume_session(session_id):
             return "The bridge can't start a Codex session. Resume it in a terminal."
         sessions = runtime.list_sessions()
         # One read of the list can miss a running session, and resuming one that runs starts a copy off its mission.
-        if not ship or ship["status"] != "left" or sessions is None or any(session["session_id"] == session_id for session in sessions):
+        if not ship or ship["status"] != "left" or sessions is None or any(session["session_id"] == session_id and not session["finished"] for session in sessions):
             return "It runs, or the bridge can't tell whether it does."
         error = runtime.resume_session(session_id, ship["name"], transcript.RESUME_PROMPT)
         if not error:

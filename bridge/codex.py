@@ -40,7 +40,7 @@ def list_sessions():
                 return None
         session = {
             "session_id": session_id, "cwd": folder or opened["cwd"], "name": name_session(session_id), "session_kind": "interactive",
-            "status": "working" if running else "idle", "parked": False,
+            "status": "working" if running else "idle", "parked": False, "finished": False,
         }
         if opened["source"] == "cli":
             terminals.setdefault(pid, []).append(session)

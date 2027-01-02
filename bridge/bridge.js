@@ -127,9 +127,10 @@ function matchMission(entry) {
 function describeMissionLine(entry) {
   const ships = entry.ships.map(findShip).filter(Boolean), repos = [...new Set(ships.map(ship => ship.repo))];
   if (entry.key === STEPS_KEY) return "No running session waits on these steps.";
-  if (entry.key === ENDED_KEY) return `${describeMissionCount(entry.ended.length)} ended or went quiet. Open one to resume its ships.`;
+  if (entry.key === ENDED_KEY) return `${describeMissionCount(entry.ended.length)} ended. Open one to resume its ships.`;
   if (entry.mission?.starting) return entry.mission.error ? "Its lead didn't start." : `Starting at ${listNames(entry.mission.repos)}.`;
   if (!entry.mission) return `One ${ships[0].runtime === "codex" ? "Codex " : ""}session at ${ships[0].repo}. ${STATES[ships[0].state]}.`;
+  if (!ships.length) return "No ship runs. Resume one to go on, or end the mission.";
   const lead = findShip(entry.lead)?.name;
   return `${lead ? `Led by ${lead}, ` : ""}${ships.length} ${ships.length === 1 ? "ship" : "ships"} at ${listNames(repos)}.`;
 }
@@ -382,7 +383,7 @@ function describeQuietTime(seconds) {
   return time.toLocaleString([], { ...day, hour: "numeric", minute: "2-digit" });
 }
 
-const describeEndedMission = mission => `${mission.ended.length} ${mission.ended.length === 1 ? "ship" : "ships"}, ${mission.open || mission.lone ? "quiet since" : "ended at"} ${describeQuietTime(mission.ended_at)}.`;
+const describeEndedMission = mission => `${mission.ended.length} ${mission.ended.length === 1 ? "ship" : "ships"}, ${mission.lone ? "quiet since" : "ended at"} ${describeQuietTime(mission.ended_at)}.`;
 
 function drawInbox() {
   findElement("search").hidden = !fleet.paired;
@@ -573,15 +574,13 @@ const listEndedReports = mission => fleet.messages.filter(message => message.kin
 
 function drawEndedMissionPage(entry, page) {
   const mission = entry.ended.find(({ id }) => id === view.ended) || entry.ended[0];
-  makeElement("p", { class: "kicker", text: mission.lone ? "Mission of one, ended" : mission.open ? "Mission, every ship stopped" : "Mission, ended" }, page);
+  makeElement("p", { class: "kicker", text: mission.lone ? "Mission of one, ended" : "Mission, ended" }, page);
   makeElement("h2", { text: mission.name }, page);
   const resume = mission.lone ? "Resume starts it again with its conversation, and Dismiss takes it off this list."
-    : mission.open ? "Resume on a ship starts it again with its conversation, and End mission ends the mission."
     : mission.ended.some(ship => ship.terminal !== "open") ? "Resume on a ship starts it again in the background with its conversation, and opens the mission again." : "";
   const terminals = mission.ended.some(ship => ship.terminal === "open")
     ? "Read where each session still open in a terminal says its part stands, then close its terminal with /exit; claude --resume in its folder brings it back." : "";
   makeElement("p", { class: "hint", text: [describeEndedMission(mission), resume, terminals].filter(Boolean).join(" ") }, page);
-  if (mission.open) makeButton("End mission", () => endMission(mission), { "data-field": "end-mission" }, makeElement("div", { class: "actions" }, page));
   drawEndedShips({ lead: mission.lead, mission }, page);
   drawMissionReports({ messages: listEndedReports(mission) }, page);
 }
