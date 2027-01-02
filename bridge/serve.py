@@ -25,11 +25,12 @@ import fleet_log
 import repos
 import runtimes
 import transcript
+import usage
 
 FOLDER = os.path.dirname(os.path.realpath(__file__))
 PAGE_FILES = (
     "index.html", "bridge.css", "page.js", "strip.js", "messages.js", "pull-requests.js", "conversation.js", "orders.js", "repo-picker.js", "new-mission.js", "add-ship.js",
-    "bridge.js", "vendor/marked.umd.js", "vendor/purify.min.js",
+    "settings.js", "bridge.js", "vendor/marked.umd.js", "vendor/purify.min.js",
     "vendor/fonts/jersey-15-400.woff2", "vendor/fonts/atkinson-hyperlegible-400.woff2", "vendor/fonts/atkinson-hyperlegible-700.woff2",
     "art/sky.png", "art/ships.png", "art/icons.png",
 )
@@ -862,6 +863,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             state.update(messages=[], step_pull_requests=[], unlisted_pull_requests=[], orders=[], briefings=[], missions=[], ended_missions=[], checklists=[])
             self.send_json(200, state)
             return
+        db = fleet_log.open_log()
+        state.update(agents=usage.list_agents(db), clone_folder=fleet_log.describe_clone_folder(db))
+        db.close()
         waits = self.server.desk.list_entry_waits()
         for message in state["messages"]:
             wait = waits.get(message["id"])
@@ -950,6 +954,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_body(status, "text/plain", b"ok" if status == 200 else b"not waiting")
         elif self.path == "/api/missions":
             self.start_mission(body)
+        elif self.path == "/api/settings/clone-folder":
+            self.save_clone_folder(body.get("folder"))
         elif self.path == "/api/attachments":
             path = save_attachment(body.get("type"), body.get("data"))
             self.send_json(200, {"path": path}) if path else self.send_body(400, "text/plain", b"not a picture")
@@ -1231,6 +1237,19 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.server.orders.add_notices(row["session_id"] for row in checking)
         self.send_json(200, {"checked_by": [row["ship"] for row in checking]})
 
+    def save_clone_folder(self, folder):
+        if not isinstance(folder, str):
+            self.send_body(400, "text/plain", b"bad request")
+            return
+        db = fleet_log.open_log()
+        with db:
+            error = fleet_log.save_clone_folder(db, folder.strip())
+        if not error:
+            # Now rather than at the next check, or a start meanwhile would clone a repo the folder already holds.
+            repos.refresh_clones(db)
+        db.close()
+        self.send_body(409 if error else 200, "text/plain", (error or "saved").encode())
+
     def check_key(self):
         return self.server.desk.check_key(self.headers.get("X-Bridge-Key"))
 
@@ -1302,6 +1321,7 @@ def main():
     server.repos = repos.RepoReader()
     threading.Thread(target=server.repos.read_forever, daemon=True).start()
     threading.Thread(target=poll_forever, args=(orders, arguments.check_seconds), daemon=True).start()
+    threading.Thread(target=usage.read_usage_forever, daemon=True).start()
     threading.Thread(target=write_briefings_forever, args=(server.briefings,), daemon=True).start()
     link = f"http://127.0.0.1:{port}/#pair={server.desk.pairing_code}"
     print_start_lines(f"Bridge on http://127.0.0.1:{port}", f"Pairing your default browser; if no page opened, open this link: {link}")

@@ -79,12 +79,13 @@ function drawWaitingHails() {
 
 async function refreshConversation() {
   const session = view.talking;
-  if (!session) return;
+  // Behind settings the conversation has no height, so nothing could tell where it is scrolled to.
+  if (!session || view.settings) return;
   const known = conversation;
   const response = await callBridge(`/api/ships/${session}/messages${known ? `?after=${known.resume}` : ""}`);
-  if (!response.ok || session !== view.talking || known !== conversation) return;
+  if (!response.ok) return;
   const page = await response.json();
-  if (session !== view.talking || known !== conversation) return;
+  if (session !== view.talking || known !== conversation || view.settings) return;
   const list = findElement("conversation"), scroll = findElement("scroll");
   const atEnd = checkAtEnd(scroll);
   const continues = known && page.start === known.resume;
@@ -108,12 +109,12 @@ async function refreshConversation() {
 async function loadEarlierLines() {
   const scroll = findElement("scroll");
   const session = view.talking, before = conversation?.start;
-  if (!session || !before || loadingFrom === before || scroll.scrollTop > 300) return;
+  if (!session || !before || view.settings || loadingFrom === before || scroll.scrollTop > 300) return;
   loadingFrom = before;
   const response = await callBridge(`/api/ships/${session}/messages?before=${before}`).catch(() => null);
   const page = response?.ok && await response.json();
   loadingFrom = null;
-  if (!page || session !== view.talking || conversation?.start !== before) return;
+  if (!page || session !== view.talking || view.settings || conversation?.start !== before) return;
   const height = scroll.scrollHeight;
   findElement("conversation").prepend(...page.messages.map(drawLine));
   scroll.scrollTop += scroll.scrollHeight - height;

@@ -8,7 +8,7 @@ const KINDS = {
 const STATES = { hailing: "Hailing you", docking: "Asking to dock", reporting: "Report in", underway: "Under way", standing_by: "Standing by" };
 const STEPS_KEY = "steps";
 const ENDED_KEY = "ended";
-const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null, ended: null };
+const view = { mission: null, open: null, picked: false, overview: false, talking: null, words: "", allPagesOf: null, day: null, ended: null, settings: null };
 const openedReports = new Map();
 // The reports you opened while they were cards; the bridge can open the others you read again as update cards.
 const openedCards = new Set();
@@ -171,6 +171,7 @@ function leaveMission(nextKey) {
 
 /** Opens a mission on what waits longest. Its reports count as read once you leave, if nothing waited above them. */
 function pickMission(key) {
+  view.settings = null;
   leaveMission(key);
   if (key === ENDED_KEY) return void openEndedMission(fleet.ended_missions[0]);
   Object.assign(view, { mission: key, open: null, picked: false, overview: false, talking: null, day: null, ended: null });
@@ -199,7 +200,7 @@ function openEndedMission(mission) {
 }
 
 function openShip(key, session) {
-  if (view.mission !== key || view.open || view.day) pickMission(key);
+  if (view.mission !== key || view.open || view.day || view.settings) pickMission(key);
   if (fleet.paired) openConversation(session);
 }
 
@@ -236,7 +237,8 @@ function openNextWait(key, answered) {
 }
 
 async function openDay() {
-  if (view.day?.loading) return;
+  view.settings = null;
+  if (view.day?.loading) return void drawBridge();
   leaveMission(null);
   const day = { loading: true };
   Object.assign(view, { open: null, overview: false, talking: null, day });
@@ -627,7 +629,8 @@ function drawReader(top) {
 const findOrdersSession = () => view.talking || view.open?.session_id || (!view.day && findShownMission()?.lead) || null;
 
 function drawBridge() {
-  chooseCard();
+  // Nothing behind settings is drawn, since a report the page draws counts as read.
+  if (!view.settings) chooseCard();
   // What this draw changes can slide the card under the pointer: a report folding under it, or a new row above it on a phone.
   const top = findCardTop();
   const calls = (countKinds(fleet.messages).find(([kind]) => kind === "hail")?.[1] || 0) + fleet.messages.filter(message => checkUpdate(message) || message.fixes_used || message.comments_held).length;
@@ -636,9 +639,12 @@ function drawBridge() {
   const size = `${ships} ${ships === 1 ? "ship" : "ships"} on ${shown.length} ${shown.length === 1 ? "mission" : "missions"}.`;
   document.title = calls ? `(${calls}) Bridge` : "Bridge";
   findElement("summary").textContent = fleet.paired ? `${size} ${counts ? `Waiting on you: ${counts}.` : "Nothing waits on you."}` : size;
-  for (const id of ["today", "new-mission"]) findElement(id).hidden = !fleet.paired;
+  for (const id of ["today", "new-mission", "open-settings"]) findElement(id).hidden = !fleet.paired;
   findElement("today").setAttribute("aria-pressed", String(Boolean(view.day)));
   drawStrip();
+  drawMentions();
+  drawSettings();
+  if (view.settings) return;
   drawLinks();
   drawInbox();
   drawReader(top);
@@ -652,10 +658,10 @@ function followFleet(shown) {
   const moved = view.mission?.startsWith("s") && findShip(view.mission.slice(1))?.mission;
   if (moved) view.mission = `m${moved}`;
   if (view.mission && !listMissions().some(({ key }) => key === view.mission)) view.mission = null;
-  if (!fleet.paired) view.open = null;
+  if (!fleet.paired) Object.assign(view, { open: null, settings: null });
   view.open = findWaiting(view.open?.id) || view.open;
   for (const message of fleet.messages) if (openedReports.has(message.id)) openedReports.set(message.id, message);
-  if (view.open && !checkWaiting(view.open) && (sentAnswers.has(view.open.id) || !view.picked && !checkTyping())) openNextWait(shown, sentAnswers.has(view.open.id));
+  if (!view.settings && view.open && !checkWaiting(view.open) && (sentAnswers.has(view.open.id) || !view.picked && !checkTyping())) openNextWait(shown, sentAnswers.has(view.open.id));
 }
 
 async function refreshBridge() {
@@ -684,5 +690,8 @@ findElement("search").addEventListener("input", event => {
 });
 findElement("scroll").addEventListener("scroll", loadEarlierLines);
 findElement("today").addEventListener("click", openDay);
+findElement("open-settings").addEventListener("click", () => showSettings(!view.settings));
+findElement("agent-mentions").addEventListener("click", () => showSettings(true));
+addEventListener("keydown", event => event.key === "Escape" && view.settings && !document.querySelector("dialog[open]") && showSettings(false));
 window.addEventListener("hashchange", pairBrowser);
 pairBrowser().finally(refreshForever);
